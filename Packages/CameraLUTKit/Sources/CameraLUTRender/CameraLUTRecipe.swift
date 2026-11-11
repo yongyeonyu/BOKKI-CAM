@@ -106,8 +106,35 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
     /// Turns the picture's lightness over, leaving its colours where they are and sparing what the bands select.
     /// The tone at 1 − flip becomes white and black stays black below it, so a partial flip is not a mix toward grey.
     public var lightnessFlip: Double = 0
+    /// LUTSTEP1111 (user: colours a table cannot make — a few hue steps kept, the rest taken out, tones pushed to white
+    /// and black, a part of the spectrum turned over or folded onto itself). These run on high-performance phones only.
+    /// Hues rounded to this many equal steps, the first centred at `hueStepOffset` degrees. 0 is off.
+    public var hueSteps: Double = 0
+    public var hueStepOffset: Double = 0
+    /// Which steps keep their colour, one bit per step from `hueStepOffset` on. 0 keeps all.
+    public var hueStepMask: Int = 0
+    /// Chroma multiplier for a step the mask leaves out: 0 is grey.
+    public var droppedChroma: Double = 1
+    /// How hard a rounding is, 0…1: 1 jumps between steps, 0 blends across the whole step.
+    public var stepSharpness: Double = 0.7
+    /// Lightness rounded to this many levels from black to white (2: only black and white). 0 is off.
+    public var toneSteps: Double = 0
+    /// Where a level in between rounds, −1…1: positive sends it up toward white, negative down toward black.
+    public var toneBias: Double = 0
+    /// How far lightness moves to its rounded level, 0…1.
+    public var toneStepStrength: Double = 0
+    /// The levels in between round toward mid grey instead (by `abs(toneBias)`), so grey is what grows.
+    public var toneTowardMiddle = false
+    /// The part of the spectrum within `foldWidth` degrees of `foldHue` is turned over: mirrored about `foldHue`, or,
+    /// with `foldOverlaps`, folded so both halves land on the lower one and overlap. 0 width is off.
+    public var foldHue: Double = 0
+    public var foldWidth: Double = 0
+    public var foldOverlaps = false
     /// How far skin keeps its own colour against everything above, 0…1.
     public var skinProtection: Double = 0
+    /// NIGHT1111: exposure in stops, applied to the light before everything else: −1 halves it. The tone terms above
+    /// add to lightness and cannot bring the middle of the picture down far; a day turned to night needs this.
+    public var exposure: Double = 0
     /// The look is this formula alone: its cube file only names it, and is not applied.
     public var replacesCube = false
 
@@ -116,7 +143,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
                 shadows: Double = 0, highlights: Double = 0, shadowTint: Double = 0, highlightTint: Double = 0,
                 lightnessTwist: Double = 0, chromaTwist: Double = 0, attractors: Double = 0, attractorHue: Double = 0,
                 attractorStrength: Double = 0, chromaDensity: Double = 0,
-                lightnessFlip: Double = 0, skinProtection: Double = 0, replacesCube: Bool = false) {
+                lightnessFlip: Double = 0, skinProtection: Double = 0, replacesCube: Bool = false, exposure: Double = 0) {
         self.bands = bands
         self.baseChroma = baseChroma
         self.tint = tint
@@ -137,11 +164,34 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         self.lightnessFlip = lightnessFlip
         self.skinProtection = skinProtection
         self.replacesCube = replacesCube
+        self.exposure = exposure
+    }
+
+    /// LUTSTEP1111: a look built on the step and fold terms.
+    public init(stepped base: CameraLUTRecipe, hueSteps: Double = 0, hueStepOffset: Double = 0, hueStepMask: Int = 0,
+                droppedChroma: Double = 1, stepSharpness: Double = 0.7, toneSteps: Double = 0, toneBias: Double = 0,
+                toneStepStrength: Double = 0, toneTowardMiddle: Bool = false, foldHue: Double = 0, foldWidth: Double = 0,
+                foldOverlaps: Bool = false) {
+        self = base
+        self.hueSteps = hueSteps
+        self.hueStepOffset = hueStepOffset
+        self.hueStepMask = hueStepMask
+        self.droppedChroma = droppedChroma
+        self.stepSharpness = stepSharpness
+        self.toneSteps = toneSteps
+        self.toneBias = toneBias
+        self.toneStepStrength = toneStepStrength
+        self.toneTowardMiddle = toneTowardMiddle
+        self.foldHue = foldHue
+        self.foldWidth = foldWidth
+        self.foldOverlaps = foldOverlaps
     }
 
     private enum CodingKeys: String, CodingKey {
         case bands, baseChroma, tint, warmth, shadowWarmth, highlightWarmth, contrast, shadows, highlights, skinProtection, replacesCube
         case shadowTint, highlightTint, lightnessTwist, chromaTwist, attractors, attractorHue, attractorStrength, chromaDensity, lightnessFlip
+        case hueSteps, hueStepOffset, hueStepMask, droppedChroma, stepSharpness, toneSteps, toneBias, toneStepStrength
+        case toneTowardMiddle, foldHue, foldWidth, foldOverlaps, exposure
     }
 
     public init(from decoder: Decoder) throws {
@@ -166,7 +216,23 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         lightnessFlip = try c.decodeIfPresent(Double.self, forKey: .lightnessFlip) ?? 0
         skinProtection = try c.decodeIfPresent(Double.self, forKey: .skinProtection) ?? 0
         replacesCube = try c.decodeIfPresent(Bool.self, forKey: .replacesCube) ?? false
+        hueSteps = try c.decodeIfPresent(Double.self, forKey: .hueSteps) ?? 0
+        hueStepOffset = try c.decodeIfPresent(Double.self, forKey: .hueStepOffset) ?? 0
+        hueStepMask = try c.decodeIfPresent(Int.self, forKey: .hueStepMask) ?? 0
+        droppedChroma = try c.decodeIfPresent(Double.self, forKey: .droppedChroma) ?? 1
+        stepSharpness = try c.decodeIfPresent(Double.self, forKey: .stepSharpness) ?? 0.7
+        toneSteps = try c.decodeIfPresent(Double.self, forKey: .toneSteps) ?? 0
+        toneBias = try c.decodeIfPresent(Double.self, forKey: .toneBias) ?? 0
+        toneStepStrength = try c.decodeIfPresent(Double.self, forKey: .toneStepStrength) ?? 0
+        toneTowardMiddle = try c.decodeIfPresent(Bool.self, forKey: .toneTowardMiddle) ?? false
+        foldHue = try c.decodeIfPresent(Double.self, forKey: .foldHue) ?? 0
+        foldWidth = try c.decodeIfPresent(Double.self, forKey: .foldWidth) ?? 0
+        foldOverlaps = try c.decodeIfPresent(Bool.self, forKey: .foldOverlaps) ?? false
+        exposure = try c.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
     }
+
+    /// LUTSTEP1111: the formula rounds or folds, which a table cannot hold; such a look runs on high-performance phones.
+    public var isStepped: Bool { hueSteps >= 1 || (toneSteps >= 2 && toneStepStrength > 0) || foldWidth > 0 }
 
     public var isIdentity: Bool {
         var plain = self
@@ -200,6 +266,25 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
                 Band(hue: 25, full: 22, fade: 42, hueShift: -30, chroma: 0.8, lightness: 0.08)
             ],
             baseChroma: 0.8, contrast: -0.1, shadows: 0.07, highlights: 0.02, highlightTint: 0.012, skinProtection: 0.8, replacesCube: true),
+        // Jeju (LUTJEJU1111, from photos the user supplied): roses on a white wall in summer light. Blacks lifted to a
+        // matte grey, whites a little cool, greens deep and leaning to emerald, reds clean vermilion, skies pale.
+        "shotguide-jeju_camellia": CameraLUTRecipe(
+            bands: [
+                Band(hue: 132, full: 28, fade: 52, hueShift: 28, chroma: 0.9, lightness: -0.03),
+                Band(hue: 25, full: 18, fade: 34, chromaLow: 0.07, chromaHigh: 0.13, chroma: 1.3, lightness: 0.05),
+                Band(hue: 245, full: 28, fade: 52, hueShift: 10, chroma: 0.65, lightness: 0.04),
+                Band(hue: 60, full: 18, fade: 36, chromaHigh: 0.04, hueShift: -14, lightness: 0.08, chromaCeiling: 0.12)
+            ],
+            baseChroma: 0.95, highlightWarmth: -0.017, contrast: -0.1, shadows: 0.11, highlights: 0.02, shadowTint: -0.008,
+            highlightTint: 0.003, skinProtection: 0.7, replacesCube: true),
+        // Sapporo (LUTSAPPORO1111, from a before/after pair the user supplied): a green-cast room turned to cream. Measured
+        // per pixel: the cast (hue 113…120, chroma 0.045…0.07) went to hue 90…96 at half its chroma at every brightness,
+        // so greens and yellow-greens turn to cream. The pair's +0.2 lightness was the source's exposure; the look keeps
+        // a matte black and a light lift and leaves exposure to the camera.
+        "shotguide-sapporo_cream": CameraLUTRecipe(
+            bands: [Band(hue: 120, full: 30, fade: 55, hueShift: -26, chroma: 0.42, lightness: 0.02)],
+            baseChroma: 0.85, warmth: 0.004, contrast: -0.1, shadows: 0.12,
+            skinProtection: 0.8, replacesCube: true),
         // Maldives (FORMULA1102): every blue and green meets at one lagoon turquoise, over warm sand.
         "shotguide-maldives_vivid": CameraLUTRecipe(
             bands: [
@@ -297,6 +382,27 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
             baseChroma: 0.72, warmth: -0.01, shadowWarmth: -0.016, contrast: 0.2, shadows: -0.05, highlights: -0.12,
             shadowTint: -0.03, attractors: 1, attractorHue: 205, attractorStrength: 0.6,
             skinProtection: 0.7, replacesCube: true),
+        // Nice (CLOUDY1111, from 24 edits of one overcast photo the user supplied): an overcast day turned clear. The
+        // faint blue left in a grey sky, sea and haze is found at a chroma no other look selects (0.004) and multiplied;
+        // grey-green water turns to blue; clouds and whites lean cool; skin is lifted and warmed against it; blacks go down.
+        "shotguide-nice_azure": CameraLUTRecipe(
+            bands: [
+                Band(hue: 235, full: 40, fade: 75, chromaLow: 0.004, chromaHigh: 0.015, hueShift: 8, chroma: 2.6, lightness: -0.02),
+                Band(hue: 170, full: 22, fade: 40, chromaLow: 0.004, chromaHigh: 0.015, hueShift: 45, chroma: 2.6, chromaCeiling: 0.05),
+                Band(hue: 59, full: 16, fade: 32, chromaLow: 0.02, chromaHigh: 0.04, hueShift: -2, chroma: 1.75, lightness: 0.09,
+                     chromaCeiling: 0.12)
+            ],
+            warmth: -0.006, highlightWarmth: -0.03, contrast: 0.26, shadows: -0.13, skinProtection: 0.3, replacesCube: true),
+        // Tromso (NIGHT1111, user: a photo taken by day turned into night): day for night. The light comes down about two
+        // stops, the dark faster than the light, colour thins as it does to the eye in the dark, and what is left leans
+        // blue. Skin is brought part of the way back with its colour (user: the face went too dark), as a face
+        // catches what light a night has. The band reads skin at the chroma it has after the exposure.
+        "shotguide-tromso_night": CameraLUTRecipe(
+            // Dark hair with a warm cast is not skin: the band starts above it in lightness.
+            bands: [Band(hue: 55, full: 22, fade: 50, chromaLow: 0.004, chromaHigh: 0.022, lightnessLow: 0.33, chroma: 1.9,
+                         lightness: 0.19)],
+            baseChroma: 0.62, tint: -0.002, warmth: -0.02, shadowWarmth: -0.012, contrast: 0.4, shadows: -0.02, highlights: 0.03,
+            skinProtection: 0.15, replacesCube: true, exposure: -2.1),
         // Helsinki (LUTBLU1031C): cold, the blue family emphasized, warm colours quieted, skin mostly kept.
         "shotguide-helsinki_blue": CameraLUTRecipe(
             bands: [
@@ -305,7 +411,8 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
                 Band(hue: 55, full: 30, fade: 60, hueShift: 6, chroma: 0.42),
                 Band(hue: 140, full: 25, fade: 45, chroma: 0.55)
             ],
-            tint: -0.002, warmth: -0.02, contrast: 0.12, highlights: 0.02, skinProtection: 0.5, replacesCube: true),
+            // CLOUDY1111: every edit of the user's overcast photo that went blue kept skin warm; here it went grey.
+            tint: -0.002, warmth: -0.02, contrast: 0.12, highlights: 0.02, skinProtection: 0.75, replacesCube: true),
         // Stockholm (FORMULA1102): the chart showed the cube turning skin blue-grey (−112°). More warmth and
         // chroma go in, so a face survives the night the cube makes.
         "shotguide-stockholm_night": CameraLUTRecipe(
@@ -327,10 +434,15 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
                      chromaCeiling: 0.1)
             ],
             baseChroma: 0, contrast: 0.16, shadows: 0.02, highlights: -0.03, replacesCube: true),
-        // Dublin (LUTWORLD1031): only greens, on a moss grey with soft contrast.
+        // Dublin (LUTWORLD1031): only greens, on a moss grey. DUBLIN1111 (user: too little character): the band left out
+        // leaf green (hue 110…130) and the grey was flat, so most frames read as plain grey. Yellow-green now joins and
+        // turns to emerald, every green goes deeper and more vivid, and the grey has contrast.
         "shotguide-dublin_green": CameraLUTRecipe(
-            bands: [Band(hue: 145, full: 16, fade: 30, chromaLow: 0.03, chromaHigh: 0.07, chroma: 1.5)],
-            baseChroma: 0, tint: -0.012, warmth: 0.016, contrast: 0.04, shadows: 0.02, replacesCube: true),
+            bands: [
+                Band(hue: 120, full: 14, fade: 28, chromaLow: 0.025, chromaHigh: 0.06, hueShift: 22, chroma: 1.9, lightness: -0.03),
+                Band(hue: 152, full: 20, fade: 34, chromaLow: 0.025, chromaHigh: 0.06, chroma: 1.8, lightness: -0.03)
+            ],
+            baseChroma: 0, tint: -0.008, warmth: 0.01, contrast: 0.2, shadows: -0.01, highlights: 0.01, replacesCube: true),
         // Budapest (FORMULA1102): bleach bypass. Silver left in the print: hard contrast, thin colour, steel shade.
         "shotguide-budapest_bleach": CameraLUTRecipe(
             baseChroma: 0.42, shadowWarmth: -0.012, contrast: 0.38, shadows: -0.03, highlights: 0.03, shadowTint: -0.006,
@@ -360,6 +472,11 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         "shotguide-rio_animation": CameraLUTRecipe(contrast: -0.04, shadows: 0.03, highlights: 0.03, skinProtection: 0.8, replacesCube: true),
         "shotguide-mexico_city_oil": CameraLUTRecipe(warmth: 0.006, highlightWarmth: 0.012, contrast: 0.16, skinProtection: 0.6, replacesCube: true),
         "shotguide-montreal_game": CameraLUTRecipe(shadowWarmth: -0.02, highlightWarmth: 0.014, contrast: 0.28, skinProtection: 0.7, replacesCube: true),
+        // Naples (PRINT1111, from an edit of the user's overcast photo): a colour print gone yellow in an album. Faded
+        // blacks, a green-yellow cast, thinner colour. The frame, stains and scratches are in its finish. Photos only.
+        "shotguide-naples_print": CameraLUTRecipe(
+            baseChroma: 0.85, tint: -0.003, warmth: 0.024, highlightWarmth: 0.012, contrast: -0.08, shadows: 0.09, highlights: 0.01,
+            shadowTint: -0.004, skinProtection: 0.3, replacesCube: true),
         // Porto: film. A soft shoulder, faded blacks with teal in them, warm lights, olive greens and orange reds.
         "shotguide-porto_film": CameraLUTRecipe(
             bands: [
@@ -381,6 +498,29 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         "shotguide-mumbai_watercolor": CameraLUTRecipe(contrast: -0.06, shadows: 0.02, replacesCube: true),
         // Bali (FORMULA1102 user: colours no LUT filter shows): colour infrared film. Foliage turns magenta-red,
         // the sky falls to deep teal, and skin stays itself, which a global colour swap cannot do.
+        // MARK: High performance (LUTSTEP1111, user: kinds of look no filter here had — rounded, stepped, cut, folded —
+        // with the feel of a hand edit). iPhone 18 Pro and Pro Max only; elsewhere they are not listed.
+        // Athens: black and white where the tones in between round up, so whites spread and the frame reads high-key.
+        "shotguide-athens_white": CameraLUTRecipe(stepped: CameraLUTRecipe(
+            baseChroma: 0, contrast: 0.1, shadows: 0.04, highlights: 0.03, replacesCube: true),
+            stepSharpness: 0.55, toneSteps: 2, toneBias: 0.6, toneStepStrength: 0.45),
+        // Edinburgh: black and white where they round down, so blacks spread under hard light.
+        "shotguide-edinburgh_black": CameraLUTRecipe(stepped: CameraLUTRecipe(
+            baseChroma: 0, contrast: 0.18, shadows: -0.04, replacesCube: true),
+            stepSharpness: 0.55, toneSteps: 2, toneBias: -0.6, toneStepStrength: 0.45),
+        // London: black and white where both ends round toward mid grey, matte and flat like an overcast print.
+        "shotguide-london_grey": CameraLUTRecipe(stepped: CameraLUTRecipe(
+            baseChroma: 0, contrast: -0.05, shadows: 0.03, replacesCube: true),
+            stepSharpness: 0.5, toneSteps: 3, toneBias: 0.6, toneStepStrength: 0.5, toneTowardMiddle: true),
+        // Seville: hues rounded to twelve steps; only red, orange, yellow and two blues keep their colour, so the
+        // spectrum has gaps, like tiles in a few glazes.
+        "shotguide-seville_tiles": CameraLUTRecipe(stepped: CameraLUTRecipe(
+            baseChroma: 1.3, contrast: 0.12, skinProtection: 0.85, replacesCube: true),
+            hueSteps: 12, hueStepOffset: 25, hueStepMask: 0b1_1000_0111, droppedChroma: 0.12, stepSharpness: 0.75),
+        // Marseille: the blue half of the sea and sky folded onto its green half, so both overlap in one teal family.
+        "shotguide-marseille_fold": CameraLUTRecipe(stepped: CameraLUTRecipe(
+            baseChroma: 1.15, contrast: 0.1, skinProtection: 0.85, replacesCube: true),
+            foldHue: 200, foldWidth: 75, foldOverlaps: true),
         "shotguide-bali_infrared": CameraLUTRecipe(
             bands: [
                 Band(hue: 128, full: 30, fade: 50, hueShift: -150, chroma: 1.35, lightness: 0.05),
@@ -454,8 +594,19 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         var turn: SIMD4<Double>   // lightness twist and chroma twist in radians, attractor count, hue in radians
         var pull: SIMD4<Double>   // attractor strength, shadow tint, highlight tint, chroma density
         var flip: Double
+        /// LUTSTEP1111: hue steps, offset in radians, kept-step mask, chroma of a left-out step.
+        var steps = SIMD4<Double>.zero
+        /// Tone levels, bias, sharpness, strength.
+        var tones = SIMD4<Double>.zero
+        /// Fold centre and half width in radians, overlap (1) or mirror (0), and the amount the hue moves.
+        var fold = SIMD4<Double>.zero
+        /// x: tones round toward mid grey (1).
+        var toneMode = SIMD4<Double>.zero
+        /// NIGHT1111: what linear light is multiplied by first.
+        var gain = 1.0
         /// Whether the longer kernel is needed; a look without these terms does not pay for them.
         var shaped: Bool { turn != .zero || pull != .zero || flip != 0 }
+        var stepped: Bool { steps.x >= 1 || tones.x >= 2 || fold.y > 0 }
     }
 
     func resolved(amount: Double) -> Resolved {
@@ -479,8 +630,60 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
             turn: SIMD4(radians(lightnessTwist) * k, radians(chromaTwist) * k, attractorStrength > 0 ? attractors : 0,
                         attractorStrength > 0 ? radians(attractorHue) : 0),
             pull: SIMD4(attractors > 0 ? min(max(attractorStrength, 0), 1) * k : 0, shadowTint * k, highlightTint * k, chromaDensity * k),
-            flip: min(max(lightnessFlip, 0), 1) * k
+            flip: min(max(lightnessFlip, 0), 1) * k,
+            steps: SIMD4(hueSteps >= 1 ? hueSteps.rounded() : 0, radians(hueStepOffset),
+                         Double(hueStepMask != 0 ? hueStepMask : (1 << min(max(Int(hueSteps.rounded()), 0), 30)) - 1),
+                         1 + (droppedChroma - 1) * k),
+            tones: SIMD4(toneSteps >= 2 && toneStepStrength > 0 ? toneSteps.rounded() : 0, min(max(toneBias, -1), 1),
+                         min(max(stepSharpness, 0), 1), min(max(toneStepStrength, 0), 1) * k),
+            fold: SIMD4(radians(foldHue), radians(min(max(foldWidth, 0), 180)), foldOverlaps ? 1 : 0, k),
+            toneMode: SIMD4(toneTowardMiddle ? 1 : 0, 0, 0, 0),
+            gain: pow(2, exposure * k)
         )
+    }
+
+    /// LUTSTEP1111: the same arithmetic as the kernels. A smooth step across `0.5 ± w`, never narrower than 0.02.
+    static func stepWidth(_ sharpness: Double) -> Double { 0.5 * (1 - sharpness) + 0.02 }
+
+    static func wrapped(_ x: Double) -> Double { x - 2 * .pi * ((x + .pi) / (2 * .pi)).rounded(.down) }
+
+    /// Rounds lightness `t` (0…1) to its level and returns the move, before strength.
+    static func toneStepMove(_ t: Double, _ tones: SIMD4<Double>, middle: Double) -> Double {
+        let n = tones.x - 1
+        let r = t * n
+        let i = r.rounded(.down)
+        let w = stepWidth(tones.z)
+        // Toward mid grey: a level below the middle rounds up, one above it rounds down.
+        let bias = middle > 0.5 ? abs(tones.y) * ((i + 0.5) / n < 0.5 ? 1 : -1) : tones.y
+        let centre = 0.5 - bias * 0.4
+        let s = smooth(centre - w, centre + w, r - i)
+        return (i + s) / n - t
+    }
+
+    /// The new hue and a chroma factor, from the hue `h` in radians.
+    static func steppedHue(_ h: Double, _ steps: SIMD4<Double>, _ fold: SIMD4<Double>, sharpness: Double) -> (Double, Double) {
+        var hue = h
+        if fold.y > 0 {
+            let d = wrapped(hue - fold.x)
+            if abs(d) < fold.y { hue = fold.z > 0.5 ? fold.x - abs(d) : fold.x - d }
+        }
+        var factor = 1.0
+        if steps.x >= 1 {
+            let segment = 2 * .pi / steps.x
+            let r = wrapped(hue - steps.y) / segment
+            let i = r.rounded(.down)
+            let w = stepWidth(sharpness)
+            let s = smooth(0.5 - w, 0.5 + w, r - i)
+            hue = steps.y + (i + s) * segment
+            func kept(_ index: Double) -> Double {
+                let k = (index.truncatingRemainder(dividingBy: steps.x) + steps.x).truncatingRemainder(dividingBy: steps.x)
+                return (steps.z / pow(2, k)).rounded(.down).truncatingRemainder(dividingBy: 2)
+            }
+            // A step's index counts from its centre: step i is centred at offset + i·segment.
+            let lower = kept(i), upper = kept(i + 1)
+            factor = 1 + (steps.w - 1) * (1 - (lower + (upper - lower) * s))
+        }
+        return (h + wrapped(hue - h) * fold.w, factor)
     }
 
     private static func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double {
@@ -510,7 +713,8 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         return SIMD3(f(c.x), f(c.y), f(c.z))
     }
 
-    private static func evaluate(_ r: Resolved, linear rgb: SIMD3<Double>) -> SIMD3<Double> {
+    private static func evaluate(_ r: Resolved, linear source: SIMD3<Double>) -> SIMD3<Double> {
+        let rgb = source * r.gain
         func root(_ x: Double) -> Double { x < 0 ? -pow(-x, 1.0 / 3) : pow(x, 1.0 / 3) }
         let l = root(0.4122214708 * rgb.x + 0.5363325363 * rgb.y + 0.0514459929 * rgb.z)
         let m = root(0.2119034982 * rgb.x + 0.6806995451 * rgb.y + 0.1073969566 * rgb.z)
@@ -556,10 +760,22 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
             flipped += (flipped * flipped * (3 - 2 * flipped) - flipped) * Self.smooth(0, 0.5, r.flip)
             lightness += (flipped - lightness) * (1 - keep) * (1 - min(sum, 1))
         }
+        if r.tones.x >= 2 {
+            lightness += Self.toneStepMove(min(max(lightness, 0), 1), r.tones, middle: r.toneMode.x) * r.tones.w * (1 - keep)
+        }
         let (c, d) = (cos(angle), sin(angle))
-        let outA = (a * c - b * d) * finalScale + (r.base.y + r.pull.y * (1 - t) * (1 - t) + r.pull.z * t * t) * (1 - keep)
-        let outB = (a * d + b * c) * finalScale
+        var outA = (a * c - b * d) * finalScale + (r.base.y + r.pull.y * (1 - t) * (1 - t) + r.pull.z * t * t) * (1 - keep)
+        var outB = (a * d + b * c) * finalScale
             + (r.base.z + r.tone.w * (1 - t) * (1 - t) + r.base.w * t * t) * (1 - keep)
+        if r.steps.x >= 1 || r.fold.y > 0 {
+            // CORRUPT1105: the offset keeps the angle defined at pure grey.
+            let h = atan2(outB, outA + 0.000001)
+            let (hue, factor) = Self.steppedHue(h, r.steps, r.fold, sharpness: r.tones.z)
+            let length = (outA * outA + outB * outB).squareRoot()
+            let moved = SIMD2(cos(hue), sin(hue)) * length * factor
+            outA += (moved.x - outA) * (1 - keep)
+            outB += (moved.y - outB) * (1 - keep)
+        }
         func cube(_ x: Double) -> Double { x * x * x }
         let ol = cube(lightness + 0.3963377774 * outA + 0.2158037573 * outB)
         let om = cube(lightness - 0.1055613458 * outA - 0.0638541728 * outB)
@@ -571,13 +787,13 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
 
     // MARK: Kernel
 
-    private struct KernelKey: Hashable { let bandCount: Int; let shaped: Bool }
+    private struct KernelKey: Hashable { let bandCount: Int; let shaped: Bool; let stepped: Bool }
     nonisolated(unsafe) private static var kernels: [KernelKey: CIColorKernel] = [:]
 
     /// One kernel per band count, so a recipe pays only for the bands it uses. Core Image Kernel Language
     /// because a look also renders on the software contexts, which cannot run Metal kernels.
-    static func kernel(bandCount: Int, shaped: Bool = false) -> CIColorKernel? {
-        let key = KernelKey(bandCount: bandCount, shaped: shaped)
+    static func kernel(bandCount: Int, shaped: Bool = false, stepped: Bool = false) -> CIColorKernel? {
+        let key = KernelKey(bandCount: bandCount, shaped: shaped, stepped: stepped)
         if let cached = lock.withLock({ kernels[key] }) { return cached }
         let arguments = (0..<bandCount).map { "vec4 h\($0), vec4 g\($0), vec4 c\($0)" }.joined(separator: ", ")
         let bandLines = (0..<bandCount).map { i in
@@ -602,9 +818,47 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
           flipped = mix(flipped, flipped * flipped * (3.0 - 2.0 * flipped), smoothstep(0.0, 0.5, flip));
           L += (flipped - L) * step(0.00001, flip) * (1.0 - keep) * (1.0 - min(sum, 1.0));
         """
+        // LUTSTEP1111: tone levels, then the hue's fold and steps, as `toneStepMove` and `steppedHue` in Swift.
+        let toneStepping = """
+          float TT = clamp(L, 0.0, 1.0);
+          float nn = max(tones.x - 1.0, 1.0);
+          float rr = TT * nn;
+          float ii = floor(rr);
+          float ww = 0.5 * (1.0 - tones.z) + 0.02;
+          float bb = mix(tones.y, abs(tones.y) * (1.0 - 2.0 * step(0.5, (ii + 0.5) / nn)), step(0.5, toneMode.x));
+          float cc = 0.5 - bb * 0.4;
+          float ss = smoothstep(cc - ww, cc + ww, rr - ii);
+          L += ((ii + ss) / nn - TT) * tones.w * (1.0 - keep) * step(2.0, tones.x);
+        """
+        let hueStepping = """
+          float twoPi = 6.28318530718;
+          float hh = atan(o.y, o.x + 0.000001);
+          float dd = hh - fold.x;
+          dd = dd - twoPi * floor((dd + 3.14159265359) / twoPi);
+          float foldOn = step(0.000001, fold.y);
+          float inside = step(abs(dd), fold.y) * foldOn;
+          float HH = mix(hh, mix(fold.x - dd, fold.x - abs(dd), fold.z), inside);
+          float on = step(1.0, steps.x);
+          float nS = max(steps.x, 1.0);
+          float seg = twoPi / nS;
+          float rel = HH - steps.y;
+          rel = rel - twoPi * floor((rel + 3.14159265359) / twoPi);
+          float rS = rel / seg;
+          float iS = floor(rS);
+          float wS = 0.5 * (1.0 - tones.z) + 0.02;
+          float sS = smoothstep(0.5 - wS, 0.5 + wS, rS - iS);
+          float kLo = floor(mod(steps.z / pow(2.0, mod(iS, nS)), 2.0));
+          float kHi = floor(mod(steps.z / pow(2.0, mod(iS + 1.0, nS)), 2.0));
+          float factor = mix(1.0, 1.0 + (steps.w - 1.0) * (1.0 - mix(kLo, kHi, sS)), on);
+          HH = mix(HH, steps.y + (iS + sS) * seg, on);
+          float mv = HH - hh;
+          mv = mv - twoPi * floor((mv + 3.14159265359) / twoPi);
+          float HF = hh + mv * fold.w;
+          o = mix(o, vec2(cos(HF), sin(HF)) * length(o) * factor, (1.0 - keep) * max(on, foldOn));
+        """
         let source = """
         float bokkiRoot(float x) { return sign(x) * pow(abs(x), 1.0 / 3.0); }
-        kernel vec4 bokkiRecipe(__sample s, vec4 base, vec4 tone, vec4 skin, float protection\(shaped ? ", vec4 turn, vec4 pull, float flip" : "")\(bandCount > 0 ? ", " + arguments : "")) {
+        kernel vec4 bokkiRecipe(__sample s, vec4 base, vec4 tone, vec4 skin, float protection\(shaped ? ", vec4 turn, vec4 pull, float flip" : "")\(stepped ? ", vec4 steps, vec4 tones, vec4 fold, vec4 toneMode" : "")\(bandCount > 0 ? ", " + arguments : "")) {
           float l = bokkiRoot(0.4122214708 * s.r + 0.5363325363 * s.g + 0.0514459929 * s.b);
           float m = bokkiRoot(0.2119034982 * s.r + 0.6806995451 * s.g + 0.1073969566 * s.b);
           float t = bokkiRoot(0.0883024619 * s.r + 0.2817188376 * s.g + 0.6299787005 * s.b);
@@ -628,8 +882,10 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
             + tone.y * (1.0 - T) * (1.0 - T) + tone.z * T * T) * (1.0 - keep);
           float co = cos(angle), si = sin(angle);
         \(shaped ? lifting : "")
+        \(stepped ? toneStepping : "")
           vec2 o = vec2(ab.x * co - ab.y * si, ab.x * si + ab.y * co) * scale
             + vec2(base.y\(shaped ? " + pull.y * (1.0 - T) * (1.0 - T) + pull.z * T * T" : ""), base.z + tone.w * (1.0 - T) * (1.0 - T) + base.w * T * T) * (1.0 - keep);
+        \(stepped ? hueStepping : "")
           float ol = L + 0.3963377774 * o.x + 0.2158037573 * o.y;
           float om = L - 0.1055613458 * o.x - 0.0638541728 * o.y;
           float ot = L - 0.0894841775 * o.x - 1.2914855480 * o.y;
@@ -648,12 +904,39 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
     public func apply(to image: CIImage, amount: Double) -> CIImage {
         guard amount > 0, !isIdentity else { return image }
         let r = resolved(amount: amount)
-        guard let kernel = Self.kernel(bandCount: r.bands.count, shaped: r.shaped) else { return applyBaked(to: image, amount: amount) }
+        guard let kernel = Self.kernel(bandCount: r.bands.count, shaped: r.shaped, stepped: r.stepped) else {
+            return applyBaked(to: image, amount: amount)
+        }
         func vector(_ v: SIMD4<Double>) -> CIVector { CIVector(x: v.x, y: v.y, z: v.z, w: v.w) }
-        var arguments: [Any] = [image, vector(r.base), vector(r.tone), vector(r.skin), r.protection]
+        // NIGHT1111: exposure first, on linear light, as `evaluate` does.
+        let exposed = r.gain == 1 ? image : image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: r.gain, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: r.gain, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: r.gain, w: 0)])
+        var arguments: [Any] = [exposed, vector(r.base), vector(r.tone), vector(r.skin), r.protection]
         if r.shaped { arguments += [vector(r.turn), vector(r.pull), r.flip] }
+        if r.stepped { arguments += [vector(r.steps), vector(r.tones), vector(r.fold), vector(r.toneMode)] }
         for band in r.bands { arguments += [vector(band.hue), vector(band.gate), vector(band.change)] }
         return kernel.apply(extent: image.extent, arguments: arguments) ?? applyBaked(to: image, amount: amount)
+    }
+
+    /// LUTPIXEL1111: the formula at this amount as 24 vectors, for a GPU shader that evaluates it per pixel, laid out as
+    /// base, tone, skin, turn, pull, (skin protection, flip, band count, exposure gain), then hue, gate and change for each of 6 bands,
+    /// then LUTSTEP1111's steps, tones, fold and tone mode. Unused bands are zero. The order and meaning are those of the
+    /// Core Image kernel above.
+    public func shaderParameters(amount: Double) -> [SIMD4<Float>] {
+        let r = resolved(amount: amount)
+        func f(_ v: SIMD4<Double>) -> SIMD4<Float> { SIMD4<Float>(v) }
+        var out = [f(r.base), f(r.tone), f(r.skin), f(r.turn), f(r.pull),
+                   SIMD4<Float>(Float(r.protection), Float(r.flip), Float(r.bands.count), Float(r.gain))]
+        for index in 0..<Self.maximumBands {
+            if index < r.bands.count {
+                let band = r.bands[index]
+                out += [f(band.hue), f(band.gate), f(band.change)]
+            } else {
+                out += [.zero, .zero, .zero]
+            }
+        }
+        return out + [f(r.steps), f(r.tones), f(r.fold), f(r.toneMode)]
     }
 
     /// Compiles what the shipped looks and these recipes need, off the frame path.
@@ -661,7 +944,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         CameraLUTStylize.warmUp()
         for recipe in Array(table.values) + recipes {
             let r = recipe.resolved(amount: 1)
-            _ = kernel(bandCount: r.bands.count, shaped: r.shaped)
+            _ = kernel(bandCount: r.bands.count, shaped: r.shaped, stepped: r.stepped)
         }
     }
 

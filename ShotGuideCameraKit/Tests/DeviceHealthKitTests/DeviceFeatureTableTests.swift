@@ -23,6 +23,15 @@ final class DeviceFeatureTableTests: XCTestCase {
         }
     }
 
+    func testLUTPIXEL1111OnlyEighteenProGradesPerPixel() {
+        for model in ["iPhone19,2", "iPhone19,3", "iPhone19,7"] {
+            XCTAssertTrue(DeviceFeatureTable.features(machineIdentifier: model).gradesFormulaPerPixel, model)
+        }
+        for model in ["iPhone12,3", "iPhone15,4", "iPhone16,2", "iPhone18,1", "iPhone18,4", "iPhone19,4", "iPad16,4", ""] {
+            XCTAssertFalse(DeviceFeatureTable.features(machineIdentifier: model).gradesFormulaPerPixel, model)
+        }
+    }
+
     func testHWGATE1105UnmeasuredStaysOff() {
         for model in ["iPhone12,8", "iPad16,4", "iPad19,1", "iPhone99,1", ""] {
             XCTAssertEqual(DeviceFeatureTable.features(machineIdentifier: model).liveLUTMaxFrameRate, 0, model)

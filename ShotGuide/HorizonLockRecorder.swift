@@ -203,8 +203,15 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             return
         }
         do {
-            try appendAudioSample(sampleBuffer, sourceSeconds: sourceSeconds)
+            // REVIEW1111: older queued audio goes in first; a new sample never overtakes it.
             flushPendingAudio()
+            if pendingAudio.isEmpty {
+                try appendAudioSample(sampleBuffer, sourceSeconds: sourceSeconds)
+            } else if pendingAudio.count < 96 {
+                pendingAudio.append(PendingAudio(sampleBuffer: sampleBuffer, sourceSeconds: sourceSeconds))
+            } else {
+                droppedAudioSamples += 1
+            }
         } catch {
             failure = error
         }
@@ -283,7 +290,13 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
                 cleanup()
                 throw failure
             }
-            try await Task.sleep(nanoseconds: 10_000_000)
+            do {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            } catch {
+                // REVIEW1111: `didFinish` is already set, so `cancel()` would no longer close the writer.
+                cleanup()
+                throw error
+            }
         }
         let finalState = lock.withLock {
             (failure, writtenVideoFrames, writtenAudioSamples, !pendingVideo.isEmpty || !pendingAudio.isEmpty)
@@ -558,7 +571,10 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         return result
     }
 
-    private func appendAudioSample(_ originalSample: CMSampleBuffer, sourceSeconds: Double) throws {
+    /// `queuesWhenNotReady` is false for a sample that is already at the head of `pendingAudio` (REVIEW1111: queuing it
+    /// again put a copy at the tail on every flush).
+    private func appendAudioSample(_ originalSample: CMSampleBuffer, sourceSeconds: Double,
+                                   queuesWhenNotReady: Bool = true) throws {
         let sampleBuffer = narrowedSample(from: originalSample)
         guard !isBeforeTimelineOrigin(sourceSeconds),
               let input = audioInput,
@@ -568,6 +584,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             return
         }
         guard input.isReadyForMoreMediaData else {
+            guard queuesWhenNotReady else { return }
             guard pendingAudio.count < 96 else {
                 droppedAudioSamples += 1
                 return
@@ -628,7 +645,8 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             }
             let before = writtenAudioSamples
             do {
-                try appendAudioSample(pending.sampleBuffer, sourceSeconds: pending.sourceSeconds)
+                try appendAudioSample(pending.sampleBuffer, sourceSeconds: pending.sourceSeconds,
+                                      queuesWhenNotReady: false)
             } catch {
                 failure = error
                 return

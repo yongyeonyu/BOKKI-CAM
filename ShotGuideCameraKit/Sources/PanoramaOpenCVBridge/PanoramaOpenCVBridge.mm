@@ -98,6 +98,8 @@ NSData *stitchFrames(
     const std::atomic_bool &cancellationRequested
 ) {
     if (frames.size() < 2 || cancellationRequested.load(std::memory_order_relaxed)) return nil;
+    // REVIEW1111: the stitcher throws on a degenerate sweep or a failed allocation; nil selects the strip fallback.
+    try {
     std::vector<cv::Mat> ordered = reverse
         ? std::vector<cv::Mat>(frames.rbegin(), frames.rend())
         : frames;
@@ -131,6 +133,9 @@ NSData *stitchFrames(
         }
     }
     return jpegData(panorama, preview ? 82 : 94);
+    } catch (...) {
+        return nil;
+    }
 }
 
 } // namespace
@@ -185,15 +190,21 @@ extern "C" BOOL sgPanoramaAppend(
         || pixelBuffer == nullptr
         || state->cancellationRequested.load(std::memory_order_relaxed)
         || state->fullFrames.size() >= kMaximumFrameCount) return false;
-    cv::Mat full = imageFromPixelBuffer(pixelBuffer, kFullMaxDimension);
-    if (full.empty()) return false;
+    // REVIEW1111: an OpenCV exception (bad size, out of memory) ends this frame, not the app.
+    cv::Mat full;
     cv::Mat low;
-    const int fullMaximum = std::max(full.cols, full.rows);
-    if (fullMaximum > kPreviewMaxDimension) {
-        const double scale = static_cast<double>(kPreviewMaxDimension) / fullMaximum;
-        cv::resize(full, low, cv::Size(), scale, scale, cv::INTER_AREA);
-    } else {
-        low = full.clone();
+    try {
+        full = imageFromPixelBuffer(pixelBuffer, kFullMaxDimension);
+        if (full.empty()) return false;
+        const int fullMaximum = std::max(full.cols, full.rows);
+        if (fullMaximum > kPreviewMaxDimension) {
+            const double scale = static_cast<double>(kPreviewMaxDimension) / fullMaximum;
+            cv::resize(full, low, cv::Size(), scale, scale, cv::INTER_AREA);
+        } else {
+            low = full.clone();
+        }
+    } catch (...) {
+        return false;
     }
     state->fullFrames.push_back(std::move(full));
     state->previewFrames.push_back(std::move(low));

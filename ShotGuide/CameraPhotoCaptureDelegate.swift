@@ -27,6 +27,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     private var timestampSeconds: Double = 0
     private var livePhotoURL: URL?
     private var processingError: Error?
+    private var livePhotoMovieError: Error?
     private var didComplete = false
 
     init(
@@ -160,7 +161,8 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         error: Error?
     ) {
         if let error {
-            processingError = error
+            // REVIEW1111: the still is already delivered; only its companion movie is missing.
+            livePhotoMovieError = error
         } else {
             livePhotoURL = outputFileURL
         }
@@ -192,9 +194,15 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         Self.trace("finished", resolvedSettings.uniqueID, error.map { String(describing: $0) } ?? "")
         guard !didComplete else { return }
         didComplete = true
-        if let error = error ?? processingError {
+        let stillOnly = photoData != nil && processingError == nil && livePhotoMovieError != nil
+        if let error = stillOnly ? nil : (error ?? processingError ?? livePhotoMovieError) {
             completion(.failure(CaptureError.captureFailed(error.localizedDescription)))
             return
+        }
+        if let livePhotoMovieError {
+            CameraDiagnostics.shared.record(error: livePhotoMovieError, event: "live_photo_movie_failed_still_kept")
+            metadata["livePhotoMovieFailed"] = "true"
+            livePhotoURL = nil
         }
         guard let photoData else {
             completion(.failure(CaptureError.captureFailed("There is no photo data.")))

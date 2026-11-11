@@ -56,6 +56,9 @@ public struct CameraLUTStylize: Hashable, Sendable {
     var grain: Double = 0
     var colourNoise: Double = 0
     var sharpen: Double = 0
+    /// PRINT1111 (user: an old print): a worn paper frame, yellowing from the edges in, stains, a light leak, dust and
+    /// scratches, 0…1. The pattern is fixed to the picture, so it is for stills (`CameraLUTPresets.isPhotoOnly`).
+    var print: Double = 0
 
     static let workingShortSide = 1080.0
 
@@ -88,8 +91,43 @@ public struct CameraLUTStylize: Hashable, Sendable {
     public static let film = CameraLUTStylize(grain: 0.6)
     /// A small CCD: oversharpened, with colour noise in the dark.
     public static let digicam = CameraLUTStylize(colourNoise: 0.014, sharpen: 1.4)
+    /// A print from an album: grain under a worn, stained paper frame.
+    public static let oldPrint = CameraLUTStylize(grain: 0.5, print: 1)
 
-    private static let all: [CameraLUTStylize] = [.comic, .animation, .sketch, .watercolor, .oil, .game, .film, .digicam, .colourSteps, .pop]
+    private static let all: [CameraLUTStylize] = [.comic, .animation, .sketch, .watercolor, .oil, .game, .film, .digicam, .colourSteps, .pop,
+                                                  .oldPrint]
+
+    /// PRINT1111: everything is placed in short sides from the canvas origin, so a preview and a full photo match.
+    private static let printKernel = try? CIColorKernel(source: """
+    \(noise)
+    kernel vec4 bokkiPrint(__sample s, vec2 origin, vec2 size, float amount) {
+      float shortSide = min(size.x, size.y);
+      vec2 u = (destCoord() - origin) / shortSide;
+      vec2 hs = size / shortSide * 0.5;
+      float wob = (bokkiStyleNoise(u * 9.0) - 0.5) * 0.012 + (bokkiStyleNoise(u * 60.0) - 0.5) * 0.004;
+      vec2 q = abs(u - hs) - (hs - vec2(0.06));
+      float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.03 + wob;
+      float edge = smoothstep(-0.002, 0.002, dist);
+      float near = smoothstep(-0.25, 0.0, dist);
+      vec3 c = s.rgb;
+      float stain = bokkiStyleNoise(u * 3.0 + 7.0) * 0.6 + bokkiStyleNoise(u * 11.0 + 3.0) * 0.4;
+      float blot = smoothstep(0.55, 0.8, stain);
+      c *= mix(vec3(1.0), vec3(0.93, 0.86, 0.70), 0.25 * blot + 0.35 * near * near);
+      c += vec3(0.05, 0.035, 0.012) * near;
+      float leak = 1.0 - smoothstep(0.0, 0.75, length(u));
+      c += vec3(0.60, 0.26, 0.04) * leak * leak * 0.9;
+      float speck = step(0.9975, bokkiStyleHash(floor(u * 420.0)));
+      c += vec3(0.5) * speck * bokkiStyleNoise(u * 50.0);
+      float col = floor(u.x * 300.0);
+      float line = step(0.992, bokkiStyleHash(vec2(col, 3.0))) * smoothstep(0.55, 0.75, bokkiStyleNoise(vec2(col * 0.37, u.y * 2.5)));
+      c += vec3(0.22) * line;
+      vec3 paper = vec3(0.86, 0.75, 0.50) * (0.9 + 0.2 * bokkiStyleNoise(u * 25.0)) * (1.0 - 0.25 * blot);
+      vec2 qo = abs(u - hs) - hs;
+      paper *= 1.0 - 0.35 * smoothstep(-0.02, 0.0, max(qo.x, qo.y) + wob);
+      c = mix(c, paper, edge);
+      return vec4(mix(s.rgb, c, amount), s.a);
+    }
+    """)
     private static let tapsPerSide = 4
 
     private static let lock = NSLock()
@@ -347,6 +385,7 @@ public struct CameraLUTStylize: Hashable, Sendable {
         for style in all where style.radius > 0 { _ = style.paint }
         _ = develop(colour: true)
         _ = develop(colour: false)
+        _ = printKernel
     }
 
     public func apply(to image: CIImage, canvas: CGRect, amount: Double) -> CIImage {
@@ -377,6 +416,10 @@ public struct CameraLUTStylize: Hashable, Sendable {
                 extent: canvas, roiCallback: { _, rect in rect },
                 arguments: [output, origin, 1 / short, seed, strength * amount]) else { return nil }
             output = next
+        }
+        if print > 0, let kernel = Self.printKernel {
+            output = kernel.apply(extent: canvas, arguments: [output.cropped(to: canvas), origin,
+                                                             CIVector(x: canvas.width, y: canvas.height), print * amount]) ?? output
         }
         return output
     }

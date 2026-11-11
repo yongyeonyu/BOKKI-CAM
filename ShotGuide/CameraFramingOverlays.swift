@@ -72,6 +72,8 @@ struct CameraLevelFramingOverlay: View {
     /// orientation, matching what portrait feels like.
     var contentRotationDegrees: Double = 0
     var photoPhysicalOrientation: CameraPhysicalOrientation?
+    /// GRIDPLACE1112: where the preview is drawn; nil centres the grid in this view as before.
+    var previewPlacement: CameraPreviewPlacement? = nil
 
     private var bubbleOffset: CGPoint {
         BubbleLevelProjection.offset(bubbleX: monitor.bubbleX, bubbleY: monitor.bubbleY,
@@ -102,6 +104,7 @@ struct CameraLevelFramingOverlay: View {
                 levelStage: 0,
                 visibleAspectRatio: visibleAspectRatio
             )
+            .placed(on: previewPlacement)
             if horizonLockMode.isEnabled {
                 HorizonLockSafeZoneOverlay(
                     mode: horizonLockMode,

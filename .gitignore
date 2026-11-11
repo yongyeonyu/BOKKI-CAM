@@ -15,3 +15,9 @@ temp.md
 # Regenerable Python bytecode from validation scripts.
 __pycache__/
 *.py[cod]
+
+# REVIEW1111: signing material stays outside the repository.
+private_keys/
+*.p8
+*.p12
+*.mobileprovision

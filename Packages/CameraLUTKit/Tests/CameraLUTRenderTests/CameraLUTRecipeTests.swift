@@ -70,8 +70,11 @@ final class CameraLUTRecipeTests: XCTestCase {
             CameraLUTRecipe(contrast: 0.1, chromaDensity: 0.4, skinProtection: 0.6),
             CameraLUTRecipe(baseChroma: 1.3, lightnessFlip: 1),
             CameraLUTRecipe(bands: [.init(hue: 40, full: 20, fade: 40, chroma: 1.2, chromaCeiling: 0.08)], baseChroma: 0),
-            CameraLUTRecipe(chromaDensity: 0.2, lightnessFlip: 0.4)
-        ]
+            CameraLUTRecipe(chromaDensity: 0.2, lightnessFlip: 0.4),
+            CameraLUTRecipe(baseChroma: 0.7, warmth: -0.02, contrast: 0.2, exposure: -1.5)   // NIGHT1111
+        ] + ["athens_white", "edinburgh_black", "london_grey", "seville_tiles", "marseille_fold"].compactMap {
+            CameraLUTRecipe.recipe(forIdentifier: "shotguide-" + $0)   // LUTSTEP1111: steps and folds
+        }
         let colours: [SIMD3<Double>] = [
             [0.5, 0.5, 0.5], [0.8, 0.1, 0.1], [0.1, 0.7, 0.2], [0.1, 0.2, 0.8], [0.6, 0.4, 0.3], [0.02, 0.01, 0.01],
             [0.95, 0.9, 0.2], [1.15, -0.05, 0.02]
@@ -289,7 +292,9 @@ final class CameraLUTRecipeTests: XCTestCase {
     func testFormulaCitiesOutsideTheFaceGuardLeaveSkinAlone() throws {
         // CameraLUTFaceGuard lists the looks that move the Monk tones by 9 a*b* units or more, and leaves out
         // the ones whose whole point is the face sharing the treatment.
-        let treatment = ["shotguide-vienna_duotone", "shotguide-budapest_bleach", "shotguide-las_vegas_flip"]
+        let treatment = ["shotguide-vienna_duotone", "shotguide-budapest_bleach", "shotguide-las_vegas_flip",
+                         "shotguide-athens_white", "shotguide-edinburgh_black", "shotguide-london_grey",   // LUTSTEP1111: black and white
+                         "shotguide-tromso_night"]   // NIGHT1111: at night the face goes dark and blue with everything else
         let monk: [SIMD3<Double>] = [[0.92, 0.84, 0.77], [0.90, 0.80, 0.70], [0.93, 0.82, 0.63], [0.82, 0.70, 0.49], [0.68, 0.51, 0.30],
                                      [0.35, 0.21, 0.09], [0.22, 0.11, 0.06], [0.12, 0.05, 0.03], [0.04, 0.03, 0.02], [0.02, 0.02, 0.01]]
         for (id, recipe) in CameraLUTRecipe.table
@@ -338,7 +343,8 @@ final class CameraLUTRecipeTests: XCTestCase {
 
     func testEverydayCitiesKeepColoursInTheirFamily() throws {
         // User: too distorted. Only Bali and Las Vegas may leave a colour's family behind.
-        let exempt = ["shotguide-bali_infrared", "shotguide-las_vegas_flip", "shotguide-vienna_duotone"]
+        let exempt = ["shotguide-bali_infrared", "shotguide-las_vegas_flip", "shotguide-vienna_duotone",
+                      "shotguide-marseille_fold"]   // LUTSTEP1111: the fold moves blue into another family on purpose
         for (id, recipe) in CameraLUTRecipe.table where recipe.replacesCube && !exempt.contains(id) && recipe.baseChroma > 0 {
             for degrees in stride(from: 0.0, to: 360, by: 6) {
                 let colour = oklch(0.65, 0.09, degrees)

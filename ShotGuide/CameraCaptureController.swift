@@ -677,34 +677,63 @@ final class CameraCaptureController {
     }
 
     /// SAVEHW1101: only a plain full-frame LUT qualifies for the live grade; regional/background LUT,
-    /// aperture blur and denoise still need the ungraded frames, so those takes keep the deferred grade.
+    /// aperture blur and denoise still need the ungraded frames.
     func liveLUTGradingEligible(_ settings: ShotGuideCaptureSettings) -> Bool {
-        // DALIVE1107 (idea 1): a one-lens Dual Aspect records one sensor file like Video, so it can grade live too.
-        let liveMode = settings.mode == .video || (settings.mode == .dualAspect
+        guard singleCameraLiveMode(settings),
+              let item = availableLUTs.first(where: { $0.id == selectedLUTIdentifier }) else { return false }
+        return lookGradesLive(item, intensity: lutIntensity, settings: settings)
+    }
+
+    /// DALIVE1107 (idea 1): a one-lens Dual Aspect records one sensor file like Video, so it can grade live too.
+    private func singleCameraLiveMode(_ settings: ShotGuideCaptureSettings) -> Bool {
+        settings.mode == .video || settings.isSingleSensorCreator || (settings.mode == .dualAspect
             && dualAspectPreviewConfiguration.lensConfiguration.sourcePolicy == .sharedSensorCrop
             && !dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses)
-        guard LiveLUTPolicy.allows(frameRate: settings.frameRate, lutIdentifier: selectedLUTIdentifier), liveMode, settings.timeLapseIntervalSeconds <= 0,
+    }
+
+    /// The look itself and the take's settings allow the GPU to grade every frame while it records.
+    private func lookGradesLive(_ item: CameraLUTItem, intensity: Double, settings: ShotGuideCaptureSettings) -> Bool {
+        guard lookCanGradeLive(item),
+              LiveLUTPolicy.allows(frameRate: settings.frameRate, lutIdentifier: item.id), settings.timeLapseIntervalSeconds <= 0,
               settings.videoCodec != .proRes422,
               // A partial look over HLG highlights did not match the export (mean ΔE 1.3); the full look does.
-              !settings.hdrEnabled || currentLUTSelectionSnapshot().intensity >= 1,
+              !settings.hdrEnabled || intensity >= 1,
               activeRegionalLUT == nil, activeSoftwareApertureFNumber == nil,
               !SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
-                  mode: settings.mode, isSingleSensorCreator: settings.isSingleSensorCreator),
-              let item = availableLUTs.first(where: { $0.id == selectedLUTIdentifier }),
-              !item.hasNoEffect, item.cube.descriptor.dimension == .threeD,
-              CameraLUTFaceGuard.softGlow(forIdentifier: item.id) == nil,   // FACEGLOW1102: needs a blur
-              CameraLUTFinish.finish(forIdentifier: item.id)?.stylize == nil else { return false }   // STYLIZE1102: looks at neighbouring pixels
+                  mode: settings.mode, isSingleSensorCreator: settings.isSingleSensorCreator) else { return false }
         return true
     }
 
-    /// SAVEHW1101: whether the session should be built for the live grade. A stabilization mode with
-    /// lookahead keeps MovieFileOutput: on the data output it would close the viewfinder's LUT tap.
+    /// VIDLIVE1112 (user): a look that can never be graded while recording, whatever the settings. The picker marks
+    /// it with the photo icon.
+    func lookCanGradeLive(_ item: CameraLUTItem) -> Bool {
+        !item.hasNoEffect && item.cube.descriptor.dimension == .threeD
+            && CameraLUTFaceGuard.softGlow(forIdentifier: item.id) == nil   // FACEGLOW1102: needs a blur
+            && CameraLUTFinish.finish(forIdentifier: item.id)?.stylize == nil   // STYLIZE1102: looks at neighbouring pixels
+            && !CameraLUTPresets.isPhotoOnly(item.id)
+    }
+
+    /// VIDLIVE1112 (user: a LUT video is saved with the look, graded live, with no question and no encode after Stop):
+    /// in a mode that records video, a look applies only where it is graded while recording. Anywhere else it is no
+    /// look, on the viewfinder and in the take.
+    private func videoLookApplies(_ item: CameraLUTItem, settings: ShotGuideCaptureSettings) -> Bool {
+        if singleCameraLiveMode(settings) { return lookGradesLive(item, intensity: lutIntensity, settings: settings) }
+        switch settings.mode {
+        case .dualCapture, .creator:
+            // MULTILUT1103: both sensor files and the composite are graded on the GPU, where the phone composes live.
+            return PiPRecordingPolicy.composesInRealtime && !settings.horizonLockMode.isEnabled
+                && activeRegionalLUT == nil && activeSoftwareApertureFNumber == nil && lookCanGradeLive(item)
+        default:
+            // Cinematic, Dual Aspect with two lenses: no live grade.
+            return false
+        }
+    }
+
+    /// SAVEHW1101: whether the session should be built for the live grade. VIDLIVE1112 (user): whenever a look applies,
+    /// whatever the storage setting; stabilization then stays off the lookahead rungs (`stabilizationAvoidsLookahead`).
+    /// A live-graded plain take writes one file, with no original before the LUT.
     private func liveLUTRecordingWanted(_ settings: ShotGuideCaptureSettings) -> Bool {
-        // OUTDEF1102: a live-graded plain take writes one file, with no original before the LUT.
-        liveLUTGradingEligible(settings) && !settings.horizonLockMode.isEnabled
-            && settings.outputStoragePolicy == .processedOnly
-            && !VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
-                sharesHighRateMovieData: true, intent: settings.effectiveVideoStabilizationIntent)
+        liveLUTGradingEligible(settings) && lutIntensity > 0 && !settings.horizonLockMode.isEnabled
     }
 
     private func syncLiveLUTRecording() {
@@ -2276,10 +2305,18 @@ final class CameraCaptureController {
                 return nil
             }
             return value.allIntensity > 0
-                ? availableLUTs.first { $0.id == value.allIdentifier && !$0.isIdentity } : nil
+                ? availableLUTs.first { $0.id == value.allIdentifier && !$0.isIdentity && lookAppliesInCurrentMode($0.id) } : nil
         }
-        guard selectedLUTIdentifier != "identity", lutIntensity > 0 else { return nil }
+        guard selectedLUTIdentifier != "identity", lutIntensity > 0, lookAppliesInCurrentMode(selectedLUTIdentifier) else { return nil }
         return availableLUTs.first { $0.id == selectedLUTIdentifier }
+    }
+
+    /// PHOTOONLY1111 / VIDLIVE1112 (user): in a mode that records video a look applies only where it is graded live; a
+    /// photo-only look never is.
+    func lookAppliesInCurrentMode(_ identifier: String) -> Bool {
+        guard !settings.mode.isPhotoMode, identifier != "identity" else { return true }
+        guard let item = availableLUTs.first(where: { $0.id == identifier }) else { return !CameraLUTPresets.isPhotoOnly(identifier) }
+        return videoLookApplies(item, settings: settings)
     }
 
     /// LUTICON1031: red, green and blue swatches passed through the LUT the current mode applies (the
@@ -2365,7 +2402,8 @@ final class CameraCaptureController {
         VideoModeStabilizationPolicy.lutPreviewFramesRequired(
             lutRequiresFrames: selectedLUTRequiresPreviewFrames,
             sharesHighRateMovieData: configuration.sharesHighRateMovieData,
-            intent: stabilizationOnHasNoEffect(configuration) ? .off : configuration.effectiveVideoStabilizationIntent
+            intent: stabilizationOnHasNoEffect(configuration) ? .off : configuration.effectiveVideoStabilizationIntent,
+            recordingPreference: configuration.lookaheadCheckPreference
         )
     }
 
@@ -2418,7 +2456,8 @@ final class CameraCaptureController {
         // that never had a lookahead to protect.
         let actionPreviewNative = VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
             sharesHighRateMovieData: configuration.sharesHighRateMovieData,
-            intent: stabilizationOnHasNoEffect(configuration) ? .off : configuration.effectiveVideoStabilizationIntent)
+            intent: stabilizationOnHasNoEffect(configuration) ? .off : configuration.effectiveVideoStabilizationIntent,
+            recordingPreference: configuration.lookaheadCheckPreference)
         return SingleCameraPreviewFrameDeliveryPolicy.requiresSoftwarePreviewFrames(
             mode: configuration.isSingleSensorCreator ? .video : configuration.mode,
             dualAspectUsesIndependentLenses:
@@ -2470,7 +2509,8 @@ final class CameraCaptureController {
             !configuration.usesMultiCamSession
                 && VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
                     sharesHighRateMovieData: configuration.sharesHighRateMovieData,
-                    intent: configuration.effectiveVideoStabilizationIntent)
+                    intent: configuration.effectiveVideoStabilizationIntent,
+                    recordingPreference: configuration.lookaheadCheckPreference)
         // LUTSTYLE1026: the LUT asked for preview frames and the lookahead rule took them
         // back. Recorded on its own so "LUT on, preview deferred" is never mistaken for
         // "LUT off" when reading a run.
@@ -5921,7 +5961,7 @@ final class CameraCaptureController {
                 savedToPhotos: saveSummary.failures.isEmpty
                     && saveSummary.identifiers.count == saveSummary.expectedCount
             )
-            recentThumbnail = compositionData.flatMap(UIImage.init(data:))
+            recentThumbnail = compositionData.flatMap { makeCaptureThumbnail($0) }
                 ?? thumbnails[.backWide]
                 ?? thumbnails.values.first
             photoLibrarySync.refresh()
@@ -6266,7 +6306,7 @@ final class CameraCaptureController {
                     ]) { _, new in new }, savedToPhotos: true
                 )
                 recentResult = result
-                if let data { recentThumbnail = UIImage(data: data) }
+                if let data { recentThumbnail = makeCaptureThumbnail(data) }
                 updateCaptureReliabilityReadback(for: result)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -6565,7 +6605,7 @@ final class CameraCaptureController {
                 }
                 guard let item = colorEffect.item else {
                     recentResult = native
-                    if let data = native.data { recentThumbnail = UIImage(data: data) }
+                    if let data = native.data { recentThumbnail = makeCaptureThumbnail(data) }
                     photoLibrarySync.refresh()
                     return
                 }
@@ -6619,7 +6659,7 @@ final class CameraCaptureController {
                         ]) { _, new in new },
                         saveToPhotos: false, codec: codec, metadataSnapshot: metadataSnapshot
                     )
-                    recentThumbnail = UIImage(data: output)
+                    recentThumbnail = makeCaptureThumbnail(output)
                 } else {
                     throw CaptureError.captureFailed("There is no photo original from the recording.")
                 }
@@ -6780,13 +6820,13 @@ final class CameraCaptureController {
                         // The queued result carries no pixels; keep the last
                         // captured frame on screen so the burst does not blank the
                         // thumbnail while it processes.
-                        if let data = native.data { recentThumbnail = UIImage(data: data) }
+                        if let data = native.data { recentThumbnail = makeCaptureThumbnail(data) }
                     }
                 }
                 guard captureTaskCoordinator.generation == captureGeneration else { return }
                 if let result = selectedResult {
                     recentResult = result
-                    if let data = result.data { recentThumbnail = UIImage(data: data) }
+                    if let data = result.data { recentThumbnail = makeCaptureThumbnail(data) }
                     photoLibrarySync.refresh()
                 }
             } catch is CancellationError {
@@ -9773,16 +9813,16 @@ final class CameraCaptureController {
                     // LUTLIVE1101 (user: LUT first, right after the sensor) / SAVEHW1101: a Video take grades
                     // its frames on the GPU instead of re-encoding afterwards.
                     let liveLUT = colorEffectSnapshot.item.flatMap { item -> CameraLUTItem? in
-                        // OUTDEF1102: a plain take graded live has no original before the LUT; Horizon keeps a companion.
-                        liveLUTGradingEligible(captureSettings) && colorEffectSnapshot.intensity > 0
-                            && (captureSettings.horizonLockMode.isEnabled || captureSettings.outputStoragePolicy == .processedOnly)
-                            ? item : nil
+                        // OUTDEF1102 / VIDLIVE1112: a take graded live has no original before the LUT, whatever the
+                        // storage setting; Horizon keeps its unleveled companion.
+                        liveLUTGradingEligible(captureSettings) && colorEffectSnapshot.intensity > 0 ? item : nil
                     }
                     await captureService.setHorizonLiveLUT(liveLUT, intensity: colorEffectSnapshot.intensity)
                     try await captureService.startRecording(
                         settings: captureSettings,
                         metadataSnapshot: metadataSnapshot,
-                        bakesEffects: recordingBakesEffects
+                        bakesEffects: recordingBakesEffects,
+                        savesSystemEndedTake: shouldDeferVideoSave
                     )
                     if requestedSettings == nil, !AirPodsTrackRecorder.shared.isActive {
                         let refreshed = await captureService.currentCapability()
@@ -10855,7 +10895,8 @@ final class CameraCaptureController {
             }
             let preference = regionalLUTPreference
             if !preference.usesRegions, preference.allIntensity > 0,
-               let item = availableLUTs.first(where: { $0.id == preference.allIdentifier && !$0.isIdentity }) {
+               let item = availableLUTs.first(where: { $0.id == preference.allIdentifier && !$0.isIdentity }),
+               lookAppliesInCurrentMode(item.id) {
                 return CameraLUTSelectionSnapshot(identifier: item.id, intensity: preference.allIntensity, item: item)
             }
             return CameraLUTSelectionSnapshot(identifier: "identity", intensity: 0, item: nil)
@@ -10864,6 +10905,7 @@ final class CameraCaptureController {
         guard allowsCreativeEffect,
               selectedLUTIdentifier != "identity",
               intensity > 0,
+              lookAppliesInCurrentMode(selectedLUTIdentifier),   // PHOTOONLY1111
               let item = availableLUTs.first(where: { $0.id == selectedLUTIdentifier }),
               !item.hasNoEffect else {   // LUTRECIPE1102: an untouched Custom is the camera's own picture
             return CameraLUTSelectionSnapshot(

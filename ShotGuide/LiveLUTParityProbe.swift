@@ -186,8 +186,10 @@ enum LiveLUTParityProbe {
             if background.isSet { return "stopped_background" }
             return ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? "stopped_thermal" : nil
         }
+        // `-ShotGuideUITestLiveLUTParity <text>` keeps the formats whose name contains it.
+        let only = LaunchArguments.value(after: .uiTestLiveLUTParity).flatMap { $0.hasPrefix("-") ? nil : $0 }
         // Frame cost at 4K on this GPU, for the look with the most finish.
-        for format in formats {
+        for format in formats where only.map({ format.name.contains($0) }) ?? true {
             guard let source = makeSource(format, width: 3840, height: 2160, context: context),
                   let destination = makeBuffer(like: source),
                   let look = looks.first(where: { $0.id == "shotguide-hong_kong_90s" }) ?? looks.first(where: { !$0.isIdentity }),
@@ -206,9 +208,37 @@ enum LiveLUTParityProbe {
                          "first_frame_with_bake_ms": String(format: "%.1f", prepareMilliseconds),
                          "p50_ms": String(format: "%.2f", samples[30]), "p95_ms": String(format: "%.2f", samples[57])])
         }
+        // LUTPIXEL1111: a high-performance look per pixel against the same look from the lattice, at 4K on this GPU.
+        for format in formats where only.map({ format.name.contains($0) }) ?? true {
+            // One 4K source per format: building it is slow in a Debug build.
+            guard let source = makeSource(format, width: 3840, height: 2160, context: context),
+                  let destination = makeBuffer(like: source) else { continue }
+            // LUTSTEP1111: the high-performance looks, the tone steps and the hue steps and fold.
+            for id in ["shotguide-athens_white", "shotguide-seville_tiles", "shotguide-marseille_fold"] {
+                for perPixel in [false, true] {
+                    if let reason = mustStop() {
+                        save(reason)
+                        return
+                    }
+                    guard let look = looks.first(where: { $0.id == id }),
+                          let grader = LiveLUTMetalGrader(item: look, intensity: 1, sensor: sensor, perPixel: perPixel) else { continue }
+                    _ = grader.render(source: source, destination: destination, faces: faces)
+                    var samples: [Double] = []
+                    for _ in 0..<60 {
+                        let start = ProcessInfo.processInfo.systemUptime
+                        _ = grader.render(source: source, destination: destination, faces: faces)
+                        samples.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                    }
+                    samples.sort()
+                    rows.append(["look": id, "format": format.name, "case": "frame_cost_4k",
+                                 "mode": grader.gradesPerPixel ? "per_pixel" : "lattice",
+                                 "p50_ms": String(format: "%.2f", samples[30]), "p95_ms": String(format: "%.2f", samples[57])])
+                    save("running")
+                }
+            }
+        }
         save("running")
         // `-ShotGuideUITestLiveLUTParity <text>` keeps the formats whose name contains it.
-        let only = LaunchArguments.value(after: .uiTestLiveLUTParity).flatMap { $0.hasPrefix("-") ? nil : $0 }
         for format in formats where only.map({ format.name.contains($0) }) ?? true {
             guard let source = makeSource(format, width: 1920, height: 1080, context: context) else { continue }
             for look in looks where !look.isIdentity && look.cube.descriptor.dimension == .threeD {
@@ -216,6 +246,9 @@ enum LiveLUTParityProbe {
                     save(reason)
                     return
                 }
+                // LUTPIXEL1111: a formula look is measured both ways, so the two modes meet the same Core Image reference.
+                let modes: [Bool] = LiveLUTPolicy.isHighPerformanceLook(look) ? [false, true] : [false]
+                for perPixel in modes {
                 for (name, sensorCase, faceCase, colorCase, intensity) in [
                     ("plain", nil, [], nil, 1.0), ("sensor_faces", sensor, faces, nil, 1.0),
                     ("faces_apart", nil, faces, apart, 1.0), ("faces_close", nil, faces, close, 1.0), ("half", nil, [], nil, 0.5)
@@ -224,10 +257,12 @@ enum LiveLUTParityProbe {
                         var row = ["look": look.id, "format": format.name, "case": name]
                         defer { rows.append(row) }
                         guard let metal = makeBuffer(like: source), let core = makeBuffer(like: source),
-                              let grader = LiveLUTMetalGrader(item: look, intensity: intensity, sensor: sensorCase) else {
+                              let grader = LiveLUTMetalGrader(item: look, intensity: intensity, sensor: sensorCase,
+                                                              perPixel: perPixel) else {
                             row["error"] = "setup"
                             return
                         }
+                        row["mode"] = grader.gradesPerPixel ? "per_pixel" : "lattice"
                         guard grader.render(source: source, destination: metal, faces: faceCase, faceColors: colorCase) else {
                             row["error"] = "render"
                             return
@@ -253,10 +288,12 @@ enum LiveLUTParityProbe {
                         row["smooth_p99"] = String(format: "%.3f", distances.smoothP99)
                         row["smooth_max"] = String(format: "%.3f", distances.smoothMax)
                         if name == "plain", format.name == "420f_p3", distances.p99 > 1 {
-                            writeJPEG(metal, to: directory.appendingPathComponent("\(look.id)-metal.jpg"), context: context)
+                            let mode = grader.gradesPerPixel ? "-pixel" : ""
+                            writeJPEG(metal, to: directory.appendingPathComponent("\(look.id)\(mode)-metal.jpg"), context: context)
                             writeJPEG(core, to: directory.appendingPathComponent("\(look.id)-core.jpg"), context: context)
                         }
                     }
+                }
                 }
                 save("running")
             }

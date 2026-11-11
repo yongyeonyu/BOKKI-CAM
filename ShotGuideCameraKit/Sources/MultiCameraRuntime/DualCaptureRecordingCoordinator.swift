@@ -212,9 +212,11 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     @discardableResult
     public func appendVideo(_ sampleBuffer: CMSampleBuffer, side: DualCaptureCameraSide) -> Bool {
         lock.lock()
-        guard acceptsSamples, !didFinish, startupError == nil,
+        // REVIEW1111: the stop boundary is noted before the failure check, so Stop on a failed take does not wait
+        // its full timeout for a boundary that could never be recorded.
+        guard acceptsSamples, !didFinish,
               let timestamp = sampleTimestamp(sampleBuffer),
-              acceptsVideoTimestampLocked(timestamp, side: side) else {
+              acceptsVideoTimestampLocked(timestamp, side: side), startupError == nil else {
             lock.unlock()
             return false
         }

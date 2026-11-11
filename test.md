@@ -196,6 +196,153 @@
 - 마무리 질문(FINISH1105): Finish Now 51.9초, Keep Originals 통과.
 - 미실행: `ShotGuideTests`(이번 변경의 단위 테스트 포함), 저장본 육안 확인, iPhone 18 정리 확인.
 
+### GRIDPLACE1112 그리드를 미리보기 위에 그림 (2026-11-12)
+
+- 요청: "고쳐" — COMPGRID1112에서 찾은, 그리드가 미리보기 밖(아래)으로 넘어가는 문제.
+- 원인(iPhone 11 화소 측정): 미리보기는 상단 바 아래 119–619 pt인데, 그리드는 화면 전체 가운데에 맞춘 156–656 pt에 그려짐.
+- 변경: `CameraPreviewPlacement`(미리보기의 실제 사각형 + 좌표 공간 이름). 단일 미리보기에서는 그리드(`CameraFramingOverlay.placed(on:)`), 커스텀 그리드 터치 띠(`CameraOverlayTapTarget`), 편집기(`OverlayGridEditorView.visibleRect`)가 모두 `singleMenuFrame` 안의 aspect-fit 사각형을 씀. 다른 화면 구성(멀티캠·MultiPhoto)이나 사각형을 아직 모를 때는 기존 가운데 맞춤.
+- 빌드: Debug `** BUILD SUCCEEDED **`(`/private/tmp/SG2801-devlogs/GRIDPLACE1112/build.log`).
+- iPhone 18 Pro Max 화면(iPhone 11은 다른 세션이 잠가 둠). 명령 `xcrun devicectl device process launch --device 00008160-000E195A1140000A --terminate-existing com.taption.shotguide -- -ShotGuideUITestNoPreferencePersistence -camera.gridPreset <goldenTriangle|thirds> -camera.mode photo`. 미리보기가 스크린샷의 y 529–2287 px. 황금 삼각형의 대각선이 미리보기 네 모서리에서 정확히 시작하고 끝남. 3분할 가로선은 1/3·2/3 지점(약 1115·1702 px). 결과 `build/validation/GRIDPLACE1112/ip18-goldenTriangle.png`, `ip18-ruleOfThirds.png`.
+- 미확인: 편집기 선이 카메라 그리드와 겹치는지, 미리보기 터치로 편집기 열기(둘 다 손 조작), 가로 화면, Creator 모드, 저장 영역 가이드를 켰을 때, iPhone 11.
+
+### COMPGRID1112 사진 작가 구도 그리드 (2026-11-12)
+
+- 요청: 조사한 구도 그리드 추가(사용자 선택: 황금 삼각형, 대각선 구도, 황금 나선, 다이내믹 시메트리; 방향은 방향별로 따로 항목).
+- 변경: `CameraGridPreset`에 `goldenTriangle`(↘)·`goldenTriangleRising`(↗), `diagonalMethod`, `dynamicSymmetry`(두 대각선 + 역대각선 4 + 역대각선이 긴 변과 만나는 점의 가로/세로선), 황금 나선 방향 `goldenRatioLowerLeft`·`UpperRight`·`UpperLeft`. 기존 "Golden ratio guide"가 이미 황금 사각형과 나선을 그리므로 같은 기능을 두 곳에 두지 않으려고 그 줄을 방향 4가지 목록으로 바꿈(`goldenRatio` = 오른쪽 아래). 화면 방향과 관계없이 나선의 눈이 고른 모서리로 감. 기존 세로 화면 사용자는 좌우가 한 번 바뀜. 삼각형·나선은 N×N처럼 한 줄에서 방향 목록. 영어 문자열 3개 추가. 사선·곡선 그리드는 실선.
+- 테스트: `swift test --package-path ShotGuideCameraKit --filter CameraUIContractTests` 통과(새 `testCompositionGuidesKeepTheirGeometry`: 삼각형·역대각선 직교, 대각선 45°, 선이 틀 안, 나선 눈 위치, 가로/세로). 앱 빌드 `** TEST BUILD SUCCEEDED **`(`/private/tmp/SG2801-devlogs/COMPGRID1112-build.log`).
+- iPhone 11 화면(`-ShotGuideUITestNoPreferencePersistence -camera.gridPreset <이름>`): 6종 모두 의도한 모양. `build/validation/COMPGRID1112/guides-on-ip11.png`.
+- 발견(기존 문제): 그리드가 미리보기 밖으로 넘어감 → GRIDPLACE1112에서 고침. 기존 황금 나선은 매끈한 나선이 아니라 오목한 호가 뾰족하게 만나는 모양.
+- 미확인: 메뉴에서 손으로 고르기, 가로 화면, iPhone 18.
+
+### GRIDSLOW1111 그리드 메뉴 열림 측정 (2026-11-11, iPhone 11 Pro, Debug)
+
+- 프로브: 그리드 버튼을 누른 때(또는 `-ShotGuideUITestGridMenuProbe`가 연 때)부터 메뉴 내용이 붙을 때(`appear_ms`), 그 뒤 메인 스레드가 빌 때(`main_free_ms`). 로그 `grid_menu_opened`. 명령 `xcrun devicectl device process launch --device 00008030-001628201AD2802E --terminate-existing com.taption.shotguide -- -ShotGuideUITestGridMenuProbe`.
+- 결과(12회, 첫 회와 나머지 중앙값, ms): 지금 메뉴 첫 291 / 이후 149. `ViewThatFits` 뺀 판 173 / 122. 내용을 글자 하나로 바꾼 판 105 / 78. 즉 팝오버 표시와 부모 화면 재계산이 약 78 ms, 메뉴 내용이 약 71 ms이고 그중 `ViewThatFits`의 이중 배치가 약 27 ms.
+- 결과 `build/validation/GRIDSLOW1111/ip11-grid-menu.json`. 임시 실험 스위치는 지웠고 측정 로그와 프로브는 남김.
+- 수정(사용자 요청): 그리드 메뉴는 내용을 한 번만 배치(`CameraBoundedScrollContent(singlePass:)`, 스크롤 뷰 높이 = 내용 높이, 상한에서 스크롤). 열림 상태를 `CameraGridMenuButton`으로 옮겨 컨트롤 화면 전체가 다시 계산되지 않음. 닫기는 메뉴의 선택 동작이 직접 함.
+- 수정 후(같은 프로브, 23:35): 첫 회 231 ms(전 291), 이후 중앙값 118.5 ms(전 149), 내용 붙기까지 67 ms(전 94). 약 21% 빨라짐. 메뉴가 열린 화면 `build/validation/GRIDSLOW1111/menu-open-after-fix.png`(두 열 정상, 높이 상한에서 오른쪽 열 스크롤).
+- 2차(사용자 "더 줄여"): 부분별 실험(모두 팝오버로 뜨는 것을 화면으로 확인, 중앙값). 지금 118.5 ms, 팝오버 장식(`CameraPopoverChrome`) 뺌 101.8(첫 회 267→142), 테두리 선 뺌 112.7. 메뉴 내용과 그림자는 거의 0. 장식을 빼면 시스템 말풍선·화살표가 돌아와 빼지 않고, 장식이 붙을 때·나타나기 전·나타난 뒤 매번 같은 값을 다시 쓰던 것을 바뀐 값만 쓰게 고침.
+- 최종(00:10, 2회): 첫 회 164~165 ms(원래 291), 이후 중앙값 119 ms(원래 149). 메뉴 화면 `build/validation/GRIDSLOW1111/menu-open-final.png`, 변형 비교 `chrome-border-variants.png`.
+- 실수 기록: 1차 실험 판 일부가 팝오버 유지 설정 없이 전체 화면 시트로 떠서(사용자 지적) 그 값은 버리고 다시 쟀음. "그림자 24 ms"도 그 실험 방식 탓의 잘못된 판정이라 그림자는 되돌림.
+- GRIDINVIEW1112(사용자 "바꿔", 2026-11-12): 시스템 팝오버 대신 컨트롤 화면 안에서 버튼 바로 아래에 직접 그림(`CameraGridMenuLayer`, 위치는 anchor). 메뉴 밖을 누르면 닫힘. 모양(유리·테두리·그림자·폭 330)은 같음. 열림 상태는 `CameraGridMenuState`이고 카메라 화면은 읽지 않으며, 열린 동안만 `CameraGridMenuLift`가 컨트롤을 상태 표시 층 위로 올림(처음엔 "Retry previous mode" 알림이 메뉴를 가렸음).
+- 최종(00:21, iPhone 11 Debug, 2회): 첫 회 159~165 ms(원래 291), 이후 중앙값 92~93 ms(원래 149). 화면 `build/validation/GRIDSLOW1111/menu-in-view.png`.
+- 미확인: 손가락으로 메뉴 밖 눌러 닫기, 둘째 화면의 사진 선택기, 가로 화면 위치, iPhone 18·Release.
+- 미확인: iPhone 18·Release 빌드.
+
+### OVLTAP1111 미리보기에서 커스텀 그리드 선을 누르면 편집기 (2026-11-11, 기기 미확인)
+
+- 변경: 화면에 보이는 커스텀 그리드의 선 양옆 9 pt 띠만 터치 영역(`CameraOverlayTapTarget`, 그리기와 같은 `projectedPaths`). 선 위를 누르면 그 슬롯의 편집기가 열리고 띠 밖은 초점 터치 그대로. 녹화·처리 중, Multi Camera·Dual Aspect·Multi Photo에서는 꺼짐. 로그 `overlay_grid_preview_tapped`.
+- 빌드: `** TEST BUILD SUCCEEDED **`, `/private/tmp/SG2801-devlogs/OVLTAP1111-build.log`. 실기기 터치 확인 미실행.
+
+### LUTSTEP1111 고사양 LUT를 새 계산 방식 필터로 한정, 새 필터 5개 (2026-11-11)
+
+- 요청: 고사양은 기존 필터에 없던 계산(색상 단계 반올림·특정 단계만 남기기, 흰색·검정·회색 쪽으로 반올림, 스펙트럼 영역 뒤집기·겹치기)으로 만든 필터만. 포토샵 수동 보정 느낌. 단순 색 변환은 일반.
+- 변경: 공식 항 추가 `hueSteps`·`hueStepOffset`·`hueStepMask`·`droppedChroma`·`stepSharpness`·`toneSteps`·`toneBias`·`toneStepStrength`·`toneTowardMiddle`·`foldHue`·`foldWidth`·`foldOverlaps`. Swift 공식, Core Image 커널(stepped 변형), Metal 셰이더, 셰이더 미러 테스트에 같은 계산. 고사양 판정 = 이 항을 쓰는 필터(`isStepped`). 기존 필터는 모두 일반(표) 방식으로 되돌림.
+- 새 필터(iPhone 18 Pro·Pro Max에서만 목록 노출, CPU 아이콘·로컬 톤): Athens(흑백 흰색 강조), Edinburgh(흑백 검정 강조), London(흑백 회색 강조), Seville(12단계 중 빨강·주황·노랑·파랑만), Marseille(파랑을 청록에 접어 겹침). 비교 `build/validation/LUTSTEP1111/new_ref.png`, `new_rose.png`.
+- 테스트: `swift test --package-path Packages/CameraLUTKit --jobs 4` 71개 실패 0, 건너뜀 5(`/private/tmp/SG2801-devlogs/LUTSTEP1111-lutkit-tests.log`). 커널과 Swift 일치, 셰이더 사본 일치, 흰/검/회 비율, 색 빈칸·접기, 목록 노출 규칙.
+- iPhone 18 프로브(부분): Athens·Edinburgh 픽셀 방식 평균 ΔE 0.02~0.03, p99 0.38. 4K 비용 p50 2.1~2.6 ms, p95 최대 4.8 ms. London·Seville·Marseille 색 일치는 177행에서 멈춰(폰 사용 중으로 보임) 중단. `build/validation/LUTSTEP1111/parity-420f-partial.json`.
+- 미확인: London·Seville·Marseille 기기 색 일치, 실제 녹화·미리보기 눈 확인, 10비트·HLG.
+
+### DUBLIN1111 Dublin 특색 강화 (2026-11-11)
+
+- 원인: 초록 선택 범위가 색상 145°±30°라 흔한 나뭇잎 초록(110~130°)이 빠지고 회색 대비가 약함(0.04).
+- 변경: 노란 초록(120°)을 에메랄드로 22° 돌려 합류, 초록 채도 1.8~1.9, 조금 어둡게, 회색 대비 0.2. 비교 `build/validation/DUBLIN1111/dublin_compare.png`. 엔진 테스트 통과. 기기 미확인.
+
+### OVLSEG1111 그리드 편집기: 선택 옆 +/삭제, 선 이동 (2026-11-11, 기기 미확인)
+
+- 변경: 점·선·도형을 선택하면 바로 옆에 [+][삭제]가 뜸(점: 옆 구간에 점 추가·점 삭제, 선: 가운데에 점 추가·도형 삭제, 도형: 가장 긴 선에 추가·도형 삭제, 길게 누르면 도형 삭제). 아래 도구 막대의 ⊕와 휴지통은 제거(같은 기능 두 곳 금지). 선택된 도형의 선을 누르면 선이 선택되고(청록 강조) 끌면 양 끝 점이 함께 이동. 처음 누른 도형은 전처럼 통째로 이동. 곡선·원·밀집 자유곡선은 선 선택 제외. 식별자 `overlayGrid.delete`·`overlayGrid.addPoint` 유지.
+- 빌드: `** TEST BUILD SUCCEEDED **`, `/private/tmp/SG2801-devlogs/OVLSEG1111-build.log`. 실기기 조작과 UI 테스트 미실행(도구 막대 스와이프로 삭제 버튼을 찾던 테스트는 손봐야 할 수 있음).
+
+### LUTPIXEL1111·LUTTONE1111 고사양 LUT (2026-11-11, iPhone 18 Pro Max)
+
+- 요청: 고사양 폰 전용 LUT(사용자 선택: 실시간 픽셀 공식, iPhone 18 Pro·Pro Max만), CPU 아이콘, 기존 LUT에 없는 특별한 실시간 효과.
+- 변경: 공식 필터(그림 스타일 제외)를 실시간 셰이더가 픽셀마다 계산(`liveLUTRecipe`, 센서 보정 포함). 로컬 톤(입체감) 마무리 추가, 사진·사후 처리는 Core Image, 실시간은 기존 빛 번짐 파이프라인 재사용. 기종 표 `gradesFormulaPerPixel`, 엔진 스위치 `CameraLUTHighPerformance`(기본 꺼짐), LUT 목록 `cpu` 아이콘(접근성 "High-performance"). 엔진 공개 API는 추가만 함(`shaderParameters`, `CameraLUTHighPerformance`, `CameraLUTFinish.localTone`).
+- 호스트 테스트: `swift test --package-path Packages/CameraLUTKit --jobs 4` 68개 실패 0, 건너뜀 5(`/private/tmp/SG2801-devlogs/LUTTONE1111-lutkit-tests.log`). 셰이더 Swift 사본이 모든 공식 필터에서 공식과 상대 오차 0.2% 미만, 로컬 톤의 어두운 영역 열림·밝은 영역 유지·톤 순서. `swift test --package-path ShotGuideCameraKit --filter DeviceHealthKitTests` 통과(18 Pro만 켜짐).
+- iPhone 18 일치 프로브(`-ShotGuideUITestPerformance -ShotGuideUITestLiveLUTParity 420f`, 392행, 발열 nominal): 공식 필터 21개 모두 Core Image 대비 픽셀 방식 평균 ΔE 0.06~0.22(표 방식 0.07~0.39), p99 최대 2.3(표 방식 5.1), 105쌍 중 100쌍이 표 방식보다 가까움. 그림 스타일 8개는 원래 실시간 대상이 아니라 표 방식 ΔE가 큼(기존과 동일). 결과 `build/validation/LUTPIXEL1111/parity-420f.json`.
+- 4K 프레임 비용(로컬 톤 포함): 픽셀 방식 p50 2.2~3.8 ms, p95 최대 4.5 ms. 표 방식 1.6 / 3.6 ms. 4K60 한 프레임은 16.7 ms.
+- 실제 녹화(Sapporo 4K60 10초, `-camera.output.storagePolicy processedOnly`): `lut_live_grader_prepared mode=per_pixel`, grade 617/617, 놓침 0, 기록 616/617, 저장 0.23초, Stop 뒤 재준비 0.38초. 프로브 결과 파일은 `failed`(phase record_start)로 남았는데 녹화·저장·재준비가 모두 정상이라 판정 원인 미확인. `build/validation/LUTPIXEL1111/rec2-measurements.json`. 원본+보정본 설정에서는 기존 규칙대로 사후 처리로 감(첫 녹화).
+- 로컬 톤 화면 비교(Mac, 사용자 사진): `build/validation/LUTPIXEL1111/local_tone_jeju.png`.
+- 미확인: 저장된 영상과 미리보기의 눈 확인, 10비트·HLG 일치(이번엔 420f만), 장시간 발열, iPhone 18 Pro(19,2), 수평 보정 Multi Camera는 사후 처리로 감, `ShotGuideTests` 미실행.
+
+### VIDLIVE1112 영상 LUT는 실시간으로 입혀지는 것만, 저장은 LUT 영상 하나 (2026-11-12, iPhone 18 확인)
+
+- 사용자 요청: LUT를 켜고 영상을 찍으면 묻지 않고 LUT 영상이 저장. 따로 인코딩해야 하는 LUT는 영상에서 사용 불가. 선택: "LUT 켜면 표준 보정", "LUT 영상만 저장".
+- 영상 모드(Video, 단일 센서 Creator, 공유 센서 Dual Aspect)에서 실시간으로 못 입히는 look(Seoul처럼 뽀샤시·스타일 마무리가 있는 것, 사진 전용, 그 기기·fps에서 `LiveLUTPolicy`가 막는 것, ProRes·시간 경과·지역 LUT·조리개·노이즈 제거 조합)은 목록에서 흐리게 표시되고 고를 수 없음. Multi Camera·dualCapture는 실시간 PiP 합성일 때만 허용. 사진 아이콘은 영상에 못 쓰는 look 전부에 표시.
+- 촬영 끝 사후 LUT 내보내기와 마무리 질문을 영상 LUT에서 제거(Multi Camera 마무리는 그대로). 실시간으로 입힌 영상이면 원본을 따로 남기지 않음.
+- 손떨림 보정: LUT가 켜지면 1초 늦게 나오는 보정(cinematicExtended 계열)을 빼고 표준 보정으로. 그 보정 단계에서는 실시간 LUT가 꺼졌기 때문.
+- 실기기(iPhone 18 Pro Max, 4K30, Helsinki, 저장 정책 originalAndProcessed, 10초):
+  - 보정 끔: `lut_live_bake_finished` 303프레임, 놓친 프레임 0, 1개 저장 0.27초, 마무리 질문 없음. `/private/tmp/SG2801-devlogs/VIDLIVE1112/m1.json`, `run1.jsonl`.
+  - 보정 On(auto): look 적용 뒤 `stabilization_resolved` candidates `standard`, applied_mode 1(look 적용 전엔 cinematicExtended). 307프레임 실시간, 놓친 프레임 0, `awaits_finish_approval false`, `video_originals_saved asset_count 1` 0.26초, 사진 앱 영상 1개, 305프레임 30fps. `/private/tmp/SG2801-devlogs/VIDLIVE1112/r3-measurements.json`, `r3-diagnostics.jsonl`.
+  - 명령: `xcrun devicectl device process launch --device 00008160-000E195A1140000A --terminate-existing com.taption.shotguide -- -ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun -ShotGuideUITestPerformanceSoak -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestMinimumFreeBytes 20000000000 -camera.output.storagePolicy originalAndProcessed -ShotGuideUITestRecordingCycles 1 -ShotGuideUITestRecordingResolution uhd4K -ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingSeconds 10 -ShotGuideUITestRecordingWithoutHUD -ShotGuideUITestRecordingColorEffect -ShotGuideUITestRecordingLook shotguide-helsinki_blue -ShotGuideUITestRecordingStabilization auto`. 결과는 `Documents/PERF1011A1/<run>/`. 프로브는 `-ShotGuideUITestRecordingColorEffect`가 없으면 look을 고르지 않음.
+- 테스트: `swift test --package-path ShotGuideCameraKit` 97개 실패 0(`LiveLUTStabilizationPolicyTests` 4개 추가, `/private/tmp/SG2801-devlogs/VIDLIVE1112-kit-tests.log`). 앱 빌드 `** TEST BUILD SUCCEEDED **`(`/private/tmp/SG2801-devlogs/VIDLIVE1112-build.log`).
+- 미확인: 저장 영상 화면 눈 확인(로그상 실시간 grade 307프레임), 목록에서 흐린 look 화면 확인 [손], iPhone 11(4K60에서는 LUT 전부 사용 불가가 되는지), Action(보정 단계가 전부 lookahead라 LUT 선택 시 기존처럼 Action이 꺼짐), Multi Camera 실시간 PiP + LUT.
+
+### PRINT1111·PHOTOONLY1111·NIGHT1111 Naples(낡은 인화 사진), 사진 전용 표시, Tromso(낮을 밤으로) (2026-11-11, 기기 미확인)
+
+- Naples(`shotguide-naples_print`, 🇮🇹, Styles, 사진 전용): 누렇게 바랜 공식 + 그레인 + 마무리(닳은 종이 테두리, 가장자리부터의 변색, 얼룩, 빛샘, 먼지, 긁힘). 무늬는 짧은 변 기준이라 미리보기와 저장본이 같음. 날짜 도장은 기존 기능. 비교 `build/validation/CLOUDY1111/new_compare.jpg`.
+- 사진 전용: `CameraLUTPresets.isPhotoOnly`(Naples 하나). LUT 목록에 `photo` 아이콘(접근성 "Photo only"). 영상을 찍는 모드에서는 미리보기와 촬영 모두 필터 없음(`lookAppliesInCurrentMode`). 나머지 필터는 모두 영상에 적용되어 아이콘 없음.
+- Tromso(`shotguide-tromso_night`, 🇳🇴, Cool, 공식만, 영상에도 적용): 사용자 요청 "낮에 찍은 사진을 밤으로". 공식에 `exposure` 항(스톱 단위, 빛을 먼저 곱함)을 추가함. 기존 톤 항은 밝기에 더하는 방식이라 중간 톤을 충분히 못 내림. Swift 계산·Core Image 커널 앞단·Metal 셰이더·미러 테스트에 같은 계산. Tromso는 −2.1스톱, 대비 0.4, 채도 0.62, 파란 기. 사용자 지적("얼굴이 너무 어둡다")으로 피부색 범위만 밝기와 색을 되살림(어두운 머리는 제외되도록 밝기 하한을 둠). 원본 적용: 하늘 L 0.88→0.57, 바다 0.72→0.42, 산 0.49→0.23, 피부 0.73→0.59(수정 전 0.44). 비교 `build/validation/CLOUDY1111/night_compare.jpg`(원본, Tromso, 사용자의 플래시 보정본).
+- 플래시(Ibiza)는 만들었다가 제거: 밝기·색은 사용자 사진과 맞췄으나(피부 0.84 대 0.83, 하늘 0.57 대 0.59) 피부 윤기와 입체감을 못 따라감. 사용자 기준("그 품질이 안 되면 만들지 말자")에 따라 필터, Vision 피사체 분리, 터치로 피사체 고르기, 선택 경계 표시를 모두 삭제. 그 사진은 AI로 빛을 다시 그린 것으로 보이며, 같은 품질에는 얼굴 형태를 추정해 빛을 다시 계산하는 모델이 필요. 마지막 결과 `build/validation/CLOUDY1111/flash_compare.jpg`, `flash_zoom.jpg`.
+- 테스트: `swift test --package-path Packages/CameraLUTKit --jobs 4` 73개 실패 0, 건너뜀 5(`/private/tmp/SG2801-devlogs/NIGHT1111-lutkit-tests.log`). Tromso는 얼굴도 함께 처리되는 필터라 피부 보존 검사의 예외 목록에 넣음. `swift test --package-path Packages/CameraQualityKit --jobs 4` 종료 코드 0.
+- 빌드: `** TEST BUILD SUCCEEDED **`, `/private/tmp/SG2801-devlogs/NIGHT1111-build.log`.
+- 미확인: 실기기 전부(Naples 미리보기·저장 사진·아이콘·영상 모드에서 빠지는지, Tromso 미리보기·사진·영상·실시간 grade). 맑은 날 사진에서의 Tromso. 앱 look 목록 테스트(47개로 수정, 미실행).
+
+### CLOUDY1111 흐린 날 사진 보정본 24장 대조, Nice 필터 추가 (2026-11-11, 기기 미확인)
+
+- 요청: 흐린 날 원본 1장과 사람들이 보정한 24장(`~/Downloads/아카이브.zip`). 우리 필터와 비슷한 것은 손보고, 없는 것은 추려서 만들기.
+- 방법: 원본과 24장의 하늘·바다·피부·튜브·산·수영장 영역을 OKLab으로 측정(`build/validation/CLOUDY1111/regions.txt`). 우리 공식 필터 전부를 원본에 엔진으로 렌더해 영역 거리로 가장 가까운 필터를 찾음. 보정본은 구도가 조금씩 달라 픽셀 단위가 아니라 영역 평균으로 비교.
+- 결과: 24장 중 15장이 회색 하늘·바다를 파랗게 만든 것. 원본 하늘 채도 0.020, 바다 0.015인데 보정본은 0.04~0.15. 우리 필터는 채도 0.02 아래를 고르지 않아 아무것도 이 방향으로 가지 않았음(가장 가까운 Helsinki도 거리 0.31 이상).
+- 새 필터 Nice(`shotguide-nice_azure`, 🇫🇷, Cool 묶음, Maldives 다음, 공식만, 모든 기종): 채도 0.004부터 옅은 파랑을 골라 2.6배, 회녹색 물은 파랑으로, 흰색은 차게, 피부는 밝고 따뜻하게, 검정은 내림. 원본 적용 결과 하늘 채도 0.020→0.059(보정본 0.043~0.069), 바다 0.015→0.048(0.029~0.074), 피부 밝기 0.73→0.81(0.80~0.84)·채도 0.057(0.062~0.070), 튜브 0.071(0.053~0.080). 비교 `build/validation/CLOUDY1111/nice_compare.jpg`(원본, Nice, 보정본 2장, Helsinki).
+- 손본 것: Helsinki `skinProtection` 0.5→0.75. 파랗게 간 보정본은 모두 피부를 따뜻하게 뒀는데 Helsinki는 피부 채도를 0.048→0.026으로 뺐음(변경 후 0.036).
+- 테스트: `swift test --package-path Packages/CameraLUTKit --jobs 4` 71개 실패 0, 건너뜀 5(`/private/tmp/SG2801-devlogs/CLOUDY1111-lutkit-tests.log`).
+- 앱 빌드: 23:2x 첫 빌드는 메인 세션의 임시 코드(`CameraControlsView.swift:951`) 때문에 실패. 그 코드를 지운 뒤 23:31 빌드는 Nice 변경(23:23 저장)을 포함해 `** TEST BUILD SUCCEEDED **`, `/private/tmp/SG2801-devlogs/OVLTAP1111-build.log`.
+- 미확인: 실기기, 맑은 날 사진에서 Nice가 과하지 않은지(기준 사진 한 장만 확인), 앱의 look 목록 테스트(Nice 추가, 미실행).
+
+### LUTSAPPORO1111 Sapporo 필터 추가 (2026-11-11, 기기 미확인)
+
+- 요청: 사용자가 준 원본·보정본 한 쌍(초록빛 방의 시계 → 크림 톤). 두 장을 픽셀 단위로 OKLab 비교: 초록 색조(색상 113~120°, 채도 0.045~0.07)가 모든 밝기에서 색상 90~96°, 채도 절반으로 바뀜. 밝기는 평균 L 0.58→0.73.
+- 변경: 공식만 있는 look `shotguide-sapporo_cream`(이름 Sapporo, 사용자 확정, 🇯🇵, Clean 묶음, Jeju 다음). 큐브 파일 없음. 공개 API 변경 없음.
+- 밝기: 그대로 맞추면 검정이 L 0.7까지 떠서(원본이 어둡게 찍힌 노출 차이) 검정 0.12 매트 띄움과 약한 중간 밝기 상승만 넣음. 노출은 카메라에 맡김.
+- 결과(원본에 엔진 `filteredImage` 적용, Mac): 색상 118°→93°(보정본 92°), 채도 0.053→0.029(보정본 0.027), a·b 거리 0.0314→0.0061. 밝기 0.58→0.62(보정본 0.73). 비교 `build/validation/LUTSAPPORO1111/sapporo_vs_edit.png`(원본·필터·보정본).
+- 일반 사진(`sapporo_reference.png`): 피부(색상 62°)·하늘·빨강 유지, 나뭇잎 초록은 베이지로 바뀜(보정본의 변환을 그대로 옮긴 결과). 밝기와 나뭇잎 처리는 사용자가 지금대로 확정.
+- 테스트: `swift test --package-path Packages/CameraLUTKit --jobs 4` 63개 실패 0, 건너뜀 4(`/private/tmp/SG2801-devlogs/LUTSAPPORO1111-lutkit-tests.log`). 앱 빌드 `** TEST BUILD SUCCEEDED **`(`LUTSAPPORO1111-build.log`).
+- 미확인: 실기기 미리보기·사진·영상, 실제 얼굴. 앱의 look 목록 테스트는 Sapporo를 넣어 고쳤지만 이번 빌드로는 미실행.
+
+### LUTJEJU1111 Jeju 필터 추가 (2026-11-11, 기기 미확인)
+
+- 요청: 사용자가 준 사진 5장(흰 담장의 여름 장미)의 느낌. 사진을 OKLab으로 측정: 검정 L 0.18~0.21(들뜸), 흰색 b −0.017(약간 푸름), 초록 색상 144~159°·어두움, 빨강 색상 25°·채도 0.17~0.18, 하늘 채도 0.03.
+- 변경: 공식만 있는 look `shotguide-jeju_camellia`(이름 Jeju, 사용자 확정, 🇰🇷, Clean 묶음, Seoul 다음). 큐브 파일 없음. `CameraLUTRecipe.table`, `CameraLUTPresets`. 공개 API 변경 없음(BOKKI Filter는 목록을 읽어 자동 반영, Filter 빌드는 돌리지 않음).
+- 렌더 확인(Mac, 엔진 `filteredImage`): `LUTRECIPE_SHEET_DIR=… LUTS_DIR=ShotGuide/LUTs REFERENCE=…/lut-reference.png swift test --package-path Packages/CameraLUTKit --filter testWriteComparisonWhenRequested`. 기준 이미지에서 검정 L 0.11→0.21, 초록 색상 117°→145°, 흰색 b −0.013→−0.021, 하늘 채도 0.044→0.039, 피부 색상 61°→56°. 전후 비교 `build/validation/LUTJEJU1111/jeju_compare.png`.
+- 테스트: `swift test --package-path Packages/CameraLUTKit --jobs 4` 63개 실패 0, 건너뜀 4(`/private/tmp/SG2801-devlogs/LUTJEJU1111-lutkit-tests.log`). 다른 공식 look과의 구분, 톤 순서, 피부 보존, 색 계열 유지 검사 포함.
+- 빌드: `** TEST BUILD SUCCEEDED **`, `/private/tmp/SG2801-devlogs/LUTJEJU1111-build.log`.
+- 미확인: 실기기 미리보기·사진·영상, 실시간 grade, 실제 얼굴. `ShotGuideTests`의 look 목록 검사는 고쳤지만 미실행.
+
+### GRIDHIER1111 그리드 메뉴 Overlay 숫자 우선 2단계 (2026-11-11, 기기 미확인)
+
+- 요청: Overlay는 숫자를 고르면 다음 메뉴가 나오는 계층으로. 사용자 선택: 숫자를 누르면 그 Overlay를 켜고 다음 메뉴를 엶.
+- 변경: `ShotGuide/CameraGridSettingsPanel.swift`. 첫 화면은 슬롯마다 한 줄(5줄, 이전 15줄). 둘째 화면은 `Show`, `Grid`+편집, `Photo`+삭제 또는 `Add Photo`. 기존 콜백만 사용, 새 기능 없음. Grid 쪽과 `Off` 두 줄은 그대로.
+- 빌드: `** TEST BUILD SUCCEEDED **`, `/private/tmp/SG2801-devlogs/GRIDHIER1111-build.log`.
+- 미확인: 실기기 화면과 조작. `ShotGuideUITests`의 Overlay 관련 UI 테스트는 이 변경 전부터 옛 동작(숫자 탭 = 편집기)을 기대하고 있어 맞지 않음(미수정).
+
+### REVIEW1111 전체 코드 리뷰와 수정 (2026-11-11, 기기 미확인)
+
+- 범위: 영역 6개 정적 리뷰(녹화·저장, Multi Camera, Horizon·오디오·간격 촬영, 사진·이미지 처리, LUT·미리보기, 보안·컨트롤러·UI). 발견 70여 건 중 코드로 다시 확인한 19건만 수정. 남은 것은 [docs/code-review-1111.md](docs/code-review-1111.md).
+- 촬영 보존: 시스템이 끝낸 녹화를 사진 앱에 저장(`savesSystemEndedTake`, REVTOP1027 결정이 지연 저장 경로에서 무력화돼 있었음). Multi Camera 정지 꼬리 6초 시간 초과가 완성된 두 파일을 버리던 것을 반환으로 바꾸고, 세션이 멈추면 기다리지 않음. Live Photo 동영상 실패 시 사진은 유지. 화면비 자르기 교체를 삭제 후 이동에서 `replaceItemAt` 한 번으로.
+- 사용자 파일: 실행 20초 뒤 정리가 `2025-06-trip.mov` 같은 Documents의 사용자 파일과 `CALIB1101` 보정 사진을 지우던 것 수정(요청 ID는 글자와 숫자가 모두 있어야 함).
+- Horizon 녹화기: 오디오 입력이 잠깐 준비 안 될 때 대기열 맨 앞 샘플이 flush마다 복제되고 새 샘플이 먼저 들어가던 것 수정. `finish()` 취소 시 writer 정리.
+- 설정: 읽을 수 없는 값이 한 모드에 있으면 모든 모드 설정이 초기화되던 것을 그 모드만 버리도록(원본 파일은 `mode-settings.corrupt-*`로 보존).
+- 충돌 방어: OpenCV 파노라마 브리지에 C++ 예외 방어. Multi Camera Stop이 실패한 녹화에서 6초를 다 기다리던 것 수정. Horizon 저장 검증의 오디오 기대값을 촬영마다 초기화.
+- 성능: 최근 촬영 썸네일 6곳을 원본 디코드에서 320px 다운샘플로. 녹화 시계(4 Hz)가 카메라 화면 전체를 다시 그리던 것을 라벨 하나로. Watch 앱이 없으면 0.5초마다 하던 썸네일 JPEG 인코딩 생략. LUT 선택 화면이 행·강도 단계마다 메인 스레드에서 1536×1024 PNG를 인코딩하던 것 제거.
+- 보안: `.gitignore`에 `private_keys/`, `*.p8`, `*.p12`, `*.mobileprovision`. 진단 로그 폴더를 백업에서 제외. `photo_library_save_completed`의 `payload_bytes`가 항상 0이던 것 수정.
+- 기각: "저널 없는 폴더에 영상이 있으면 보존" 제안은 완료된 촬영도 저널을 지우므로 저장 공간 정리를 막음. 적용하지 않고 backlog에 설계 메모로 남김.
+- 빌드: `xcodebuild ... -configuration Debug build-for-testing` → `** TEST BUILD SUCCEEDED **`, `/private/tmp/SG2801-devlogs/REVIEW1111-build.log`.
+- 호스트 테스트: `swift test --package-path ShotGuideCameraKit --jobs 4` 176개 실패 0(`REVIEW1111-kit-tests.log`), `swift test --package-path Packages/CameraQualityKit --jobs 4` 113개 실패 0, 건너뜀 5(`REVIEW1111-quality-tests.log`).
+- iPhone 11 단위 테스트(21:51, GRIDHIER1111·LUTJEJU1111 포함 빌드): `xcodebuild test-without-building ... -only-testing:ShotGuideTests/CameraFeatureModelsTests -only-testing:ShotGuideTests/CameraModeSettingsStoreTests -only-testing:ShotGuideTests/CameraProcessingTests/testLUTSET0908BundledLooksAreCompleteAndDistinct`. 279개 중 3개 메서드 실패, 건너뜀 2. 로그 `/private/tmp/SG2801-devlogs/REVIEW1111-unit-ip11.log`.
+  - 통과: `testREVIEW1111OneUnreadableModeDoesNotResetTheOthers`, `testSTORCLR1104OnlyCopiesAreNeverRemovedByDefault`(사용자 파일·CALIB1101 보존 검사 포함), 설정 저장소 전체.
+  - `testLUTSET0908BundledLooksAreCompleteAndDistinct`: 모든 look의 큐브 크기를 33으로 기대해 공식만 쓰는 look(Kyoto, Zurich, Jeju 등, 2³)에서 실패. 사용자 선택으로 공식 look과 Custom을 크기 검사에서 제외, 나머지 검사는 유지. 고친 뒤 iPhone 11 단독 실행 통과.
+  - `testCIBLK913A1RegionalPreviewTracksEffectiveSelection`, `testPRVCRS1003PreparingTransitionCancelsPendingRequestThenBindsReadyGeneration`: 변경 전 커밋 `c00087c`(임시 worktree 빌드)와 현재 빌드에서 각각 단독 2회씩 실행, 네 경우 모두 같은 단언으로 실패. 이번 변경과 무관한 기존 실패. 로그 `/private/tmp/SG2801-devlogs/REVIEW1111-compare/`(`base-*`, `current-*`).
+- 미확인: 실기기 동작(오류 경로는 일부러 실패를 만들어야 함), iPhone 18, Release 빌드.
+
 ### MPCOMP1106 Multi Photo 합성 끄기 (iPhone 11급, 2026-11-06 21:50)
 
 - 원인: 21:02 직접 촬영(빌드 122, Processed, Berlin)이 큐에 `Capture Again`으로 남음. 세 렌즈 촬영 시각이 0·586·969 ms로 50 ms 기준을 넘어 합성이 막혔고, 원본이 사진 앱에 없어 정리 대상이 아님. 이전 측정도 34장 모두 같은 이유(`b-matrix` 30, `fix11` 2, `m-outdef2` 2). 근거: `/private/tmp/SG2801-devlogs/q1106/manifest.json`.

@@ -259,6 +259,23 @@ final class CameraModeSettingsStoreTests: XCTestCase {
         }
     }
 
+    func testREVIEW1111OneUnreadableModeDoesNotResetTheOthers() throws {
+        try withURL { url in
+            let data = Data(#"{"version":1,"lastMode":"photo","modes":{"video":{"settings":{"mode":"video","frameRate":60}},"photo":{"settings":{"mode":"photo","videoCodec":"removedCodec"}},"gone":{"settings":{"mode":"gone"}}}}"#.utf8)
+            try data.write(to: url)
+            let store = CameraModeSettingsStore(url: url)
+            XCTAssertNil(store.loadError)
+            XCTAssertEqual(store.profile(for: .video)?.settings.frameRate, 60, "A readable mode keeps its settings")
+            XCTAssertNil(store.profile(for: .photo))
+            XCTAssertNil(store.lastProfile, "The last mode was the unreadable one")
+            let copies = try FileManager.default.contentsOfDirectory(at: url.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasPrefix("mode-settings.corrupt-") }
+            XCTAssertEqual(copies.count, 1, "The file as it was is kept before a save rewrites it")
+            try store.save(CameraModeSettingsProfile(settings: .default))
+            XCTAssertEqual(CameraModeSettingsStore(url: url).profile(for: .video)?.settings.frameRate, 60)
+        }
+    }
+
     func testCorruptionIsPreservedBeforeReplacement() throws {
         try withURL { url in
             let broken = Data("broken".utf8)

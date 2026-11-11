@@ -109,9 +109,10 @@ struct LiveLUTUniforms {
     float hasInverseCube;   // HLG/PQ: per-channel inversion does not hold, so encode through a 3D table
     float faceWeight;       // LUTFACE1102: how much of the correction this picture earns
     float mirrored;         // LITE1103: the viewfinder flips a front camera
-    float pad2;
+    float formula;          // LUTPIXEL1111: the lattice holds only the correction; the look's formula runs per pixel
     float4 faces[6];        // centre x, y, radius x, y in source pixels, y up
     float4 canvas;          // canvas origin x, y (destination pixels, y down), size w, h
+    float4 localTone;       // LUTTONE1111: x strength, y on
 };
 
 constexpr sampler liveLUTLinear(coord::normalized, filter::linear, address::clamp_to_edge);
@@ -150,6 +151,147 @@ float3 liveLUTSourceRGB(float luma, float2 chroma, constant LiveLUTUniforms& u) 
     return clamp(rgb, 0.0, 1.0);
 }
 
+// LUTPIXEL1111 (user: high-end phones only): a formula look evaluated per pixel instead of read from the lattice, so a
+// narrow colour range keeps its edge in the live take as it does in a photo. `v` is CameraLUTRecipe.shaderParameters:
+// base, tone, skin, turn, pull, (protection, flip, band count, exposure gain), then hue, gate, change per band, then LUTSTEP1111's
+// steps, tones, fold and tone mode.
+struct LiveLUTRecipe { float4 v[28]; };
+struct LiveLUTFormula {
+    LiveLUTRecipe main;
+    LiveLUTRecipe face;     // the lighter amount faces take (CameraLUTFaceGuard)
+    float4 sensor;          // x: warmth gain taken back (SENSLUT1101), y: shadow saturation pulled back at high gain
+};
+
+float liveLUTSmooth(float a, float b, float x) {
+    float t = clamp((x - a) / (b - a), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+float liveLUTRoot(float x) { return sign(x) * pow(abs(x), 1.0 / 3.0); }
+
+float liveLUTWrapped(float x) { return x - 6.28318530718 * floor((x + 3.14159265359) / 6.28318530718); }
+
+// LUTSTEP1111: CameraLUTRecipe.steppedHue. Returns the new hue in x and the chroma factor in y.
+float2 liveLUTSteppedHue(float h, float4 steps, float4 fold, float sharpness) {
+    float hue = h;
+    if (fold.y > 0.0) {
+        float d = liveLUTWrapped(hue - fold.x);
+        if (abs(d) < fold.y) { hue = fold.z > 0.5 ? fold.x - abs(d) : fold.x - d; }
+    }
+    float factor = 1.0;
+    if (steps.x >= 1.0) {
+        float segment = 6.28318530718 / steps.x;
+        float r = liveLUTWrapped(hue - steps.y) / segment;
+        float i = floor(r);
+        float w = 0.5 * (1.0 - sharpness) + 0.02;
+        float s = liveLUTSmooth(0.5 - w, 0.5 + w, r - i);
+        hue = steps.y + (i + s) * segment;
+        float lower = floor(fmod(steps.z / pow(2.0, fmod(fmod(i, steps.x) + steps.x, steps.x)), 2.0));
+        float upper = floor(fmod(steps.z / pow(2.0, fmod(fmod(i + 1.0, steps.x) + steps.x, steps.x)), 2.0));
+        factor = 1.0 + (steps.w - 1.0) * (1.0 - mix(lower, upper, s));
+    }
+    return float2(h + liveLUTWrapped(hue - h) * fold.w, factor);
+}
+
+// The Core Image kernel in CameraLUTRecipe, line for line, on working linear sRGB.
+float3 liveLUTRecipe(float3 s, constant LiveLUTRecipe& r) {
+    float4 base = r.v[0], tone = r.v[1], skin = r.v[2], turn = r.v[3], pull = r.v[4], misc = r.v[5];
+    s *= misc.w;   // NIGHT1111: exposure first
+    float l = liveLUTRoot(0.4122214708 * s.r + 0.5363325363 * s.g + 0.0514459929 * s.b);
+    float m = liveLUTRoot(0.2119034982 * s.r + 0.6806995451 * s.g + 0.1073969566 * s.b);
+    float t = liveLUTRoot(0.0883024619 * s.r + 0.2817188376 * s.g + 0.6299787005 * s.b);
+    float L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * t;
+    float2 ab = float2(1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * t,
+                       0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * t);
+    float C = length(ab) + 0.000001;
+    float2 u = ab / C;
+    float sum = 0.0;
+    float3 acc = float3(0.0);
+    int count = int(misc.z);
+    for (int i = 0; i < 6; i++) {
+        if (i >= count) { break; }
+        float4 h = r.v[6 + 3 * i], g = r.v[7 + 3 * i], c = r.v[8 + 3 * i];
+        float w = liveLUTSmooth(h.w, h.z, dot(u, h.xy)) * liveLUTSmooth(g.x, g.y, C) * (1.0 - liveLUTSmooth(c.w, c.w + 0.03, C))
+            * liveLUTSmooth(g.z - 0.08, g.z + 0.08, L) * (1.0 - liveLUTSmooth(g.w - 0.08, g.w + 0.08, L));
+        sum += w;
+        acc += w * c.xyz;
+    }
+    float n = max(sum, 1.0);
+    float keep = misc.x * liveLUTSmooth(skin.w, skin.z, dot(u, skin.xy))
+        * liveLUTSmooth(0.012, 0.03, C) * (1.0 - liveLUTSmooth(0.13, 0.19, C));
+    float scale = 1.0 + (base.x * (1.0 - min(sum, 1.0)) + acc.y / n - 1.0) * (1.0 - keep);
+    float T = clamp(L, 0.0, 1.0);
+    float angle = acc.x / n;
+    bool shaped = any(turn != 0.0) || any(pull != 0.0) || misc.y != 0.0;
+    if (shaped) {
+        angle += turn.x * (1.0 - 2.0 * T) + turn.y * C;
+        float points = max(turn.z, 1.0);
+        // CORRUPT1105: atan(0, 0) is NaN on the iPhone GPU, and pure black asks for it.
+        angle -= pull.x * sin(points * (atan2(u.y, u.x + 0.000001) - turn.w)) / points * liveLUTSmooth(0.015, 0.05, C);
+    }
+    angle *= 1.0 - keep;
+    L += (acc.z / n + tone.x * (T - 0.5) * 4.0 * T * (1.0 - T)
+        + tone.y * (1.0 - T) * (1.0 - T) + tone.z * T * T) * (1.0 - keep);
+    float co = cos(angle), si = sin(angle);
+    if (shaped) {
+        float flip = misc.y;
+        L -= pull.w * C * (1.0 - keep);
+        if (flip > 0.0) {
+            float soft = 0.02 * flip;
+            float up = (T + soft) / (1.0 - flip + soft), down = (1.0 - T) / max(flip, 0.0001);
+            float blend = clamp(0.5 + (down - up) / 0.12, 0.0, 1.0);
+            float flipped = clamp(mix(down, up, blend) - 0.06 * blend * (1.0 - blend), 0.0, 1.0);
+            flipped = mix(flipped, flipped * flipped * (3.0 - 2.0 * flipped), liveLUTSmooth(0.0, 0.5, flip));
+            L += (flipped - L) * (1.0 - keep) * (1.0 - min(sum, 1.0));
+        }
+    }
+    float4 steps = r.v[24], tones = r.v[25], fold = r.v[26], toneMode = r.v[27];
+    if (tones.x >= 2.0) {
+        float TT = clamp(L, 0.0, 1.0);
+        float nn = tones.x - 1.0;
+        float rr = TT * nn;
+        float ii = floor(rr);
+        float ww = 0.5 * (1.0 - tones.z) + 0.02;
+        float bb = toneMode.x > 0.5 ? abs(tones.y) * ((ii + 0.5) / nn < 0.5 ? 1.0 : -1.0) : tones.y;
+        float cc = 0.5 - bb * 0.4;
+        L += ((ii + liveLUTSmooth(cc - ww, cc + ww, rr - ii)) / nn - TT) * tones.w * (1.0 - keep);
+    }
+    float2 o = float2(ab.x * co - ab.y * si, ab.x * si + ab.y * co) * scale
+        + float2(base.y + pull.y * (1.0 - T) * (1.0 - T) + pull.z * T * T,
+                 base.z + tone.w * (1.0 - T) * (1.0 - T) + base.w * T * T) * (1.0 - keep);
+    if (steps.x >= 1.0 || fold.y > 0.0) {
+        float2 hf = liveLUTSteppedHue(atan2(o.y, o.x + 0.000001), steps, fold, tones.z);
+        o = mix(o, float2(cos(hf.x), sin(hf.x)) * length(o) * hf.y, 1.0 - keep);
+    }
+    float ol = L + 0.3963377774 * o.x + 0.2158037573 * o.y;
+    float om = L - 0.1055613458 * o.x - 0.0638541728 * o.y;
+    float ot = L - 0.0894841775 * o.x - 1.2914855480 * o.y;
+    ol = ol * ol * ol; om = om * om * om; ot = ot * ot * ot;
+    return float3(4.0767416621 * ol - 3.3077115913 * om + 0.2309699292 * ot,
+                  -1.2684380046 * ol + 2.6097574011 * om - 0.3413193965 * ot,
+                  -0.0041960863 * ol - 0.7034186147 * om + 1.7076147010 * ot);
+}
+
+// CameraLUTSensorAdaptation.apply: channel gains with Core Image's clamp, then calmer shadows at high gain.
+float3 liveLUTSensor(float3 c, float4 sensor) {
+    if (sensor.x != 0.0) { c = clamp(float3(c.r * (1.0 - sensor.x), c.g, c.b * (1.0 + sensor.x)), 0.0, 1.0); }
+    if (sensor.y > 0.01) {
+        float mask = clamp(1.0 - 8.0 * dot(c, float3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+        float grey = dot(c, float3(0.2125, 0.7154, 0.0721));
+        c = mix(c, mix(float3(grey), c, 1.0 - 0.55 * sensor.y), mask);
+    }
+    return c;
+}
+
+// LUTTONE1111: CameraLUTFinish.localTone. `around` is the graded picture blurred at 3 % of the short side.
+float3 liveLUTLocalTone(float3 c, float3 around, float strength) {
+    float3 w = float3(0.2126, 0.7152, 0.0722);
+    float y = max(dot(c, w), 0.0001);
+    float yb = max(dot(around, w), 0.0001);
+    float target = 0.18 * pow(yb / 0.18, 1.0 - 0.25 * strength) * pow(y / yb, 1.0 + 0.4 * strength);
+    return c * clamp(target / y, 0.6, 2.0);
+}
+
 // Same ellipse as CameraLUTFaceGuard.mask: 1 inside radius 0.62, 0 at the edge, strongest face wins.
 float liveLUTFaceMask(float2 uv, constant LiveLUTUniforms& u) {
     float2 p = float2(uv.x * u.place.srcWidth, (1.0 - uv.y) * u.place.srcHeight);
@@ -163,9 +305,18 @@ float liveLUTFaceMask(float2 uv, constant LiveLUTUniforms& u) {
 
 float3 liveLUTGraded(float3 rgb, float2 uv, constant LiveLUTUniforms& u,
                      texture3d<float, access::sample> lattice,
-                     texture3d<float, access::sample> faceLattice) {
+                     texture3d<float, access::sample> faceLattice,
+                     constant LiveLUTFormula& f) {
     float3 coordinate = rgb * u.latticeMap.x + u.latticeMap.y;
     float3 linearLight = lattice.sample(liveLUTLinear, coordinate).rgb;
+    if (u.formula > 0.0) {
+        float3 graded = liveLUTRecipe(linearLight, f.main);
+        if (u.faceCount > 0.0) {
+            float mask = liveLUTFaceMask(uv, u);
+            if (mask > 0.0) { graded = mix(graded, liveLUTRecipe(linearLight, f.face), mask); }
+        }
+        return liveLUTSensor(graded, f.sensor);
+    }
     if (u.faceCount > 0.0) {
         float mask = liveLUTFaceMask(uv, u);
         if (mask > 0.0) {
@@ -180,9 +331,11 @@ float3 liveLUTLight(LiveLUTVaryings in, constant LiveLUTUniforms& u,
                     texture2d<float, access::sample> luma, texture2d<float, access::sample> chroma,
                     texture3d<float, access::sample> lattice, texture3d<float, access::sample> faceLattice,
                     texture2d<float, access::sample> halation, texture2d<float, access::sample> bloom,
-                    texture2d<float, access::sample> paper, texture2d<float, access::sample> vignette) {
+                    texture2d<float, access::sample> paper, texture2d<float, access::sample> vignette,
+                    texture2d<float, access::sample> tone, constant LiveLUTFormula& f) {
     float3 rgb = liveLUTSourceRGB(luma.sample(liveLUTLinear, in.uv).r, chroma.sample(liveLUTLinear, in.uv).rg, u);
-    float3 c = liveLUTGraded(rgb, in.uv, u, lattice, faceLattice);
+    float3 c = liveLUTGraded(rgb, in.uv, u, lattice, faceLattice, f);
+    if (u.localTone.y > 0.0) { c = liveLUTLocalTone(c, tone.sample(liveLUTLinear, in.frameUV).rgb, u.localTone.x); }
     // LIVECOLOR1105: a formula look leaves values past the gamut, below 0 and above 1. Core Image's blends meet them
     // at 0 and 1; here negatives swallowed the glow, and vivid colours stayed flat primaries.
     if (u.hasHalation > 0.0) { c = min(max(c, 0.0) + halation.sample(liveLUTLinear, in.frameUV).rgb, 1.0); }
@@ -202,8 +355,9 @@ float3 liveLUTShade(LiveLUTVaryings in, constant LiveLUTUniforms& u,
                     texture3d<float, access::sample> lattice, texture3d<float, access::sample> faceLattice,
                     texture2d<float, access::sample> halation, texture2d<float, access::sample> bloom,
                     texture2d<float, access::sample> paper, texture2d<float, access::sample> vignette,
-                    texture2d<float, access::sample> inverseTF, texture3d<float, access::sample> inverseCube) {
-    float3 c = liveLUTLight(in, u, luma, chroma, lattice, faceLattice, halation, bloom, paper, vignette);
+                    texture2d<float, access::sample> inverseTF, texture3d<float, access::sample> inverseCube,
+                    texture2d<float, access::sample> tone, constant LiveLUTFormula& f) {
+    float3 c = liveLUTLight(in, u, luma, chroma, lattice, faceLattice, halation, bloom, paper, vignette, tone, f);
     float3 s = max(u.workToSource[0].xyz * c.r + u.workToSource[1].xyz * c.g + u.workToSource[2].xyz * c.b, 0.0);
     float3 x = sqrt(clamp(s / u.tfMax, 0.0, 1.0));
     if (u.hasInverseCube > 0.0) { return inverseCube.sample(liveLUTLinear, x * u.latticeMap.x + u.latticeMap.y).rgb; }
@@ -218,9 +372,10 @@ fragment float4 liveLUTFragmentLuma(
     texture3d<float, access::sample> lattice [[texture(2)]], texture3d<float, access::sample> faceLattice [[texture(3)]],
     texture2d<float, access::sample> halation [[texture(4)]], texture2d<float, access::sample> bloom [[texture(5)]],
     texture2d<float, access::sample> paper [[texture(6)]], texture2d<float, access::sample> vignette [[texture(7)]],
-    texture2d<float, access::sample> inverseTF [[texture(8)]], texture3d<float, access::sample> inverseCube [[texture(9)]]
+    texture2d<float, access::sample> inverseTF [[texture(8)]], texture3d<float, access::sample> inverseCube [[texture(9)]],
+    texture2d<float, access::sample> tone [[texture(10)]], constant LiveLUTFormula& f [[buffer(1)]]
 ) {
-    float3 s = liveLUTShade(in, u, luma, chroma, lattice, faceLattice, halation, bloom, paper, vignette, inverseTF, inverseCube);
+    float3 s = liveLUTShade(in, u, luma, chroma, lattice, faceLattice, halation, bloom, paper, vignette, inverseTF, inverseCube, tone, f);
     float y = u.kRkB.x * s.r + (1.0 - u.kRkB.x - u.kRkB.y) * s.g + u.kRkB.y * s.b;
     return float4((y - u.ycc.y) / u.ycc.x, 0.0, 0.0, 1.0);
 }
@@ -231,9 +386,10 @@ fragment float4 liveLUTFragmentChroma(
     texture3d<float, access::sample> lattice [[texture(2)]], texture3d<float, access::sample> faceLattice [[texture(3)]],
     texture2d<float, access::sample> halation [[texture(4)]], texture2d<float, access::sample> bloom [[texture(5)]],
     texture2d<float, access::sample> paper [[texture(6)]], texture2d<float, access::sample> vignette [[texture(7)]],
-    texture2d<float, access::sample> inverseTF [[texture(8)]], texture3d<float, access::sample> inverseCube [[texture(9)]]
+    texture2d<float, access::sample> inverseTF [[texture(8)]], texture3d<float, access::sample> inverseCube [[texture(9)]],
+    texture2d<float, access::sample> tone [[texture(10)]], constant LiveLUTFormula& f [[buffer(1)]]
 ) {
-    float3 s = liveLUTShade(in, u, luma, chroma, lattice, faceLattice, halation, bloom, paper, vignette, inverseTF, inverseCube);
+    float3 s = liveLUTShade(in, u, luma, chroma, lattice, faceLattice, halation, bloom, paper, vignette, inverseTF, inverseCube, tone, f);
     float y = u.kRkB.x * s.r + (1.0 - u.kRkB.x - u.kRkB.y) * s.g + u.kRkB.y * s.b;
     float cb = (s.b - y) / (2.0 * (1.0 - u.kRkB.y));
     float cr = (s.r - y) / (2.0 * (1.0 - u.kRkB.x));
@@ -246,10 +402,11 @@ fragment float4 liveLUTFragmentDisplay(
     texture2d<float, access::sample> luma [[texture(0)]], texture2d<float, access::sample> chroma [[texture(1)]],
     texture3d<float, access::sample> lattice [[texture(2)]], texture3d<float, access::sample> faceLattice [[texture(3)]],
     texture2d<float, access::sample> halation [[texture(4)]], texture2d<float, access::sample> bloom [[texture(5)]],
-    texture2d<float, access::sample> paper [[texture(6)]], texture2d<float, access::sample> vignette [[texture(7)]]
+    texture2d<float, access::sample> paper [[texture(6)]], texture2d<float, access::sample> vignette [[texture(7)]],
+    texture2d<float, access::sample> tone [[texture(10)]], constant LiveLUTFormula& f [[buffer(1)]]
 ) {
     if (in.uv.x < 0.0 || in.uv.x > 1.0 || in.uv.y < 0.0 || in.uv.y > 1.0) { return float4(0.0, 0.0, 0.0, 1.0); }
-    float3 c = liveLUTLight(in, u, luma, chroma, lattice, faceLattice, halation, bloom, paper, vignette);
+    float3 c = liveLUTLight(in, u, luma, chroma, lattice, faceLattice, halation, bloom, paper, vignette, tone, f);
     float3 p3 = float3(0.8225 * c.r + 0.1775 * c.g,
                        0.0332 * c.r + 0.9668 * c.g,
                        0.0171 * c.r + 0.0724 * c.g + 0.9105 * c.b);
@@ -263,7 +420,8 @@ fragment float4 liveLUTFragmentDisplay(
 fragment float4 liveLUTFragmentGlowSource(
     HorizonLockVaryings in [[stage_in]], constant LiveLUTUniforms& u [[buffer(0)]],
     texture2d<float, access::sample> luma [[texture(0)]], texture2d<float, access::sample> chroma [[texture(1)]],
-    texture3d<float, access::sample> lattice [[texture(2)]], texture3d<float, access::sample> faceLattice [[texture(3)]]
+    texture3d<float, access::sample> lattice [[texture(2)]], texture3d<float, access::sample> faceLattice [[texture(3)]],
+    constant LiveLUTFormula& f [[buffer(1)]]
 ) {
     float2 pixel = in.position.xy * u.glowScale;
     float2 uv = hzSourceCoordinate(float2(pixel.x, u.place.dstHeight - pixel.y), u.place);
@@ -271,7 +429,7 @@ fragment float4 liveLUTFragmentGlowSource(
     float y = 0.25 * (luma.sample(liveLUTLinear, uv + float2(-o.x, -o.y)).r + luma.sample(liveLUTLinear, uv + float2(o.x, -o.y)).r
                       + luma.sample(liveLUTLinear, uv + float2(-o.x, o.y)).r + luma.sample(liveLUTLinear, uv + float2(o.x, o.y)).r);
     float2 c = chroma.sample(liveLUTLinear, uv).rg;
-    return float4(liveLUTGraded(liveLUTSourceRGB(y, c, u), uv, u, lattice, faceLattice), 1.0);
+    return float4(liveLUTGraded(liveLUTSourceRGB(y, c, u), uv, u, lattice, faceLattice, f), 1.0);
 }
 
 // CameraLUTFinish.halation's colour matrix and clamp, scaled by the look's strength.

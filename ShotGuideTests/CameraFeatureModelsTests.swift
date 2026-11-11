@@ -693,7 +693,7 @@ final class CameraFeatureModelsTests: XCTestCase {
         for name in ["PERF1011A1", "SAVEHW1101", "ENGV2", "PERF1011A1-cine-preference-repair.json", "PortraitDebug", "MPRECT.txt"] {
             XCTAssertTrue(CaptureStorageCleanupPolicy.isTestReport(name), name)
         }
-        for name in ["AirPods Audio", "Notes", "IMG_0001.HEIC", "BOKKI"] {
+        for name in ["AirPods Audio", "Notes", "IMG_0001.HEIC", "BOKKI", "2025-06-trip.mov", "2026", "CALIB1101"] {
             XCTAssertFalse(CaptureStorageCleanupPolicy.isTestReport(name), name)
         }
     }

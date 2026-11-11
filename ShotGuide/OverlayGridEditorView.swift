@@ -81,6 +81,10 @@ struct OverlayGridEditorView: View {
     /// OVLFIT1029: the preview's visible aspect ratio. The camera draws the saved overlay in
     /// the aspect-fit rectangle of this ratio, so the editor draws and measures in it too.
     let visibleAspectRatio: CGFloat?
+    /// GRIDPLACE1112: where the camera preview is drawn, so the editor's lines sit on the camera's grid.
+    let previewPlacement: CameraPreviewPlacement?
+    /// GRIDPLACE1112: this canvas's origin in `previewPlacement`'s coordinate space.
+    @State private var placementOrigin: CGPoint = .zero
     /// OVLSHOW1029: the "Show" checkbox in the top bar; off hides the overlay on the camera.
     @Binding var showsOverlay: Bool
     let onCancel: () -> Void
@@ -100,6 +104,9 @@ struct OverlayGridEditorView: View {
     @State private var livePoints: [OverlayNormalizedPoint] = []
     @State private var movingPathPoint: OverlayPathPointHandle?
     @State private var selectedPointHandle: OverlayPathPointHandle?
+    /// OVLSEG1111 (user): a selected line between two points, by the index of its first point; dragging it moves both.
+    @State private var selectedSegment: OverlayPathPointHandle?
+    @State private var movingSegment: OverlayPathPointHandle?
     @State private var moveDragLast: OverlayNormalizedPoint?
     @State private var selectedPathIndex: Int?
     @State private var errorMessage: String?
@@ -115,6 +122,7 @@ struct OverlayGridEditorView: View {
         overlayPhoto: CGImage? = nil,
         controlsBand: CGRect = .zero,
         visibleAspectRatio: CGFloat? = nil,
+        previewPlacement: CameraPreviewPlacement? = nil,
         showsOverlay: Binding<Bool> = .constant(true),
         onCancel: @escaping () -> Void,
         onSave: @escaping (OverlayVectorDocument) throws -> Void
@@ -123,6 +131,7 @@ struct OverlayGridEditorView: View {
         self.overlayPhoto = overlayPhoto
         self.controlsBand = controlsBand
         self.visibleAspectRatio = visibleAspectRatio
+        self.previewPlacement = previewPlacement
         _showsOverlay = showsOverlay
         self.onCancel = onCancel
         self.onSave = onSave
@@ -158,11 +167,14 @@ struct OverlayGridEditorView: View {
                     visibleAspectRatio: visibleAspectRatio,
                     pathStrokeStyles: selectedPathStrokeStyles
                 )
+                .placed(on: previewPlacement)
                 .accessibilityHidden(true)
 
                 pathPointHandles(in: proxy.size)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
+
+                selectionActions(in: proxy.size)
 
                 VStack {
                     editorTopBar
@@ -215,6 +227,11 @@ struct OverlayGridEditorView: View {
             }
             .onAppear { canvasSize = proxy.size }
             .onChange(of: proxy.size) { _, size in canvasSize = size }
+            .onGeometryChange(for: CGPoint.self) { geometry in
+                previewPlacement.map { geometry.frame(in: .named($0.coordinateSpace)).origin } ?? .zero
+            } action: { origin in
+                placementOrigin = origin
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.camera.overlayGrid.editor")
@@ -330,9 +347,8 @@ struct OverlayGridEditorView: View {
         }
     }
 
-    /// OVLMENU1029B: Edit · Draw · Shape · Undo · Redo · Trash. The trash removes the selected
-    /// point when one is selected, otherwise the selected path; a long press always removes
-    /// the whole path.
+    /// OVLMENU1029B: Edit · Draw · Shape · Undo · Redo. OVLSEG1111 (user): add point and delete moved next to what is
+    /// selected (`selectionActions`).
     @ViewBuilder
     private var toolItems: some View {
         toolButton(.edit)
@@ -341,10 +357,104 @@ struct OverlayGridEditorView: View {
         Divider().overlay(.white.opacity(0.22)).frame(height: 32)
         actionButton("arrow.uturn.backward", identifier: "undo", enabled: !undoHistory.isEmpty, action: undo)
         actionButton("arrow.uturn.forward", identifier: "redo", enabled: !redoHistory.isEmpty, action: redo)
-        actionButton("trash", identifier: "delete", enabled: selectedPathIndex != nil,
-                     action: { if selectedPointHandle != nil { deleteSelectedPoint() } else { deleteSelectedPath() } },
-                     longPressAction: deleteSelectedPath)
-            .accessibilityValue(selectedPointHandle != nil ? "point" : "path")
+    }
+
+    /// OVLSEG1111 (user): + and delete beside the selection. A point: + adds one beside it, delete removes it. A line:
+    /// + adds one at its middle, delete removes the shape. A shape: + on its longest line, delete removes it. A long press
+    /// on delete always removes the whole shape. Hidden while a finger drags.
+    @ViewBuilder
+    private func selectionActions(in size: CGSize) -> some View {
+        if tool == .edit, movingPathPoint == nil, movingSegment == nil, moveDragLast == nil,
+           let anchor = selectionActionAnchor(in: size) {
+            let insertEnabled = pointInsertionSegment != nil
+            HStack(spacing: 2) {
+                Button(action: insertPointInSelectedPath) {
+                    Image(systemName: "plus.circle").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!insertEnabled)
+                .opacity(insertEnabled ? 1 : 0.35)
+                .accessibilityLabel("Add Point")
+                .accessibilityIdentifier("shotguide.camera.overlayGrid.addPoint")
+                Button(action: { if selectedPointHandle != nil { deleteSelectedPoint() } else { deleteSelectedPath() } }) {
+                    Image(systemName: "trash").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    deleteSelectedPath()
+                })
+                .accessibilityLabel(selectedPointHandle != nil ? "Delete Point" : "Delete Shape")
+                .accessibilityValue(selectedPointHandle != nil ? "point" : "path")
+                .accessibilityIdentifier("shotguide.camera.overlayGrid.delete")
+            }
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 4)
+            .background(.black.opacity(0.72), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 1))
+            // Above and to the right of the selection, kept off the screen's edges and its bars.
+            .position(x: min(max(anchor.x + 56, 60), size.width - 60),
+                      y: min(max(anchor.y - 44, 150), size.height - 260))
+        }
+    }
+
+    private func selectionActionAnchor(in size: CGSize) -> CGPoint? {
+        guard let index = selectedPathIndex, paths.indices.contains(index), !paths[index].points.isEmpty else { return nil }
+        let points = paths[index].points
+        if let handle = selectedPointHandle, handle.pathIndex == index, points.indices.contains(handle.pointIndex) {
+            return displayPoint(points[handle.pointIndex], in: size)
+        }
+        if let segment = validSelectedSegment {
+            let a = displayPoint(points[segment.pointIndex], in: size)
+            let b = displayPoint(points[(segment.pointIndex + 1) % points.count], in: size)
+            return CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        }
+        let shown = points.map { displayPoint($0, in: size) }
+        return CGPoint(x: shown.map(\.x).max() ?? 0, y: shown.map(\.y).min() ?? 0)
+    }
+
+    /// The selected line, while it still belongs to the selected shape.
+    private var validSelectedSegment: OverlayPathPointHandle? {
+        guard let segment = selectedSegment, segment.pathIndex == selectedPathIndex,
+              paths.indices.contains(segment.pathIndex),
+              Self.segmentCount(paths[segment.pathIndex]) > segment.pointIndex else { return nil }
+        return segment
+    }
+
+    /// Lines a shape can have selected and moved: shapes whose every point is a handle.
+    private static func segmentCount(_ path: OverlayVectorPath) -> Int {
+        let count = path.points.count
+        guard count >= 2, path.kind != .cubicBezier, path.kind != .smoothClosed,
+              OverlayHandleDrag.handleIndices(pointCount: count, kind: path.kind).count == count else { return 0 }
+        return path.closed ? count : count - 1
+    }
+
+    /// OVLSEG1111: the line of the selected shape under the finger, 22 pt or closer.
+    private func nearestSegment(to location: CGPoint, in size: CGSize, pathIndex: Int) -> OverlayPathPointHandle? {
+        guard paths.indices.contains(pathIndex) else { return nil }
+        let path = paths[pathIndex]
+        var best: (segment: Int, distance: CGFloat)?
+        for segment in 0..<Self.segmentCount(path) {
+            let a = displayPoint(path.points[segment], in: size)
+            let b = displayPoint(path.points[(segment + 1) % path.points.count], in: size)
+            let dx = b.x - a.x, dy = b.y - a.y
+            let t = max(0, min(1, ((location.x - a.x) * dx + (location.y - a.y) * dy) / max(dx * dx + dy * dy, 1)))
+            let distance = hypot(location.x - (a.x + t * dx), location.y - (a.y + t * dy))
+            if distance <= 22, distance < (best?.distance ?? .greatestFiniteMagnitude) { best = (segment, distance) }
+        }
+        return best.map { OverlayPathPointHandle(pathIndex: pathIndex, pointIndex: $0.segment) }
+    }
+
+    /// OVLSEG1111: both ends of a line move together.
+    private func translateSegment(_ segment: OverlayPathPointHandle, dx: Double, dy: Double) {
+        guard paths.indices.contains(segment.pathIndex) else { return }
+        let original = paths[segment.pathIndex]
+        var points = original.points
+        for index in [segment.pointIndex, (segment.pointIndex + 1) % points.count] where points.indices.contains(index) {
+            points[index] = OverlayNormalizedPoint(x: min(max(points[index].x + dx, 0), 1), y: min(max(points[index].y + dy, 0), 1))
+        }
+        paths[segment.pathIndex] = replacing(original, points: points)
     }
 
     private func selectTool(_ candidate: OverlayGridEditorTool) {
@@ -451,7 +561,7 @@ struct OverlayGridEditorView: View {
     }
 
     /// OVLMENU1029B: colour dot (tap cycles six presets, long press opens the wheel), width
-    /// value (tap opens the slider), line style, add point.
+    /// value (tap opens the slider), line style, close path.
     private var strokeControls: some View {
         HStack(spacing: 5) {
             Button(action: cycleSelectedPathColor) {
@@ -500,18 +610,6 @@ struct OverlayGridEditorView: View {
             .accessibilityLabel("Line Style")
             .accessibilityValue(activeDashName)
             .accessibilityIdentifier("shotguide.camera.overlayGrid.style.dash")
-
-            Button(action: insertPointInSelectedPath) {
-                Image(systemName: "plus.circle")
-                    .frame(minWidth: 44, minHeight: 44)
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(pointInsertionSegment == nil)
-            .opacity(pointInsertionSegment == nil ? 0.35 : 1)
-            .accessibilityLabel("Add Point")
-            .accessibilityIdentifier("shotguide.camera.overlayGrid.addPoint")
 
             // OVLMENU1029C: the close-path toggle is back (user request).
             Button(action: toggleSelectedPathClosed) {
@@ -747,16 +845,33 @@ struct OverlayGridEditorView: View {
                             ?? nearestPathPointHandle(to: value.location, in: size, pathIndices: Array(paths.indices)) {
                             movingPathPoint = handle
                             selectedPointHandle = handle
+                            selectedSegment = nil
                             selectedPathIndex = handle.pathIndex
                             pushUndoState()
+                        } else if let index = selectedPathIndex,
+                                  let segment = nearestSegment(to: value.location, in: size, pathIndex: index) {
+                            // OVLSEG1111: a line of the shape already selected is picked and dragged on its own.
+                            selectedPointHandle = nil
+                            selectedSegment = segment
+                            movingSegment = segment
+                            moveDragLast = point
                         } else {
                             selectedPointHandle = nil
+                            selectedSegment = nil
                             selectedPathIndex = topmostPathIndex(at: value.location, in: size)
                             moveDragLast = selectedPathIndex == nil ? nil : point
                         }
                     }
                     if let movingPathPoint {
                         replacePathPoint(movingPathPoint, with: snapped(point, relativeTo: dragAnchor(for: movingPathPoint)))
+                        return
+                    }
+                    if let movingSegment, let last = moveDragLast {
+                        if last != point {
+                            if !moveDidPushUndo { pushUndoState(); moveDidPushUndo = true }
+                            translateSegment(movingSegment, dx: point.x - last.x, dy: point.y - last.y)
+                            moveDragLast = point
+                        }
                         return
                     }
                     if let last = moveDragLast, let index = selectedPathIndex, paths.indices.contains(index),
@@ -799,6 +914,7 @@ struct OverlayGridEditorView: View {
             .onEnded { _ in
                 if tool == .edit {
                     movingPathPoint = nil
+                    movingSegment = nil
                     gestureStart = nil
                     moveDragLast = nil
                     livePoints.removeAll(keepingCapacity: false)
@@ -846,6 +962,7 @@ struct OverlayGridEditorView: View {
         paths = previous.paths
         selectedPathIndex = previous.selectedPathIndex
         selectedPointHandle = nil
+        selectedSegment = nil
     }
 
     private func redo() {
@@ -856,6 +973,7 @@ struct OverlayGridEditorView: View {
         paths = next.paths
         selectedPathIndex = next.selectedPathIndex
         selectedPointHandle = nil
+        selectedSegment = nil
     }
 
     private func deleteSelectedPath() {
@@ -863,6 +981,7 @@ struct OverlayGridEditorView: View {
         pushUndoState()
         paths.remove(at: selectedPathIndex)
         selectedPointHandle = nil
+        selectedSegment = nil
         self.selectedPathIndex = paths.isEmpty ? nil : min(selectedPathIndex, paths.count - 1)
     }
 
@@ -972,6 +1091,15 @@ struct OverlayGridEditorView: View {
                     path.addLine(to: points[3])
                 }
                 .stroke(.yellow.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            }
+            // OVLSEG1111: the selected line, drawn over the shape.
+            if let segment = validSelectedSegment, segment.pathIndex == index {
+                Path { path in
+                    path.move(to: points[segment.pointIndex])
+                    path.addLine(to: points[(segment.pointIndex + 1) % points.count])
+                }
+                .stroke(Color.cyan, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                .shadow(color: .cyan.opacity(0.8), radius: 4)
             }
             ForEach(handlePoints, id: \.index) { item in
                 let pointIndex = item.index
@@ -1106,7 +1234,9 @@ struct OverlayGridEditorView: View {
             return hypot(a.x - b.x, a.y - b.y)
         }
         let segment: Int
-        if let handle = selectedPointHandle, handle.pathIndex == index,
+        if selectedPointHandle == nil, let selected = validSelectedSegment {
+            segment = selected.pointIndex   // OVLSEG1111: + on a selected line adds at its middle
+        } else if let handle = selectedPointHandle, handle.pathIndex == index,
            path.points.indices.contains(handle.pointIndex) {
             // The segment after the point and the one before it (wrapping on closed shapes).
             let after: Int? = handle.pointIndex < segmentCount ? handle.pointIndex : nil
@@ -1134,6 +1264,7 @@ struct OverlayGridEditorView: View {
         points.insert(OverlayNormalizedPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), at: segment + 1)
         paths[index] = replacing(path, points: points)
         selectedPointHandle = OverlayPathPointHandle(pathIndex: index, pointIndex: segment + 1)
+        selectedSegment = nil
     }
 
     private func topmostPathIndex(at location: CGPoint, in size: CGSize) -> Int? {
@@ -1229,7 +1360,12 @@ struct OverlayGridEditorView: View {
 
     /// OVLFIT1029: the rectangle normalized points map to (the camera's aspect-fit rule).
     private func visibleRect(in size: CGSize) -> CGRect {
-        CameraFramingOverlay.visibleRect(aspectRatio: visibleAspectRatio, in: size)
+        if let previewPlacement, !previewPlacement.frame.isEmpty {
+            return CameraFramingOverlay.visibleRect(
+                aspectRatio: visibleAspectRatio,
+                within: previewPlacement.frame.offsetBy(dx: -placementOrigin.x, dy: -placementOrigin.y))
+        }
+        return CameraFramingOverlay.visibleRect(aspectRatio: visibleAspectRatio, in: size)
     }
 
     private func projectionRect(in size: CGSize) -> OverlayProjectionRect {

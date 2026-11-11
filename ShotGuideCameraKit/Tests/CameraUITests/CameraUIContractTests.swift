@@ -96,6 +96,60 @@ final class CameraUIContractTests: XCTestCase {
         )
     }
 
+    /// COMPGRID1112: the photographers' guides keep their geometry in any frame shape.
+    func testCompositionGuidesKeepTheirGeometry() {
+        func dot(_ a: (CGPoint, CGPoint), _ b: (CGPoint, CGPoint)) -> CGFloat {
+            let u = CGPoint(x: a.1.x - a.0.x, y: a.1.y - a.0.y), v = CGPoint(x: b.1.x - b.0.x, y: b.1.y - b.0.y)
+            return (u.x * v.x + u.y * v.y) / max(hypot(u.x, u.y) * hypot(v.x, v.y), 1e-9)
+        }
+        for size in [CGSize(width: 900, height: 1_600), CGSize(width: 1_600, height: 900)] {
+            func inside(_ segments: [(CGPoint, CGPoint)]) -> Bool {
+                segments.allSatisfy { [$0.0, $0.1].allSatisfy { $0.x >= -0.01 && $0.x <= size.width + 0.01
+                    && $0.y >= -0.01 && $0.y <= size.height + 0.01 } }
+            }
+            for triangle in [CameraGridPreset.goldenTriangle, .goldenTriangleRising] {
+                let lines = triangle.segments(in: size)
+                XCTAssertEqual(lines.count, 3)
+                XCTAssertEqual(dot(lines[0], lines[1]), 0, accuracy: 1e-6, "perpendicular to the diagonal")
+                XCTAssertEqual(dot(lines[0], lines[2]), 0, accuracy: 1e-6)
+                XCTAssertTrue(inside(lines))
+            }
+            XCTAssertLessThan(CameraGridPreset.goldenTriangle.segments(in: size)[0].1.y, size.height + 0.01)
+            XCTAssertEqual(CameraGridPreset.goldenTriangle.segments(in: size)[0].0, .zero, "↘ starts top left")
+            XCTAssertEqual(CameraGridPreset.goldenTriangleRising.segments(in: size)[0].0, CGPoint(x: 0, y: size.height))
+
+            let diagonals = CameraGridPreset.diagonalMethod.segments(in: size)
+            XCTAssertEqual(diagonals.count, 4)
+            for line in diagonals {
+                XCTAssertEqual(abs(line.1.x - line.0.x), abs(line.1.y - line.0.y), accuracy: 1e-6, "45°")
+                XCTAssertEqual(abs(line.1.x - line.0.x), min(size.width, size.height), accuracy: 1e-6)
+            }
+
+            let armature = CameraGridPreset.dynamicSymmetry.segments(in: size)
+            XCTAssertEqual(armature.count, 2 + 4 + 4)
+            XCTAssertTrue(inside(armature))
+            // tl's and br's reciprocals stand on the rising diagonal; tr's and bl's on the falling one.
+            XCTAssertEqual(dot(armature[2], armature[1]), 0, accuracy: 1e-6)
+            XCTAssertEqual(dot(armature[3], armature[1]), 0, accuracy: 1e-6)
+            XCTAssertEqual(dot(armature[4], armature[0]), 0, accuracy: 1e-6)
+            XCTAssertEqual(dot(armature[5], armature[0]), 0, accuracy: 1e-6)
+
+            // The spiral's eye is where the smallest squares are: toward the chosen corner, held either way.
+            for (preset, right, bottom) in [(CameraGridPreset.goldenRatio, true, true), (.goldenRatioLowerLeft, false, true),
+                                            (.goldenRatioUpperRight, true, false), (.goldenRatioUpperLeft, false, false)] {
+                let lines = preset.segments(in: size)
+                XCTAssertTrue(inside(lines), "\(preset)")
+                let last = lines.suffix(17)
+                let eye = CGPoint(x: last.map(\.1.x).reduce(0, +) / CGFloat(last.count),
+                                  y: last.map(\.1.y).reduce(0, +) / CGFloat(last.count))
+                XCTAssertEqual(eye.x > size.width / 2, right, "\(preset) at \(size)")
+                XCTAssertEqual(eye.y > size.height / 2, bottom, "\(preset) at \(size)")
+            }
+        }
+        XCTAssertTrue(CameraGridPreset.diagonalMethod.drawsSolid)
+        XCTAssertFalse(CameraGridPreset.thirds.drawsSolid)
+    }
+
     func testGridPresetProjectsIntoVisibleBounds() {
         let thirds = CameraGridPreset.thirds.segments(in: CGSize(width: 300, height: 600))
         XCTAssertEqual(thirds.count, 4)

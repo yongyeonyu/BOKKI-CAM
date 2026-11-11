@@ -203,7 +203,6 @@ struct CameraControlsView: View {
     @State private var modePickerCommitScheduled = false
     @State private var modePickerDragOccurred = false
     @State private var isAperturePopoverPresented = false
-    @State private var isGridSelectionPopoverPresented = false
     @State private var isVideoFormatPopoverPresented = false
     @State private var showLowPhotoResolutions = false
     @AppStorage("camera.calibration.enabled") private var calibrationEnabled = true
@@ -285,6 +284,9 @@ struct CameraControlsView: View {
     let multiVideoCapturePixelSizes: [MultiCamPreviewPane: CGSize]
     let orientationLock: CameraOrientationLock
     let onOrientationLockChanged: (CameraOrientationLock) -> Void
+    /// GRIDINVIEW1112: whether the grid menu is open. The camera view keeps it, so it can lift the controls above its
+    /// status layers while the menu is open without re-evaluating itself.
+    let gridMenu: CameraGridMenuState
 
     let onLensStripFrameChanged: ((CGRect) -> Void)?
     /// OVLTOOL1029: the overlay editor puts its tool rows where the lens strip and the
@@ -397,6 +399,7 @@ struct CameraControlsView: View {
         onMultiPhotoCompositionFOVChanged: @escaping (MultiPhotoCompositionFOV) -> Void = { _ in },
         orientationLock: CameraOrientationLock = .automatic,
         onOrientationLockChanged: @escaping (CameraOrientationLock) -> Void = { _ in },
+        gridMenu: CameraGridMenuState? = nil,
         videoCaptureCropSize: CGSize? = nil,
         photoCaptureCropSize: CGSize? = nil,
         photoOutputPercent: Int? = nil,
@@ -473,6 +476,7 @@ struct CameraControlsView: View {
         self.onTopBarFrameChanged = onTopBarFrameChanged
         self.orientationLock = orientationLock
         self.onOrientationLockChanged = onOrientationLockChanged
+        self.gridMenu = gridMenu ?? CameraGridMenuState()
     }
 
     var body: some View {
@@ -516,6 +520,13 @@ struct CameraControlsView: View {
                 bottomControls
             }
             .frame(width: width, height: height)
+            // GRIDINVIEW1112 (user): the grid menu is drawn here under its button instead of in a system popover, which
+            // alone took about 70 ms to show on iPhone 11.
+            .overlayPreferenceValue(CameraGridMenuAnchorKey.self) { anchor in
+                CameraGridMenuLayer(state: gridMenu, anchor: anchor, maxHeight: boundedPopoverHeight) { presented in
+                    gridSelectionMenuItems(presented: presented)
+                }
+            }
             .overlayPreferenceValue(CameraExpandedPanelBoundsKey.self) { panelAnchor in
                 if isExpanded, !modeSwitchOnly, let panelAnchor {
                     GeometryReader { dismissProxy in
@@ -924,31 +935,16 @@ struct CameraControlsView: View {
         return "\(requested) → \(Int(applied))"
     }
 
+    /// GRIDSLOW1111 / GRIDINVIEW1112: the open state lives in `CameraGridMenuState`, read only by the button and the menu
+    /// layer, so opening the menu does not re-evaluate this whole controls view.
     private var gridSelectionPopoverButton: some View {
-        Button {
-            isGridSelectionPopoverPresented.toggle()
-        } label: {
-            Image(systemName: gridSelectionSymbolName)
-                .rotationEffect(.degrees(contentRotationDegrees))
-                // TOPPOS1001: anchor the popup to the full menu row, not the icon.
-                .frame(height: 38)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .popover(
-            isPresented: $isGridSelectionPopoverPresented,
-            attachmentAnchor: .rect(.bounds),
-            arrowEdge: .top
-        ) {
-            CameraBoundedScrollContent(maxHeight: boundedPopoverHeight) {
-                gridSelectionMenuItems
-            }
-            // OVLSEP1030: the grid menu carries two columns of checkboxes; a little wider.
-            .cameraTopPopoverSurface(width: 330)
-        }
-        .accessibilityLabel(cameraUIString("camera.grid.title"))
-        .accessibilityValue(gridSelectionTitle)
-        .accessibilityIdentifier("shotguide.camera.grid")
+        CameraGridMenuButton(
+            state: gridMenu,
+            symbolName: gridSelectionSymbolName,
+            contentRotationDegrees: contentRotationDegrees,
+            accessibilityLabel: cameraUIString("camera.grid.title"),
+            accessibilityValue: gridSelectionTitle
+        )
     }
 
     private var aperturePopoverButton: some View {
@@ -3279,19 +3275,21 @@ struct CameraControlsView: View {
     }
 
     @ViewBuilder
-    private var gridSelectionMenuItems: some View {
+    private func gridSelectionMenuItems(presented: Binding<Bool>) -> some View {
+        // A choice closes the menu, then acts.
+        let close = { presented.wrappedValue = false }
         CameraGridSettingsPanel(
             settings: $settings,
-            isGridSelectionPopoverPresented: $isGridSelectionPopoverPresented,
+            isGridSelectionPopoverPresented: presented,
             configuredOverlayGridSlots: configuredOverlayGridSlots,
             configuredOverlayPhotoSlots: configuredOverlayPhotoSlots,
             isGridSelectionEmpty: isGridSelectionEmpty,
             isBuiltInGridSelectionEmpty: isBuiltInGridSelectionEmpty,
             nByNGridTitle: nByNGridTitle,
-            clearGridSelection: clearGridSelection,
-            clearOverlayGridSelection: clearOverlayGridSelection,
-            setGridPreset: setGridPreset,
-            setGridDimension: setGridDimension,
+            clearGridSelection: { close(); clearGridSelection() },
+            clearOverlayGridSelection: { close(); clearOverlayGridSelection() },
+            setGridPreset: { close(); setGridPreset($0) },
+            setGridDimension: { close(); setGridDimension($0) },
             onOverlayGridSlot: onOverlayGridSlot,
             onOverlayGridPhotoSelected: onOverlayGridPhotoSelected,
             onOverlayGridPhotoRemoved: onOverlayGridPhotoRemoved,
@@ -3320,7 +3318,6 @@ struct CameraControlsView: View {
     }
 
     private func setGridPreset(_ preset: CameraGridPreset) {
-        isGridSelectionPopoverPresented = false
         settings.gridPreset = preset
         settings.nByNGridDimension = nil
         CameraDiagnostics.shared.record("grid_preset_changed", fields: [
@@ -3346,7 +3343,6 @@ struct CameraControlsView: View {
     }
 
     private func setGridDimension(_ dimension: Int) {
-        isGridSelectionPopoverPresented = false
         settings.nByNGridDimension = min(
             max(dimension, CameraGridLayerKind.minimumDimension),
             CameraGridLayerKind.maximumDimension
@@ -3356,13 +3352,11 @@ struct CameraControlsView: View {
     }
 
     private func clearOverlayGridSelection() {
-        isGridSelectionPopoverPresented = false
         settings.overlayGridSlot = nil
         notifySettingsChanged()
     }
 
     private func clearGridSelection() {
-        isGridSelectionPopoverPresented = false
         settings.gridPreset = .off
         settings.nByNGridDimension = nil
         settings.overlayGridSlot = nil
@@ -3496,6 +3490,138 @@ private struct CaptureStorageCleanupRow: View {
             lastRemoved = await DeferredCaptureProcessing.shared.cleanUpStorage(includingUnsaved: includingUnsaved)
             await refresh()
             cleaning = false
+        }
+    }
+}
+
+/// GRIDINVIEW1112: the grid menu's open state, shared by its button and the layer that draws it.
+@Observable
+@MainActor
+final class CameraGridMenuState {
+    var presented = false
+}
+
+/// GRIDINVIEW1112: lifts the controls above the camera view's status layers while the grid menu is open, so the menu
+/// is never under a banner. Only this small view reads the state, so opening the menu does not re-evaluate the camera view.
+struct CameraGridMenuLift<Content: View>: View {
+    let state: CameraGridMenuState
+    let zIndex: Double
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content().zIndex(state.presented ? max(zIndex, 11) : zIndex)
+    }
+}
+
+/// Where the grid button is, for the layer that draws its menu.
+private struct CameraGridMenuAnchorKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
+/// GRIDSLOW1111 / GRIDINVIEW1112: the grid button. It reports where it is; the menu is drawn by `CameraGridMenuLayer`.
+private struct CameraGridMenuButton: View {
+    let state: CameraGridMenuState
+    let symbolName: String
+    let contentRotationDegrees: Double
+    let accessibilityLabel: String
+    let accessibilityValue: String
+
+    var body: some View {
+        Button {
+            if !state.presented { GridMenuTiming.requested(source: "tap") }
+            state.presented.toggle()
+        } label: {
+            Image(systemName: symbolName)
+                .rotationEffect(.degrees(contentRotationDegrees))
+                // TOPPOS1001: anchor the menu to the full menu row, not the icon.
+                .frame(height: 38)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .anchorPreference(key: CameraGridMenuAnchorKey.self, value: .bounds) { $0 }
+        .task {
+            // GRIDSLOW1111: `-ShotGuideUITestGridMenuProbe` opens and closes the grid menu 12 times, after the camera
+            // has started, so its opening time is measured without a finger.
+            guard LaunchArguments.has(.uiTestGridMenuProbe) else { return }
+            try? await Task.sleep(for: .seconds(6))
+            for _ in 0..<12 {
+                GridMenuTiming.requested(source: "probe")
+                state.presented = true
+                try? await Task.sleep(for: .milliseconds(1500))
+                state.presented = false
+                try? await Task.sleep(for: .milliseconds(1200))
+            }
+            CameraDiagnostics.shared.record("grid_menu_probe_finished")
+        }
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(accessibilityValue)
+        .accessibilityIdentifier("shotguide.camera.grid")
+    }
+}
+
+/// GRIDINVIEW1112: the grid menu, drawn just under its button in the camera view. A touch anywhere outside it closes
+/// it, as the popover did.
+private struct CameraGridMenuLayer<MenuContent: View>: View {
+    let state: CameraGridMenuState
+    let anchor: Anchor<CGRect>?
+    let maxHeight: CGFloat
+    @ViewBuilder let menu: (Binding<Bool>) -> MenuContent
+    private static var width: CGFloat { 330 }   // OVLSEP1030: two columns of checkboxes
+
+    var body: some View {
+        if state.presented, let anchor {
+            GeometryReader { proxy in
+                let source = proxy[anchor]
+                let width = min(Self.width, proxy.size.width - 12)
+                let x = min(max(source.midX - width / 2, 6), proxy.size.width - width - 6)
+                let top = source.maxY + 6
+                ZStack(alignment: .topLeading) {
+                    Color.black.opacity(0.001)
+                        .contentShape(Rectangle())
+                        .onTapGesture { state.presented = false }
+                        .accessibilityHidden(true)
+                    CameraBoundedScrollContent(maxHeight: max(120, min(maxHeight, proxy.size.height - top - 12)),
+                                               singlePass: true) {
+                        menu(Binding(get: { state.presented }, set: { state.presented = $0 }))
+                    }
+                    .cameraTopMenuSurface(width: width)
+                    .offset(x: x, y: top)
+                    .onAppear { GridMenuTiming.appeared() }
+                }
+            }
+        }
+    }
+}
+
+/// GRIDSLOW1111 (user: the grid menu opens slowly): from the tap to the menu's content in the view tree, and to the main
+/// thread's next free turn after it, which is about when the first frame with the menu can be drawn. Every open is logged.
+@MainActor
+enum GridMenuTiming {
+    private static var requestedAt: Double?
+    private static var source = "tap"
+    private static var count = 0
+
+    static func requested(source: String) {
+        requestedAt = ProcessInfo.processInfo.systemUptime
+        self.source = source
+    }
+
+    static func appeared() {
+        guard let start = requestedAt else { return }
+        requestedAt = nil
+        let appeared = ProcessInfo.processInfo.systemUptime
+        count += 1
+        let index = count, from = source
+        DispatchQueue.main.async {
+            let idle = ProcessInfo.processInfo.systemUptime
+            CameraDiagnostics.shared.record("grid_menu_opened", fields: [
+                "source": from, "index": String(index),
+                "appear_ms": String(format: "%.1f", (appeared - start) * 1000),
+                "main_free_ms": String(format: "%.1f", (idle - start) * 1000)
+            ])
         }
     }
 }

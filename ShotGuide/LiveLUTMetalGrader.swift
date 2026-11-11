@@ -42,10 +42,11 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         var workToSource2 = SIMD4<Float>.zero
         var tfMax: Float = 1, faceCount: Float = 0, hasHalation: Float = 0, hasBloom: Float = 0
         var hasPaper: Float = 0, hasVignette: Float = 0, glowScale: Float = 1, strength: Float = 0
-        var hasInverseCube: Float = 0, faceWeight: Float = 1, mirrored: Float = 0, pad2: Float = 0
+        var hasInverseCube: Float = 0, faceWeight: Float = 1, mirrored: Float = 0, formula: Float = 0
         var face0 = SIMD4<Float>.zero, face1 = SIMD4<Float>.zero, face2 = SIMD4<Float>.zero
         var face3 = SIMD4<Float>.zero, face4 = SIMD4<Float>.zero, face5 = SIMD4<Float>.zero
         var canvas = SIMD4<Float>.zero
+        var localTone = SIMD4<Float>.zero
     }
 
     /// Compiled once per process; a take should not pay for pipeline creation.
@@ -117,6 +118,9 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         let bloomBlur: MPSImageGaussianBlur?
         let paper: MTLTexture?
         let vignette: MTLTexture?
+        /// LUTTONE1111: the graded picture blurred for local tone.
+        let tone: MTLTexture?
+        let toneBlur: MPSImageGaussianBlur?
     }
 
     static let latticeDimension = 65
@@ -140,6 +144,11 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     /// The frame raster's final canvas (the writer's centre crop); nil keeps the whole frame.
     private var canvasForFrame: (@Sendable (CGSize) -> CGSize)?
     private let faceTracker: CameraFaceRegionTracker?
+    /// LUTPIXEL1111: `LiveLUTFormula` in HorizonLockShaders.metal (the look's formula at its amount, at the faces' amount,
+    /// then the sensor correction), when this take computes its formula per pixel. nil reads the look from the lattice.
+    private let formula: [SIMD4<Float>]?
+    var gradesPerPixel: Bool { formula != nil }
+    private static let formulaVectors = 28 * 2 + 1
 
     /// Identity lattice input, built once: every bake starts from the same grid.
     private static let latticeInput: Data = {
@@ -177,7 +186,8 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         if let item { _ = preparedCube(for: item) }
     }
 
-    init?(item: CameraLUTItem, intensity: Double, sensor: CameraLUTSensorContext?) {
+    /// `perPixel` nil follows the device (LUTPIXEL1111: iPhone 18 Pro and Pro Max); the parity probe sets it to compare.
+    init?(item: CameraLUTItem, intensity: Double, sensor: CameraLUTSensorContext?, perPixel: Bool? = nil) {
         guard item.cube.descriptor.dimension == .threeD, !item.isIdentity, intensity > 0,
               let resources = CameraGPUResources.shared, let pipelines = Pipelines.shared,
               let queue = resources.makeCommandQueue(label: "LiveLUTMetalGrader") else { return nil }
@@ -196,6 +206,29 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         self.pipelines = pipelines
         bakeContext = CameraGPUResources.context(.realtime)
         placeholder2D = placeholder
+        formula = Self.formula(item: item, amount: amount, sensor: sensor, prepared: prepared, faceStrength: faceStrength,
+                               finish: finish, perPixel: perPixel ?? LiveLUTPolicy.gradesFormulaPerPixel)
+    }
+
+    /// A look that is its formula alone, with no drawing style, on a phone that runs it per pixel.
+    private static func formula(item: CameraLUTItem, amount: Double, sensor: CameraLUTSensorContext?,
+                                prepared: CameraPreparedLUTCube?, faceStrength: Double?, finish: CameraLUTFinish?,
+                                perPixel: Bool) -> [SIMD4<Float>]? {
+        guard perPixel, LiveLUTPolicy.isHighPerformanceLook(item, finish: finish),
+              let recipe = CameraLUTRecipe.recipe(forIdentifier: item.id) else { return nil }
+        let main = recipe.shaderParameters(amount: amount)
+        let face = faceStrength.map { recipe.shaderParameters(amount: amount * (1 - $0)) } ?? main
+        // CameraLUTSensorAdaptation.apply, as numbers.
+        var sensorVector = SIMD4<Float>.zero
+        if let sensor {
+            let warmth = prepared.map { CameraLUTSensorAdaptation.lookWarmth($0) } ?? 0
+            let correction = CameraLUTSensorAdaptation.warmthCorrection(lookWarmth: warmth,
+                                                                         colorTemperature: sensor.colorTemperature) * amount
+            if abs(correction) > 0.002 { sensorVector.x = Float(min(0.35, 1.6 * abs(correction)) * (correction > 0 ? 1 : -1)) }
+            sensorVector.y = Float(CameraLUTSensorAdaptation.noiseWeight(iso: sensor.iso) * amount)
+        }
+        let vectors = main + face + [sensorVector]
+        return vectors.count == formulaVectors ? vectors : nil
     }
 
     // MARK: Bake
@@ -208,6 +241,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         CameraDiagnostics.shared.record("lut_live_grader_prepared", fields: [
             "look": item.id, "bake_ms": String(Int((ProcessInfo.processInfo.systemUptime - start) * 1000)),
             "ok": String(baked != nil), "primaries": ColorKey(format).primaries ?? "untagged",
+            "mode": formula == nil ? "lattice" : "per_pixel",
             "tf_max": baked.map { String($0.tfMax) } ?? "none",
             "lattice_grey": baked.map { String(Self.fingerprint($0).grey) } ?? "none",
             "sensor": sensor.map { "\($0.fields)" } ?? "none",
@@ -304,8 +338,9 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
               let working = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return nil }
         let contract = profile.colorContract
         guard let lattice = bakeLattice(amount: amount, colorSpace: colorSpace, working: working, contract: contract) else { return nil }
-        // Faces take the look more lightly (CameraLUTFaceGuard): the same bake at the lighter amount.
-        let faceLattice = faceStrength.flatMap { strength in
+        // Faces take the look more lightly (CameraLUTFaceGuard): the same bake at the lighter amount. LUTPIXEL1111: per pixel,
+        // the shader evaluates the formula at that amount itself, and the lattice holds only what comes before the look.
+        let faceLattice = formula != nil ? lattice : faceStrength.flatMap { strength in
             bakeLattice(amount: amount * (1 - strength), colorSpace: colorSpace, working: working, contract: contract)
         } ?? lattice
         guard let matrix = workingToLinearSource(working: working, linear: linear),
@@ -323,9 +358,17 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         let size = CGSize(width: n * n, height: n)
         let image = CIImage(bitmapData: Self.latticeInput, bytesPerRow: n * n * 16, size: size,
                             format: .RGBAf, colorSpace: colorSpace)
-        guard let graded = try? SharedCameraLUTRenderer.shared.filteredImage(
-            image, lut: item.cube, intensity: amount, colorContract: contract, preparedCube: prepared,
-            canvas: image.extent, faces: [], sensor: sensor, includesFinish: false) else { return nil }
+        // LUTPIXEL1111: per pixel, the lattice is the source in working light with this look's calibration, as
+        // `filteredImage` hands it to the formula; the shader does the formula and the sensor correction.
+        let graded: CIImage
+        if formula != nil {
+            graded = CameraLUTInputCorrection.corrected(image, lutID: CameraLUTRecipe.baseIdentifier(item.id))
+        } else {
+            guard let full = try? SharedCameraLUTRenderer.shared.filteredImage(
+                image, lut: item.cube, intensity: amount, colorContract: contract, preparedCube: prepared,
+                canvas: image.extent, faces: [], sensor: sensor, includesFinish: false) else { return nil }
+            graded = full
+        }
         var output = [Float16](repeating: 0, count: n * n * n * 4)
         guard Self.renderChecked("lattice", attempt: {
             output.withUnsafeMutableBytes {
@@ -457,7 +500,8 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
             descriptor.storageMode = .private
             return device.makeTexture(descriptor: descriptor)
         }
-        let wantsGlow = finish.halation > 0 || finish.bloom > 0
+        let wantsTone = finish.localTone > 0
+        let wantsGlow = finish.halation > 0 || finish.bloom > 0 || wantsTone
         let wantsHalation = finish.halation > 0, wantsBloom = finish.bloom > 0
         func blur(_ sigma: Double) -> MPSImageGaussianBlur {
             let filter = MPSImageGaussianBlur(device: device, sigma: Float(sigma / Double(scale)))
@@ -496,7 +540,9 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
             halationBlur: wantsHalation ? blur(short * 0.008) : nil,
             bloomBlur: wantsBloom ? blur(short * 0.02) : nil,
             paper: finish.paper > 0 ? multiplier(CameraLUTFinish(paper: finish.paper), size: canvas) : nil,
-            vignette: finish.vignette > 0 ? multiplier(CameraLUTFinish(vignette: finish.vignette), size: lowCanvas) : nil
+            vignette: finish.vignette > 0 ? multiplier(CameraLUTFinish(vignette: finish.vignette), size: lowCanvas) : nil,
+            tone: wantsTone ? target(.rgba16Float) : nil,
+            toneBlur: wantsTone ? blur(short * CameraLUTFinish.localToneSigmaFraction) : nil
         )
     }
 
@@ -617,6 +663,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         u.workToSource2 = SIMD4(m.columns.2, 0)
         u.tfMax = baked.tfMax
         u.hasInverseCube = baked.inverseCube == nil ? 0 : 1
+        u.formula = formula == nil ? 0 : 1
         let weight = faceColors.flatMap { colors in
             prepared.map { CameraLUTFaceGuard.weight(colors: colors, cube: $0, amount: amount) }
         } ?? 1
@@ -655,6 +702,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&u, length: MemoryLayout<Uniforms>.size, index: 0)
         encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.size, index: 0)
+        setFormula(encoder)
         encoder.setFragmentTexture(luma, index: 0)
         encoder.setFragmentTexture(chroma, index: 1)
         encoder.setFragmentTexture(baked.lattice, index: 2)
@@ -665,9 +713,17 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         encoder.setFragmentTexture(textures?.vignette ?? placeholder2D, index: 7)
         encoder.setFragmentTexture(baked.inverseTF, index: 8)
         encoder.setFragmentTexture(baked.inverseCube ?? baked.lattice, index: 9)
+        encoder.setFragmentTexture(textures?.tone ?? placeholder2D, index: 10)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         return true
+    }
+
+    /// Every shade and glow-source function reads buffer 1; a lattice take binds zeros there.
+    private static let noFormula = [SIMD4<Float>](repeating: .zero, count: formulaVectors)
+
+    private func setFormula(_ encoder: MTLRenderCommandEncoder) {
+        (formula ?? Self.noFormula).withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
     }
 
     private func encodeGlow(_ commandBuffer: MTLCommandBuffer, textures: FinishTextures, finish: CameraLUTFinish,
@@ -681,12 +737,17 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
             guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else { return false }
             encoder.setRenderPipelineState(pipeline)
             encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.size, index: 0)
+            setFormula(encoder)
             for (index, input) in inputs.enumerated() { encoder.setFragmentTexture(input, index: index) }
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             encoder.endEncoding()
             return true
         }
         guard draw(glowSource, pipelines.glowSource, [luma, chroma, baked.lattice, baked.faceLattice]) else { return false }
+        if let tone = textures.tone, let blur = textures.toneBlur {
+            blur.encode(commandBuffer: commandBuffer, sourceTexture: glowSource, destinationTexture: tone)
+            u.localTone = SIMD4(Float(finish.localTone * amount), 1, 0, 0)
+        }
         if let extract = textures.halationExtract, let blurred = textures.halation, let blur = textures.halationBlur {
             u.strength = Float(finish.halation * amount)
             guard draw(extract, pipelines.halation, [glowSource]) else { return false }
@@ -780,6 +841,18 @@ enum LiveLUTPolicy {
 
     /// MPCOMP1106: a device limit like the one above. Off, a Multi Photo take is its three shots only.
     static var composesMultiPhoto: Bool { features.composesMultiPhoto }
+
+    /// LUTPIXEL1111: a device limit like the ones above.
+    static var gradesFormulaPerPixel: Bool { features.gradesFormulaPerPixel }
+
+    /// LUTPIXEL1111 / LUTSTEP1111: a look built on the step and fold terms, which a table cannot hold. On a phone that
+    /// grades per pixel, these are the looks the shader computes and the picker marks; every other look keeps the lattice.
+    static func isHighPerformanceLook(_ item: CameraLUTItem, finish: CameraLUTFinish? = nil) -> Bool {
+        guard !item.isIdentity, CameraLUTRecipe.recipe(forIdentifier: item.id)?.isStepped == true else { return false }
+        return (finish ?? CameraLUTFinish.finish(forIdentifier: item.id))?.stylize == nil
+    }
+
+    static func gradesPerPixel(_ item: CameraLUTItem) -> Bool { gradesFormulaPerPixel && isHighPerformanceLook(item) }
 
     private static let features = DeviceFeatureTable.features(machineIdentifier: deviceModel)
 

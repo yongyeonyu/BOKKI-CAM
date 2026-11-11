@@ -22,6 +22,8 @@ public enum CameraLUTPresets {
     static let cities: [(file: String, name: String)] = [
         // Clean and bright
         ("summer_platform", "Seoul"),
+        ("jeju_camellia", "Jeju"),   // LUTJEJU1111: a formula with no cube file
+        ("sapporo_cream", "Sapporo"),   // LUTSAPPORO1111: a formula with no cube file
         ("santorini_airy", "Santorini"),
         ("copenhagen_blossom", "Copenhagen"),
         ("night_glow", "Bangkok"),
@@ -44,20 +46,27 @@ public enum CameraLUTPresets {
         ("sydney_print", "Sydney"),   // user: Cinematic. LUTPRINT1101: screen-print poster inks
         // Cool and blue
         ("maldives_vivid", "Maldives"),
+        ("nice_azure", "Nice"),   // CLOUDY1111: a formula with no cube file
         ("oslo_fjord", "Oslo"),
         ("helsinki_blue", "Helsinki"),
         ("stockholm_night", "Stockholm"),
+        ("tromso_night", "Tromso"),   // NIGHT1111: a formula with no cube file
         // Grey, selective colour and monochrome
         ("berlin_gray", "Berlin"),
         ("dublin_green", "Dublin"),
         ("vienna_duotone", "Vienna"),
         ("istanbul_sepia", "Istanbul"),
         ("reykjavik_mono", "Reykjavik"),
+        ("athens_white", "Athens"),   // LUTSTEP1111: high performance, formulas with no cube file
+        ("edinburgh_black", "Edinburgh"),
+        ("london_grey", "London"),
         // Art: colour moved by a rule of its own
         ("singapore_neon", "Singapore"),
         ("amsterdam_cross", "Amsterdam"),
         ("dubai_cyber", "Dubai"),
         ("las_vegas_flip", "Las Vegas"),   // FORMULA1102 (user: colour turned right around): a formula with no cube file
+        ("seville_tiles", "Seville"),   // LUTSTEP1111
+        ("marseille_fold", "Marseille"),
         // Styles. STYLIZE1102 (user: comic, animation, sketch, watercolour, oil, 3D game, film, old digital camera)
         ("brussels_comic", "Brussels"),
         ("rio_animation", "Rio"),
@@ -67,6 +76,7 @@ public enum CameraLUTPresets {
         ("montreal_game", "Montreal"),
         ("porto_film", "Porto"),
         ("manila_digicam", "Manila"),
+        ("naples_print", "Naples"),   // PRINT1111: photos only
         ("cape_town_steps", "Cape Town"),
         ("new_york_pop", "New York")
     ]
@@ -74,7 +84,7 @@ public enum CameraLUTPresets {
     /// LUTFLAG1031: the flag shown for each city look.
     static let flags: [String: String] = [
         "maldives_vivid": "🇲🇻", "golden_years_film": "🇮🇹", "faded_memories": "🇨🇺", "night_glow": "🇹🇭",
-        "vienna_duotone": "🇦🇹", "summer_platform": "🇰🇷", "hong_kong_90s": "🇻🇳", "hong_kong_street": "🇯🇵",
+        "vienna_duotone": "🇦🇹", "summer_platform": "🇰🇷", "jeju_camellia": "🇰🇷", "sapporo_cream": "🇯🇵", "hong_kong_90s": "🇻🇳", "hong_kong_street": "🇯🇵",
         "hero_cinema": "🇺🇸", "pirate_gold": "🇫🇷", "oslo_fjord": "🇳🇴",
         "copenhagen_blossom": "🇩🇰", "berlin_gray": "🇩🇪", "prague_dusk": "🇨🇿", "singapore_neon": "🇸🇬",
         "helsinki_blue": "🇫🇮", "reykjavik_mono": "🇮🇸", "istanbul_sepia": "🇹🇷",
@@ -82,23 +92,33 @@ public enum CameraLUTPresets {
         "amsterdam_cross": "🇳🇱", "bali_infrared": "🇮🇩", "dubai_cyber": "🇦🇪", "marrakech_desert": "🇲🇦",
         "barcelona_kodachrome": "🇪🇸", "sydney_print": "🇦🇺", "zurich_gold": "🇨🇭",
         "kyoto_film": "🇯🇵", "miami_neon": "🇺🇸", "las_vegas_flip": "🇺🇸", "cape_town_steps": "🇿🇦", "new_york_pop": "🇺🇸", "brussels_comic": "🇧🇪", "rio_animation": "🇧🇷", "florence_sketch": "🇮🇹",
+        "nice_azure": "🇫🇷", "tromso_night": "🇳🇴", "naples_print": "🇮🇹", "athens_white": "🇬🇷", "edinburgh_black": "🇬🇧", "london_grey": "🇬🇧", "seville_tiles": "🇪🇸", "marseille_fold": "🇫🇷",
         "mumbai_watercolor": "🇮🇳", "mexico_city_oil": "🇲🇽", "montreal_game": "🇨🇦", "porto_film": "🇵🇹", "manila_digicam": "🇵🇭"
     ]
 
     /// LUTGROUP1101: the groups in order, as files; the short names the apps show.
     static let groups: [(name: String, files: [String])] = [
-        ("Clean", ["summer_platform", "santorini_airy", "copenhagen_blossom", "night_glow"]),
+        ("Clean", ["summer_platform", "jeju_camellia", "sapporo_cream", "santorini_airy", "copenhagen_blossom", "night_glow"]),
         ("Warm", ["golden_years_film", "pirate_gold", "faded_memories", "marrakech_desert"]),
         ("Cinematic", ["hero_cinema", "miami_neon", "prague_dusk", "hong_kong_street", "hong_kong_90s", "kyoto_film", "zurich_gold",
                        "barcelona_kodachrome", "budapest_bleach", "bali_infrared", "sydney_print"]),
-        ("Cool", ["maldives_vivid", "oslo_fjord", "helsinki_blue", "stockholm_night"]),
-        ("Mono", ["berlin_gray", "dublin_green", "vienna_duotone", "istanbul_sepia", "reykjavik_mono"]),
-        ("Art", ["singapore_neon", "amsterdam_cross", "dubai_cyber", "las_vegas_flip"]),
+        ("Cool", ["maldives_vivid", "nice_azure", "oslo_fjord", "helsinki_blue", "stockholm_night", "tromso_night"]),
+        ("Mono", ["berlin_gray", "dublin_green", "vienna_duotone", "istanbul_sepia", "reykjavik_mono",
+                  "athens_white", "edinburgh_black", "london_grey"]),
+        ("Art", ["singapore_neon", "amsterdam_cross", "dubai_cyber", "las_vegas_flip", "seville_tiles", "marseille_fold"]),
         ("Styles", ["brussels_comic", "rio_animation", "florence_sketch", "mumbai_watercolor", "mexico_city_oil", "montreal_game",
-                    "porto_film", "manila_digicam", "cape_town_steps", "new_york_pop"])
+                    "porto_film", "manila_digicam", "naples_print", "cape_town_steps", "new_york_pop"])
     ]
 
     public static var groupNames: [String] { groups.map(\.name) }
+
+    /// PHOTOONLY1111 (user): looks that are not applied to video. Their finish is fixed to the picture: a print's frame
+    /// and dust would sit still over moving video.
+    static let photoOnly: Set<String> = ["shotguide-naples_print"]
+
+    public static func isPhotoOnly(_ identifier: String) -> Bool {
+        photoOnly.contains(CameraLUTRecipe.baseIdentifier(identifier))
+    }
 
     /// LUTMERGE1103 (user): looks merged into a close neighbour. A saved selection or a queued take that names one
     /// gets the look it became, not the plain picture.
@@ -120,8 +140,10 @@ public enum CameraLUTPresets {
     /// Identity, the cities in order, then the look the user tunes. `directory` holds the `.cube` files.
     /// A look that is a formula with no cube file gets a cube that only names it.
     public static func load(cubesIn directory: URL) throws -> [CubeLUT] {
-        // LITE1103: every core parses, one file each.
-        let cities = Self.cities
+        // LITE1103: every core parses, one file each. LUTSTEP1111: high-performance looks are listed only where they run.
+        let cities = Self.cities.filter { city in
+            CameraLUTHighPerformance.isEnabled || CameraLUTRecipe.recipe(forIdentifier: "shotguide-" + city.file)?.isStepped != true
+        }
         var parsed = [Result<CubeLUT, Error>?](repeating: nil, count: cities.count)
         parsed.withUnsafeMutableBufferPointer { buffer in
             nonisolated(unsafe) let out = buffer

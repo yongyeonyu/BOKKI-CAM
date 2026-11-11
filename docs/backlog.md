@@ -26,7 +26,7 @@ git show 1903d9a:test.md
 
 - [ ] 일반 영상 검증 도구 오류 원인 [18]. 기기 검증은 -11832로 실패하지만 같은 파일은 Mac에서 607프레임 전부 디코딩됩니다(`build/validation/LUTRECIPE1102/validation-failed.mov`). 4K30·4K60 60초 파일도 같은 실패인데 사진 앱 재생은 정상입니다(사용자 확인). 11/11에는 반대로 3초가 3/3 실패(-11832/-12431, 사진 앱 사본을 10초간 3번 열기 실패), 20·60초는 통과. 앱 쪽 readback은 정상(85프레임), 저장 형식은 MP4 변환.
 - [ ] 저장본 비트레이트와 Horizon 해상도(LUT 없음 1230×922, 11/11 4K Horizon 60초도 1230×922) [18]. 밝은 장면 Video + Berlin 6.6 Mbps, 어두운 장면 1.0 Mbps, iPhone 11은 22.6 Mbps. 차이 원인 미확인.
-- [ ] iPhone 11 4K60 실시간 LUT를 LUT별로 허용할지 [11]. Berlin은 7회 통과(10분 3.98초), Hanoi는 약 15% 프레임 부족. 지금은 30 fps까지만 켜서 4K60 Berlin 60초가 86.74초 걸립니다.
+- [ ] iPhone 11 4K60 실시간 LUT를 LUT별로 허용할지 [11]. Berlin은 7회 통과(10분 3.98초), Hanoi는 약 15% 프레임 부족. 지금은 30 fps까지만 켜고, VIDLIVE1112부터 60 fps 영상에서는 LUT를 고를 수 없습니다(사후 처리 제거).
 - [ ] Dual Aspect + LUT 저장 중 앱이 강제 종료된 촬영의 복구 [18]. 프로브 다음 실행의 복구 작업이 0건이었습니다. 동시 내보내기가 멈춘 원인도 미확인(DAHANG1105, 한 번에 하나로 수정).
 - [ ] iPhone 18 미리보기 Dual Aspect + Berlin 2·3회차가 카메라 없이 측정된 원인 [18].
 - [ ] HUD·Dual Aspect 비트레이트: 최신 빌드로 직접 촬영 후 로그 확인 [18][손]. 명령은 `dv`.
@@ -185,6 +185,24 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - 불확실: 멀티캠 런타임 오류 -11800/-16401, 수정 경로 미실행 (docs/review-2026-10-16/overnight-summary.md:26)
 - 불확실: AirPods 위젯 "신호 대기" (test.md:822)
 - 불확실: 11 Pro 명시 4K+4K 4/10, 4K+FHD 17/20 (test.md:787-789)
+- [ ] REVIEW1111 전체 리뷰(2026-11-11)에서 남은 항목: `docs/code-review-1111.md`. 촬영 유실 11, AirPods 오디오 5, 화질 11, 성능 13, 보안·개인정보 5(사용자 결정), 기존 미해결 5건의 원인 단서.
+- [ ] LUTSTEP1111 새 고사양 필터 5개: London·Seville·Marseille 기기 색 일치, 녹화·미리보기 눈 확인 [손]. 이름은 사용자 확인 전.
+- [ ] 황금 나선 모양이 매끈하지 않음(오목한 호가 뾰족하게 만남).
+- [ ] GRIDPLACE1112 그리드 위치 수정: 편집기 선과 카메라 그리드 겹침, 미리보기 터치로 편집기 열기, 가로 화면, Creator, 저장 영역 가이드, iPhone 11 확인 [손].
+- [ ] COMPGRID1112 구도 그리드: 메뉴에서 손으로 고르기·가로 화면·iPhone 18 확인 [손].
+- [ ] GRIDSLOW1111·GRIDINVIEW1112 그리드 메뉴: 화면 안 메뉴로 바꿔 iPhone 11 Debug 첫 회 291→160 ms, 이후 149→93 ms. 손으로 밖 눌러 닫기·사진 선택기·가로 화면·iPhone 18·Release 확인 [손].
+- [ ] OVLTAP1111 미리보기에서 그리드 선 눌러 편집기: 실기기 터치 확인 [손].
+- [ ] OVLSEG1111 편집기 선택 옆 +/삭제·선 이동: 실기기 조작 확인 [손], 삭제 버튼을 쓰는 UI 테스트 2개 점검.
+- [ ] LUTPIXEL1111·LUTTONE1111 고사양 LUT: 저장 영상·미리보기 눈 확인 [손], 10비트·HLG 일치 프로브(`-ShotGuideUITestLiveLUTParity x420`), 10분 발열, 프로브가 정상 녹화를 `failed`로 적는 원인. `test.md`.
+- [ ] CLOUDY1111 Nice 필터: 실기기와 맑은 날 사진 확인 [손]. 이름 Nice는 사용자 확인 전.
+- [ ] PRINT1111 Naples(사진 전용)·NIGHT1111 Tromso: 실기기 미리보기·저장 사진·영상, 사진 아이콘, 영상 모드에서 Naples가 빠지는지 확인 [손]. 이름 Naples·Tromso는 사용자 확인 전.
+- [ ] 직접 플래시는 제거함(품질 미달). 다시 하려면 얼굴 형태를 추정해 빛을 다시 계산하는 모델이 필요. `test.md` PRINT1111 항목.
+- [ ] CLOUDY1111 보정본에 있고 아직 없는 것: 하늘·바다 교체와 해 넣기(생성이라 필터 불가), 거친 그레인 로파이, HDR 팝(고사양 로컬 톤 + 채도). `test.md` CLOUDY1111.
+- [ ] LUTSAPPORO1111 Sapporo 필터: 실기기 미리보기·사진·영상과 실제 얼굴 확인 [손]. 이름 Sapporo, 은은한 밝기, 나뭇잎도 크림으로 바꾸는 것은 사용자 확정(2026-11-11).
+- [ ] LUTJEJU1111 Jeju 필터: 실기기 미리보기·사진·영상과 실제 얼굴 확인 [손]. 이름 Jeju는 사용자 확정(2026-11-11).
+- [ ] GRIDHIER1111 그리드 메뉴 2단계: 실기기 화면·조작 확인. 맨 위 `Off`와 `Turn built-in grid off` 합치기는 제안만 했습니다. `ShotGuideUITests`의 Overlay 테스트가 옛 동작을 기대합니다.
+- [ ] REVIEW1111 수정 19건의 실기기 동작 확인이 없습니다(오류 경로는 일부러 실패를 만들어야 함). iPhone 11 단위 테스트의 새 테스트와 고친 look 목록 테스트는 통과. `test.md` REVIEW1111.
+- [ ] iPhone 11에서 `c00087c` 이전부터 실패하는 단위 테스트 2건: `testCIBLK913A1RegionalPreviewTracksEffectiveSelection`(Cinematic 지역 LUT, iPhone 11에 Cinematic 없음), `testPRVCRS1003PreparingTransitionCancelsPendingRequestThenBindsReadyGeneration`(미리보기 연결 시간 초과). 원인 미분석.
 - [ ] 코드 리뷰 재검증 결과 남은 결함 39건(높음 6, 중간 9, 낮음 24)과 실기기 확인 8건: `docs/code-review-1107.md`
 - 불확실: 2026-09-29, 10-16 audit, 10-19 리뷰의 후보는 재검증하지 않았습니다. `git show 1903d9a:docs/review-2026-10-19/photo-deferred.md`처럼 봅니다.
 
@@ -192,7 +210,8 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 
 - [ ] 엔진 P3 RecordingPipeline, P4 멀티캠, P5 기본값 전환, V2 미적용 설정 (docs/review-2026-10-31/ARCHHW1031-structure-and-hw-resources.md:81-83)
 - [ ] 호라이즌 on/off 재시작, Swift 6 준비 (docs/review-2026-11-01/ARCH1101.md:285-299)
-- [ ] Seoul 얼굴 뽀샤시를 Metal 실시간 경로에 넣기. 지금 Seoul은 iPhone 18에서도 사후 처리입니다.
+- [ ] Seoul 얼굴 뽀샤시를 Metal 실시간 경로에 넣기. VIDLIVE1112부터 Seoul은 영상에서 사용 불가입니다.
+- [ ] VIDLIVE1112 남은 확인: 영상 모드 목록에서 실시간 불가 look이 흐리게 보이는지 [손], 저장 LUT 영상 눈 확인, iPhone 11, Multi Camera 실시간 PiP + LUT. 기록: `test.md` VIDLIVE1112.
 - [ ] 녹화 후 재인코딩 축소: LUT+HUD, DualAspect, 내보내기 진단 이벤트 (ver/S2-HWPATH.md:81-84)
 - [ ] Release 문자열 게이트 2개 (ver/S3-STRUCT.md:29,43)
 - [ ] 스탬프가 촬영을 막지 않게, 압축 저널 (ver/SAVEHW1101.md:101,109)

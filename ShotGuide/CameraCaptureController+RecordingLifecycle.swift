@@ -139,6 +139,8 @@ extension CameraCaptureController {
         var audioPlan: DualCaptureAudioRenderPlan?
         var correctedVideoURLs: [URL]?
         var lutBakedLive = false
+        /// VIDLIVE1112: the sensor files themselves were graded while recording (Multi Camera).
+        var framesGradedLive = false
         var correctedVideoOffsetsFromCommonStart: [Double]?
         var correctionFailureReason: String?
         var commonStartSeconds = 0.0
@@ -164,6 +166,7 @@ extension CameraCaptureController {
             audioPlan = take.audioRenderPlan
             commonStartSeconds = take.manifest.commonStartSeconds
             lutBakedLive = take.framesLUTBakedLive && take.realtimePiPVideoURL != nil
+            framesGradedLive = take.framesLUTBakedLive
             realtimeCompositionURL = take.realtimePiPVideoURL
             compositionVideoBitRate = take.compositionVideoBitRate
             realtimeCompositionHostStartSeconds = take.realtimePiPHostStartSeconds
@@ -290,19 +293,20 @@ extension CameraCaptureController {
         // LITE1103 (user): a Multi Camera take saves at Stop. Only a composite made while recording is kept;
         // anything that would render afterwards moves to BOKKI Filter. Settings stay in the movie and sidecars.
         let originalsOnly = recordingUsesMultiCam && realtimeCompositionURL == nil
-        let lutEffect = colorEffectSnapshot.item.map { !$0.hasNoEffect && !$0.isIdentity } == true && colorEffectSnapshot.intensity > 0
-        // FINISH1105 (user): what would render after the take waits for a yes, with the originals already in Photos:
-        // Multi Camera's composite, and a plain Video take whose look could not be graded while it recorded.
-        // A Horizon take is excepted: its leveled copies are what reach Photos, and holding them back would save nothing.
+        // VIDLIVE1112 (user): a look in a video take is graded while it records or not at all; sensor files already
+        // graded are not graded again.
+        let lutEffect = !framesGradedLive && colorEffectSnapshot.item.map { !$0.hasNoEffect && !$0.isIdentity } == true
+            && colorEffectSnapshot.intensity > 0
+        // FINISH1105 (user): Multi Camera's composite waits for a yes, with the originals already in Photos. A Horizon
+        // take is excepted: its leveled copies are what reach Photos, and holding them back would save nothing.
+        // VIDLIVE1112 (user: no question for a look): a plain Video take is never asked about its look.
         let multiCamFinishWanted = originalsOnly && correctedVideoURLs == nil && (lutEffect || hud != nil || regionalLUTSnapshot?.hasEffect == true
             || activeSoftwareApertureFNumber != nil || dualPreviewConfigurationSnapshot?.mode == .pictureInPicture)
-        let slowLUTFinishWanted = recordingMode == .video && !recordingUsesMultiCam && !lutBakedLive
-            && correctedVideoURLs == nil && lutEffect
-        let awaitsFinishApproval = multiCamFinishWanted || slowLUTFinishWanted
+        let awaitsFinishApproval = multiCamFinishWanted
         let dropsFinish = originalsOnly && !awaitsFinishApproval
         let compositesPiP = !dropsFinish && dualPreviewConfigurationSnapshot?.mode == .pictureInPicture
         // DALIVE1107: a live-graded Dual Aspect still saves only its two crops in Processed (OUTDEF1102).
-        let keepsEveryOriginal = ((lutBakedLive && sharedPlan == nil) || originalsOnly || slowLUTFinishWanted) && correctedVideoURLs == nil
+        let keepsEveryOriginal = ((lutBakedLive && sharedPlan == nil) || originalsOnly) && correctedVideoURLs == nil
         let job = DeferredCaptureJob(
             directory: directory, originalVideoURLs: originals,
             correctedVideoURLs: correctedVideoURLs,
@@ -313,7 +317,7 @@ extension CameraCaptureController {
             airPodsAudioPlan: airPodsAudioPlan,
             // LITE1103: the final mix only feeds a composite; requested per-route WAVs still export.
             audioPlan: dropsFinish && audioPlan?.exportedWAVURLs.isEmpty != false ? nil : audioPlan,
-            lutCube: dropsFinish ? nil : colorEffectSnapshot.item?.cube,
+            lutCube: dropsFinish || framesGradedLive ? nil : colorEffectSnapshot.item?.cube,
             lutIntensity: colorEffectSnapshot.intensity,
             lutBakedLive: lutBakedLive,
             // OUTDEF1103: an approved composite grades in its one encode.

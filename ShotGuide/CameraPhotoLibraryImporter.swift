@@ -105,10 +105,10 @@ actor CameraPhotoLibraryImporter {
         let commitStarted = ProcessInfo.processInfo.systemUptime
         do {
             let identifier = try await savePendingPhotoLibraryMedia(job, directory: handle.directory)
-            PendingPhotoLibraryMediaStore.remove(handle.directory)
             let payloadBytes = (try? FileManager.default.attributesOfItem(
                 atPath: handle.directory.appendingPathComponent(job.payloadFilename).path
             )[.size] as? Int) ?? 0
+            PendingPhotoLibraryMediaStore.remove(handle.directory)
             CameraDiagnostics.shared.record("photo_library_save_completed", fields: [
                 "id": job.id, "asset_identifier": identifier,
                 "payload_bytes": String(payloadBytes),

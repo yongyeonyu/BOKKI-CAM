@@ -70,7 +70,9 @@ final class CameraRemoteCoordinator: NSObject {
     }
 
     private func publishState() {
-        guard let camera, WCSession.default.activationState == .activated else { return }
+        // REVIEW1111: this runs every 500 ms while recording; without a watch app there is nobody to send to.
+        guard let camera, WCSession.default.activationState == .activated,
+              WCSession.default.isPaired, WCSession.default.isWatchAppInstalled else { return }
         var state: [String: Any] = [
             "mode": camera.settings.mode.rawValue,
             "position": camera.settings.position.rawValue,

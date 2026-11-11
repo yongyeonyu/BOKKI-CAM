@@ -76,12 +76,32 @@ final class CameraModeSettingsStore {
             let encoder = JSONEncoder()
             let defaults = try JSONSerialization.jsonObject(with: encoder.encode(
                 CameraModeSettingsProfile(settings: .default))) as! [String: Any]
+            // REVIEW1111: a value this build cannot read (an enum case removed by an update, or written by a newer
+            // build) drops that mode's profile only. Failing the whole document reset every mode's settings.
+            var unreadable: [String] = []
+            let decoder = JSONDecoder()
             for (key, value) in modes {
                 guard let profile = value as? [String: Any],
                       profile["settings"] is [String: Any] else {
                     throw CocoaError(.coderReadCorrupt)
                 }
-                modes[key] = Self.mergingDefaults(defaults, with: profile)
+                let merged = Self.mergingDefaults(defaults, with: profile)
+                if let encoded = try? JSONSerialization.data(withJSONObject: merged),
+                   let decoded = try? decoder.decode(CameraModeSettingsProfile.self, from: encoded),
+                   decoded.settings.mode.rawValue == key {
+                    modes[key] = merged
+                } else {
+                    modes[key] = nil
+                    unreadable.append(key)
+                }
+            }
+            if !unreadable.isEmpty {
+                // The file as it was stays beside the document before a save rewrites it without those modes.
+                try? FileManager.default.copyItem(at: url, to: url.deletingLastPathComponent().appendingPathComponent(
+                    "mode-settings.corrupt-" + UUID().uuidString + ".json"))
+                if let last = root["lastMode"] as? String, unreadable.contains(last) { root["lastMode"] = nil }
+                CameraDiagnostics.shared.record("mode_settings_profiles_dropped", fields: [
+                    "modes": unreadable.sorted().joined(separator: ","), "kept": String(modes.count)])
             }
             root["modes"] = modes
             document = try JSONDecoder().decode(Document.self, from: JSONSerialization.data(withJSONObject: root))

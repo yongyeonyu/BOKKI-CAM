@@ -71,8 +71,11 @@ extension CaptureStorageCleanupPolicy {
                                   "fix26-diag-tail.jsonl"]
         if known.contains(name) { return true }
         let stem = name.split(separator: "-").first.map(String.init) ?? name
+        // REVIEW1111: Documents is open in Files. A request ID has letters and digits, so a file the user put there
+        // (`2025-06-trip.mov`) is not one; CALIB1101 holds the calibration shots the app keeps on purpose.
+        guard stem != "CALIB1101" else { return false }
         return stem.count >= 4 && stem.allSatisfy { ("A"..."Z").contains($0) || ("0"..."9").contains($0) }
-            && stem.contains(where: { ("0"..."9").contains($0) })
+            && stem.contains(where: { ("0"..."9").contains($0) }) && stem.contains(where: { ("A"..."Z").contains($0) })
     }
 }
 

@@ -68,6 +68,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State private var editingOverlayPhoto: CGImage?
     @State private var overlayGridPhotoImportTask: Task<Void, Never>?
     @State private var editingOverlayGridSlot: CameraOverlayGridSlot?
+    /// GRIDINVIEW1112: the grid menu's open state; this view never reads it, `CameraGridMenuLift` does.
+    @State private var gridMenu = CameraGridMenuState()
     /// OVLSHOW1029: the editor's Show checkbox; mirrors whether the edited slot is active.
     @State private var editingOverlayShown = true
     @State private var overlayGridLoadError: String?
@@ -895,9 +897,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         ? camera.settings.horizonLockMode : .off,
                     contentRotationDegrees: cameraContentRotationDegrees,
                     photoPhysicalOrientation: camera.settings.mode.isPhotoMode
-                        ? camera.physicalDeviceOrientation : nil
+                        ? camera.physicalDeviceOrientation : nil,
+                    previewPlacement: singlePreviewPlacement
                 )
                 .ignoresSafeArea()
+
                 // PRMBEN1002: the larger reader must not show the level/grid through its background.
                 .frame(width: camera.settings.mode == .creator ? creatorFramingFrame.width : proxy.size.width,
                        height: camera.settings.mode == .creator ? creatorFramingFrame.height : proxy.size.height)
@@ -908,6 +912,25 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 // keep the noninteractive level above its images and below later menus.
                 .zIndex(previewSurface == .multiPhoto ? (controlsExpanded ? 1 : 3) : 0)
                 .allowsHitTesting(false)
+
+                // OVLTAP1111 (user): touching a line of the shown custom grid opens its editor; the rest of the preview
+                // keeps its focus tap. Same frame as the grid above, so the band lies on the drawn lines. Not while
+                // recording or busy.
+                if !camera.settings.usesMultiCamSession, camera.settings.mode != .dualAspect,
+                   camera.settings.mode != .multiPhoto, !camera.isRecording, !camera.isBusy,
+                   let document = activeOverlayDocument, !document.isEmpty,
+                   let slot = camera.settings.overlayGridSlot {
+                    CameraOverlayTapTarget(document: document, visibleAspectRatio: activeSinglePreviewAspectRatio,
+                                           placement: singlePreviewPlacement) {
+                        CameraDiagnostics.shared.record("overlay_grid_preview_tapped", fields: ["slot": String(slot.rawValue)])
+                        selectOverlayGridSlot(slot)
+                    }
+                    .ignoresSafeArea()
+                    .frame(width: camera.settings.mode == .creator ? creatorFramingFrame.width : proxy.size.width,
+                           height: camera.settings.mode == .creator ? creatorFramingFrame.height : proxy.size.height)
+                    .position(x: camera.settings.mode == .creator ? creatorFramingFrame.midX : proxy.size.width / 2,
+                              y: camera.settings.mode == .creator ? creatorFramingFrame.midY : proxy.size.height / 2)
+                }
 
                 if camera.settings.mode == .cinematic {
                     CinematicSubjectOverlay(
@@ -1257,22 +1280,25 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 .zIndex(isWaveformEditing ? 7 : 0)
 
                 if !isCreatorPromptEditing {
-                    cameraControlsSurface(
-                        isPortrait: portraitLayout,
-                        canvasSize: controlsCanvasSize
-                    )
                     // OVLZ1029: the overlay editor (zIndex 9) covers the expanded panel while a
-                    // grid is edited; the panel comes back when the editor closes.
-                    .zIndex(
-                        controlsExpanded && editingOverlayGridSlot == nil
+                    // grid is edited; the panel comes back when the editor closes. GRIDINVIEW1112: above every
+                    // status layer while the grid menu is open.
+                    CameraGridMenuLift(
+                        state: gridMenu,
+                        zIndex: controlsExpanded && editingOverlayGridSlot == nil
                             ? 10
                             : isRideHUDEditing || previewCustomization.editing
                             ? 6
                             : (camera.settings.rideHUDEnabled ? 3 : 0)
-                    )
-                    // Keep toolbar rendering above the HUD, but let outside
-                    // touches reach the save-and-finish surface during editing.
-                    .allowsHitTesting(!isRideHUDEditing)
+                    ) {
+                        cameraControlsSurface(
+                            isPortrait: portraitLayout,
+                            canvasSize: controlsCanvasSize
+                        )
+                        // Keep toolbar rendering above the HUD, but let outside
+                        // touches reach the save-and-finish surface during editing.
+                        .allowsHitTesting(!isRideHUDEditing)
+                    }
                 }
 
                 if previewSurface == .single,
@@ -1373,6 +1399,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         controlsBand: singleLensStripFrame,
                         // OVLFIT1029: same aspect-fit rectangle as CameraLevelFramingOverlay below.
                         visibleAspectRatio: previewSurface == .single ? activeSinglePreviewAspectRatio : nil,
+                        previewPlacement: singlePreviewPlacement,
                         showsOverlay: Binding(
                             get: { editingOverlayShown },
                             set: { shown in
@@ -1980,6 +2007,13 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     /// FILLW1027 follow-up: a frame that runs under the zoom rail (16:9 video, cinematic) put the
     /// settings button on top of the flip button. Keep the button inside the part of the preview
     /// that sits above the lens strip. Both frames are measured in the surface coordinate space.
+    /// GRIDPLACE1112: the grid, its tap band and the editor follow the drawn single preview, which sits below the
+    /// top bar rather than centred in the screen. Other surfaces keep the centred fit.
+    private var singlePreviewPlacement: CameraPreviewPlacement? {
+        guard previewSurface == .single, !singleMenuFrame.isEmpty else { return nil }
+        return CameraPreviewPlacement(frame: singleMenuFrame, coordinateSpace: SensorPreviewMenuLayout.coordinateSpace)
+    }
+
     private var singleMenuFrameAboveLensStrip: CGRect? {
         guard !singleLensStripFrame.isEmpty else { return nil }
         let maxY = singleLensStripFrame.minY - CameraSinglePreviewLayout.controlClearance
@@ -2747,7 +2781,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 isRecording: camera.isRecording,
                                 onSelectSensorRAW: camera.selectSensorRAW,
                                 onImport: camera.importLUT,
-                                onDone: closeSettingsPanels
+                                onDone: closeSettingsPanels,
+                                isUsable: camera.lookAppliesInCurrentMode,   // VIDLIVE1112
+                                isVideoCapable: camera.lookCanGradeLive
                             )
                         }
                     }
@@ -3236,6 +3272,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             onMultiPhotoCompositionFOVChanged: camera.setMultiPhotoCompositionFOV,
             orientationLock: camera.orientationLock,
             onOrientationLockChanged: camera.setOrientationLock,
+            gridMenu: gridMenu,
             videoCaptureCropSize: videoCaptureCropSize,
             photoCaptureCropSize: uprightPhotoCaptureOutputSize,
             photoOutputPercent: photoLevelingPercent,
@@ -4432,9 +4469,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .accessibilityElement(children: .combine)
         } else if camera.isRecording {
             VStack(spacing: 4) {
-                Text(Self.durationFormatter.string(from: camera.recordingDuration) ?? "00:00")
-                    // UXOPT03: 표시 경과 시간을 계측할 수 있도록 식별자만 노출한다(시각 변화 없음).
-                    .accessibilityIdentifier("shotguide.camera.recordingDuration")
+                // REVIEW1111: read in its own view, so the 4 Hz clock does not re-evaluate the whole surface.
+                RecordingDurationLabel(camera: camera, formatter: Self.durationFormatter)
                 if let audioStatus = camera.airPodsRecordingStatus {
                     Text(audioStatus).font(.caption).multilineTextAlignment(.center)
                         .accessibilityIdentifier("shotguide.camera.airpodsAudioStatus")
@@ -4598,6 +4634,17 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 }
 
 
+
+private struct RecordingDurationLabel: View {
+    let camera: CameraCaptureController
+    let formatter: DateComponentsFormatter
+
+    var body: some View {
+        Text(formatter.string(from: camera.recordingDuration) ?? "00:00")
+            // UXOPT03: 표시 경과 시간을 계측할 수 있도록 식별자만 노출한다(시각 변화 없음).
+            .accessibilityIdentifier("shotguide.camera.recordingDuration")
+    }
+}
 
 /// Observes the same motion source as the leveling transform without
 /// invalidating the full camera screen on every sensor update.

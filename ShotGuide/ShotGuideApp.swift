@@ -4,6 +4,7 @@ import CameraMediaProcessing
 import BackgroundTasks
 import AVFoundation
 import CameraCore
+import LUTKit
 
 /// ALBLAND1101 (user): the app is portrait; the album asks for landscape while it is on screen.
 @MainActor
@@ -60,6 +61,8 @@ struct ShotGuideApp: App {
 
     init() {
         CameraLUTRecipeStore.installSaved()   // LUTRECIPE1102: before a queued take can render
+        // LUTPIXEL1111 / LUTTONE1111: the high-performance looks, before any look renders (previews, photos, queued takes).
+        CameraLUTHighPerformance.setEnabled(LiveLUTPolicy.gradesFormulaPerPixel)
         CompositedExportPause.install { CameraProcessingActivity.shared.isRecording }   // QUEUEHOLD1102
         // STORCLR1105 (user): what an earlier run could not remove goes shortly after launch. Unsaved takes stay.
         // STORCLR1106: a launch that starts recording before the sweep tries again each minute until the camera rests.

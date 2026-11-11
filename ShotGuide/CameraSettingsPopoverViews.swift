@@ -26,13 +26,18 @@ private struct CameraPopoverButtonStyle: ButtonStyle {
 /// a device exposes more choices than can fit in the popover.
 struct CameraBoundedScrollContent<Content: View>: View {
     let maxHeight: CGFloat
+    /// GRIDSLOW1111: lay the content out once. `ViewThatFits` builds it twice (fitted and scrolling) to compare; on
+    /// iPhone 11 that was about 27 ms of the grid menu's 149 ms. One scroll view sized to its content does the same.
+    var singlePass = false
     let content: () -> Content
 
     init(
         maxHeight: CGFloat = CameraSettingsUIStyle.boundedPopoverMaximumHeight,
+        singlePass: Bool = false,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.maxHeight = maxHeight
+        self.singlePass = singlePass
         self.content = content
     }
 
@@ -46,7 +51,24 @@ struct CameraBoundedScrollContent<Content: View>: View {
         .padding(8)
     }
 
+    @ViewBuilder
     var body: some View {
+        if singlePass {
+            // The scroll view's ideal height is its content's; the frame caps it and `fixedSize` takes that height, so a
+            // short menu is as tall as its rows and a long one scrolls at the cap.
+            ScrollView(.vertical, showsIndicators: true) {
+                menuContent
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollEdgeEffectStyle(.soft, for: .vertical)
+            .frame(maxHeight: maxHeight)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            fittingBody
+        }
+    }
+
+    private var fittingBody: some View {
         ViewThatFits(in: .vertical) {
             menuContent.fixedSize(horizontal: false, vertical: true)
             ScrollView(.vertical, showsIndicators: true) {
@@ -104,10 +126,16 @@ private struct CameraPopoverChrome: UIViewControllerRepresentable {
                 if let popover = current.popoverPresentationController {
                     // TOPPOS1001: keep arrowless chrome and constrain the layout
                     // below the source row. Enabling arrows restores native chrome.
-                    popover.permittedArrowDirections = []
-                    popover.canOverlapSourceViewRect = false
-                    popover.backgroundColor = .clear
-                    popover.popoverBackgroundViewClass = CameraClearPopoverBackground.self
+                    // GRIDSLOW1111: set only what differs. Writing the same values again on every appear and update
+                    // re-laid the popover out; on iPhone 11 the grid menu spent about 17 ms an open (125 ms the first time)
+                    // here.
+                    if popover.permittedArrowDirections != [] { popover.permittedArrowDirections = [] }
+                    if popover.canOverlapSourceViewRect { popover.canOverlapSourceViewRect = false }
+                    if popover.backgroundColor != .clear { popover.backgroundColor = .clear }
+                    if popover.popoverBackgroundViewClass.map(ObjectIdentifier.init)
+                        != ObjectIdentifier(CameraClearPopoverBackground.self) {
+                        popover.popoverBackgroundViewClass = CameraClearPopoverBackground.self
+                    }
                     if opensBelow, let sourceView = popover.sourceView,
                        let container = popover.containerView ?? sourceView.window {
                         let sourceRect = popover.sourceRect.isNull
@@ -139,6 +167,31 @@ private struct CameraPopoverChrome: UIViewControllerRepresentable {
 }
 
 /// Shared surface for top controls and their list dropdowns.
+/// GRIDINVIEW1112: the menus' look on its own, for a menu drawn in the camera view instead of a system popover.
+private struct CameraTopMenuStyle: ViewModifier {
+    var width: CGFloat = 280
+    func body(content: Content) -> some View {
+        content
+            .frame(width: width)
+            .foregroundStyle(.white)
+            .tint(.yellow)
+            .preferredColorScheme(.dark)
+            .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.06)], startPoint: .top, endPoint: .bottom),
+                        lineWidth: 0.75
+                    )
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.32), radius: 20, y: 8)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("shotguide.camera.topPopover")
+    }
+}
+
 private struct CameraTopPopoverSurface: ViewModifier {
     let opensBelow: Bool
     var width: CGFloat = 280
@@ -176,6 +229,11 @@ private struct CameraTopPopoverSurface: ViewModifier {
 extension View {
     func cameraTopPopoverSurface(opensBelow: Bool = true, width: CGFloat = 280) -> some View {
         modifier(CameraTopPopoverSurface(opensBelow: opensBelow, width: width))
+    }
+
+    /// GRIDINVIEW1112: the same look for a menu the camera view draws itself.
+    func cameraTopMenuSurface(width: CGFloat = 280) -> some View {
+        modifier(CameraTopMenuStyle(width: width))
     }
 }
 

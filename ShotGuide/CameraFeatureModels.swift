@@ -1596,7 +1596,8 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
         // surfaces still get their software frames.
         if VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
             sharesHighRateMovieData: sharesHighRateMovieData,
-            intent: effectiveVideoStabilizationIntent
+            intent: effectiveVideoStabilizationIntent,
+            recordingPreference: lookaheadCheckPreference
         ) {
             return false
         }
@@ -1805,8 +1806,20 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
             mode: singleCameraMode,
             horizonLockEnabled: horizonLockMode.isEnabled,
             thermalBand: thermalBand,
+            avoidsLookahead: stabilizationAvoidsLookahead,
             supports: supports
         )
+    }
+
+    /// VIDLIVE1112 (user): a take graded live keeps standard stabilization. The extended algorithms deliver frames
+    /// about a second late, which is why they used to send a LUT take to a second encode after Stop.
+    var stabilizationAvoidsLookahead: Bool {
+        liveLUTRecording && (singleCameraMode == .video || singleCameraMode == .dualAspect)
+    }
+
+    /// The rung a lookahead check should assume: standard while the take is graded live, else the intent's own.
+    var lookaheadCheckPreference: VideoConnectionStabilizationPreference? {
+        stabilizationAvoidsLookahead ? .standard : nil
     }
     /// Compatibility accessor for persisted settings and existing controls.
     var shakeStabilizationEnabled: Bool {

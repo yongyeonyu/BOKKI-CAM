@@ -19,20 +19,31 @@ public struct CameraLUTFinish: Equatable, Sendable {
     public var paper: Double = 0
     /// STYLIZE1102: the picture redrawn as a comic or a sketch.
     public var stylize: CameraLUTStylize?
+    /// LUTTONE1111: local tone, 0…1. Each pixel is set against the blurred brightness around it: large dark areas open,
+    /// large bright ones hold, and the edges between them gain depth. Only on phones that grade per pixel.
+    public var localTone: Double = 0
 
-    public init(vignette: Double = 0, bloom: Double = 0, halation: Double = 0, paper: Double = 0, stylize: CameraLUTStylize? = nil) {
+    public init(vignette: Double = 0, bloom: Double = 0, halation: Double = 0, paper: Double = 0, stylize: CameraLUTStylize? = nil,
+                localTone: Double = 0) {
         self.vignette = vignette
         self.bloom = bloom
         self.halation = halation
         self.paper = paper
         self.stylize = stylize
+        self.localTone = localTone
     }
 
-    public var isEmpty: Bool { vignette <= 0 && bloom <= 0 && halation <= 0 && paper <= 0 && stylize == nil }
+    public var isEmpty: Bool { vignette <= 0 && bloom <= 0 && halation <= 0 && paper <= 0 && stylize == nil && localTone <= 0 }
 
-    /// The finish of a bundled look, keyed by its cube identifier (`shotguide-<file>`).
+    /// The finish of a bundled look, keyed by its cube identifier (`shotguide-<file>`). LUTTONE1111: with high
+    /// performance on, a high-performance look (LUTSTEP1111) also gets local tone.
     public static func finish(forIdentifier identifier: String) -> CameraLUTFinish? {
-        table[identifier]
+        let base = table[identifier]
+        guard CameraLUTHighPerformance.isEnabled, base?.stylize == nil,
+              CameraLUTRecipe.recipe(forIdentifier: identifier)?.isStepped == true else { return base }
+        var toned = base ?? CameraLUTFinish()
+        toned.localTone = CameraLUTHighPerformance.localTone
+        return toned
     }
 
     static let table: [String: CameraLUTFinish] = [
@@ -66,6 +77,7 @@ public struct CameraLUTFinish: Equatable, Sendable {
         "shotguide-montreal_game": CameraLUTFinish(vignette: 0.15, stylize: .game),           // Montreal
         "shotguide-porto_film": CameraLUTFinish(vignette: 0.25, bloom: 0.15, halation: 0.85, stylize: .film), // Porto
         "shotguide-manila_digicam": CameraLUTFinish(stylize: .digicam),                       // Manila
+        "shotguide-naples_print": CameraLUTFinish(vignette: 0.20, stylize: .oldPrint),        // Naples (PRINT1111)
         "shotguide-cape_town_steps": CameraLUTFinish(stylize: .colourSteps),                  // Cape Town
         "shotguide-new_york_pop": CameraLUTFinish(stylize: .pop),                             // New York
         // Cinematic
@@ -79,15 +91,49 @@ public struct CameraLUTFinish: Equatable, Sendable {
               canvas.width > 1, canvas.height > 1 else { return image }
         let short = Double(min(canvas.width, canvas.height))
         var output = stylize?.apply(to: image, canvas: canvas, amount: amount) ?? image
-        if halation > 0 { output = Self.halation(output, canvas: canvas, short: short, strength: halation * amount) }
-        if bloom > 0 { output = Self.bloom(output, canvas: canvas, short: short, strength: bloom * amount) }
+        // LUTTONE1111: the glows are taken from the picture before local tone, as the live shader takes them.
+        var glowBase = output
+        if localTone > 0 { output = Self.localTone(output, canvas: canvas, short: short, strength: localTone * amount) }
+        if halation > 0 {
+            // Linear dodge adds the light and keeps the picture's alpha at 1 (plain addition doubled it).
+            let glow = Self.halationGlow(glowBase, canvas: canvas, short: short, strength: halation * amount)
+            output = glow.applyingFilter("CILinearDodgeBlendMode", parameters: [kCIInputBackgroundImageKey: output])
+            glowBase = glow.applyingFilter("CILinearDodgeBlendMode", parameters: [kCIInputBackgroundImageKey: glowBase])
+        }
+        if bloom > 0 {
+            let glow = Self.bloomGlow(glowBase, canvas: canvas, short: short, strength: bloom * amount)
+            output = glow.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: output])
+        }
         if paper > 0 { output = Self.paper(output, canvas: canvas, short: short, strength: paper * amount) }
         if vignette > 0 { output = Self.vignette(output, canvas: canvas, strength: vignette * amount) }
         return output.cropped(to: canvas)
     }
 
-    /// Highlights above ~0.75 blurred and tinted red-orange, added back (film halation).
-    private static func halation(_ image: CIImage, canvas: CGRect, short: Double, strength: Double) -> CIImage {
+    /// LUTTONE1111: the brightness around each pixel, blurred at 3 % of the short side, sets the pixel's gain: the local
+    /// mean is pulled toward mid grey (compression) and the pixel's distance from it is widened (detail). The gain is
+    /// held to 0.6…2 so a lamp in a dark room cannot blow out.
+    public static let localToneSigmaFraction = 0.03
+
+    private static let localToneKernel = try? CIColorKernel(source: """
+    kernel vec4 bokkiLocalTone(__sample s, __sample b, float strength) {
+      vec3 w = vec3(0.2126, 0.7152, 0.0722);
+      float y = max(dot(s.rgb, w), 0.0001);
+      float yb = max(dot(b.rgb, w), 0.0001);
+      float target = 0.18 * pow(yb / 0.18, 1.0 - 0.25 * strength) * pow(y / yb, 1.0 + 0.4 * strength);
+      return vec4(s.rgb * clamp(target / y, 0.6, 2.0), s.a);
+    }
+    """)
+
+    private static func localTone(_ image: CIImage, canvas: CGRect, short: Double, strength: Double) -> CIImage {
+        guard let kernel = localToneKernel else { return image }
+        let blurred = image.cropped(to: canvas).clampedToExtent()
+            .applyingGaussianBlur(sigma: short * localToneSigmaFraction)
+            .cropped(to: canvas)
+        return kernel.apply(extent: canvas, arguments: [image.cropped(to: canvas), blurred, strength]) ?? image
+    }
+
+    /// Highlights above ~0.75 blurred and tinted red-orange (film halation), added back by the caller.
+    private static func halationGlow(_ image: CIImage, canvas: CGRect, short: Double, strength: Double) -> CIImage {
         let highlights = image.cropped(to: canvas).applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": CIVector(x: 1.6, y: 0, z: 0, w: 0),
             "inputGVector": CIVector(x: 0, y: 0.55, z: 0, w: 0),
@@ -102,12 +148,11 @@ public struct CameraLUTFinish: Equatable, Sendable {
                 "inputGVector": CIVector(x: 0, y: strength, z: 0, w: 0),
                 "inputBVector": CIVector(x: 0, y: 0, z: strength, w: 0)
             ])
-        // Linear dodge adds the light and keeps the picture's alpha at 1 (plain addition doubled it).
-        return glow.applyingFilter("CILinearDodgeBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+        return glow
     }
 
-    /// A soft glow from bright areas: blurred highlights screened over the picture.
-    private static func bloom(_ image: CIImage, canvas: CGRect, short: Double, strength: Double) -> CIImage {
+    /// A soft glow from bright areas: blurred highlights, screened over the picture by the caller.
+    private static func bloomGlow(_ image: CIImage, canvas: CGRect, short: Double, strength: Double) -> CIImage {
         let bright = image.cropped(to: canvas).applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": CIVector(x: 1.8, y: 0, z: 0, w: 0),
             "inputGVector": CIVector(x: 0, y: 1.8, z: 0, w: 0),
@@ -122,7 +167,7 @@ public struct CameraLUTFinish: Equatable, Sendable {
                 "inputGVector": CIVector(x: 0, y: strength, z: 0, w: 0),
                 "inputBVector": CIVector(x: 0, y: 0, z: strength, w: 0)
             ])
-        return glow.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+        return glow
     }
 
     /// Fibre texture: fixed noise (a sheet of paper does not move), softened, scaled to the picture,

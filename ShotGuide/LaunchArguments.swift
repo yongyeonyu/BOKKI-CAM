@@ -48,6 +48,7 @@ enum LaunchFlag {
     case uiTestRecipeBench
     case uiTestTorchProbe
     case uiTestTorchProbeDualAspect
+    case uiTestGridMenuProbe
     case uiTestDualAspectLensProbe
     case uiTestInitialFlashMode
     case uiTestInitialHistogram
@@ -196,6 +197,7 @@ enum LaunchFlag {
         case .uiTestRecipeBench: "-ShotGuideUITestRecipeBench"
         case .uiTestTorchProbe: "-ShotGuideUITestTorchProbe"
         case .uiTestTorchProbeDualAspect: "-ShotGuideUITestTorchProbeDualAspect"
+        case .uiTestGridMenuProbe: "-ShotGuideUITestGridMenuProbe"
         case .uiTestDualAspectLensProbe: "-ShotGuideUITestDualAspectLensProbe"
         case .uiTestInitialFlashMode: "-ShotGuideUITestInitialFlashMode"
         case .uiTestInitialHistogram: "-ShotGuideUITestInitialHistogram"

@@ -34,6 +34,10 @@ struct CameraLUTPickerView: View {
     let onSelectSensorRAW: () -> Void
     let onImport: (URL) -> Void
     let onDone: () -> Void
+    /// VIDLIVE1112 (user): in a mode that records video, a look that is not graded live cannot be chosen.
+    var isUsable: (String) -> Bool = { _ in true }
+    /// VIDLIVE1112: a look that is never graded live, whatever the settings: the photo icon.
+    var isVideoCapable: (CameraLUTItem) -> Bool = { _ in true }
     @State private var importing = false
     /// CALIBLUT1101 (user): when each look was last calibrated with the BOKKI Chart on this camera.
     @State private var calibrations = CameraCalibrationStore.shared.calibrations
@@ -121,6 +125,20 @@ struct CameraLUTPickerView: View {
                                             Text(displayName(for: item))
                                                 .font(.body.weight(.semibold))
                                                 .foregroundStyle(.primary)
+                                            // LUTPIXEL1111 (user): on iPhone 18 Pro, a look whose formula runs per pixel live.
+                                            if LiveLUTPolicy.gradesPerPixel(item) {
+                                                Image(systemName: "cpu")
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(.secondary)
+                                                    .accessibilityLabel("High-performance")
+                                            }
+                                            // PHOTOONLY1111 / VIDLIVE1112 (user): a look that is not applied to video.
+                                            if !item.isIdentity, !isVideoCapable(item) {
+                                                Image(systemName: "photo")
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(.secondary)
+                                                    .accessibilityLabel("Photo only")
+                                            }
                                             // LUTGLOW1105 (user): looks that spread light with bloom or halation. They render slower.
                                             if let finish = CameraLUTFinish.finish(forIdentifier: item.id), finish.bloom > 0 || finish.halation > 0 {
                                                 Image(systemName: "sun.haze")
@@ -170,7 +188,8 @@ struct CameraLUTPickerView: View {
                                 .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
                             }
                             .buttonStyle(.plain)
-                            .disabled(isRecording)
+                            .disabled(isRecording || !isUsable(item.id))
+                            .opacity(isUsable(item.id) ? 1 : 0.4)
                             .accessibilityLabel("\(displayName(for: item)) \(cameraUIString("camera.lut.label"))")
                             .accessibilityValue(
                                 !sensorRAWSelected && selectedIdentifier == item.id
@@ -342,11 +361,11 @@ struct CameraLUTReferenceThumbnailView: View {
         .clipped()
         .accessibilityHidden(true)
         .task(id: renderKey) {
-            guard let referenceData = UIImage(named: "LUTReference")?.pngData() else { return }
+            // REVIEW1111: the reference is decoded once inside the renderer. Encoding it to PNG here ran on the main
+            // thread for every row and every intensity step, and the bytes were used only the first time.
             let renderedData = await CameraLUTReferenceThumbnailRenderer.shared.render(
                 item: item,
-                intensity: intensity,
-                referenceData: referenceData
+                intensity: intensity
             )
             guard !Task.isCancelled else { return }
             renderedImage = renderedData.flatMap { UIImage(data: $0) }
@@ -374,8 +393,7 @@ private actor CameraLUTReferenceThumbnailRenderer {
 
     func render(
         item: CameraLUTItem,
-        intensity: Double,
-        referenceData: Data
+        intensity: Double
     ) -> Data? {
         let intensityStep = item.isIdentity ? 0 : Int((min(max(intensity, 0), 1) * 20).rounded())
         let key = CacheKey(identifier: item.id, intensityStep: intensityStep,
@@ -385,7 +403,7 @@ private actor CameraLUTReferenceThumbnailRenderer {
         let source: CIImage
         if let sourceImage {
             source = sourceImage
-        } else if let decoded = CIImage(
+        } else if let referenceData = UIImage(named: "LUTReference")?.pngData(), let decoded = CIImage(
             data: referenceData,
             options: [.applyOrientationProperty: true]
         ) {

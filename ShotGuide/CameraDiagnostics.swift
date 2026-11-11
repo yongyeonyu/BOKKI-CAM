@@ -465,6 +465,11 @@ final class CameraDiagnostics: @unchecked Sendable {
             .appendingPathComponent("ShotGuide", isDirectory: true)
             .appendingPathComponent("Diagnostics", isDirectory: true)
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        // REVIEW1111: logs are for this device; they do not belong in a device or iCloud backup.
+        var backupExclusion = URLResourceValues()
+        backupExclusion.isExcludedFromBackup = true
+        var excludedDirectory = directory
+        try? excludedDirectory.setResourceValues(backupExclusion)
         logURL = directory.appendingPathComponent("camera-latest.jsonl", isDirectory: false)
 
         let hardwareModel = Self.hardwareModel()

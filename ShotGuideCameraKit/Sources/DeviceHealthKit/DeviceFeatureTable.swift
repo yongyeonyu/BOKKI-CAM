@@ -26,6 +26,9 @@ public struct DeviceFeatures: Equatable, Sendable {
     public var composesMultiPhoto = true
     /// LUTLIVE1105: a look with bloom or halation blurs the frame first. nil means the same limit as any look.
     public var liveLUTMaxFrameRateWithGlow: Double?
+    /// LUTPIXEL1111 (user: high-end phones only): a formula look is computed per pixel on the GPU while it records
+    /// and on the viewfinder, instead of read from a 65³ table. iPhone 18 Pro and Pro Max only.
+    public var gradesFormulaPerPixel = false
 
     public func allowsLiveLUT(frameRate: Double, hasGlow: Bool = false) -> Bool {
         let limit = hasGlow ? liveLUTMaxFrameRateWithGlow ?? liveLUTMaxFrameRate : liveLUTMaxFrameRate
@@ -47,7 +50,8 @@ public enum DeviceFeatureTable {
     /// iPhone 18 Pro Max was measured; heat and lost frames on these are still to be checked.
     private static let upTo30Composing = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: true,
                                                         evidence: .newerThanMeasured)
-    private static let a20Pro = DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .sameHardware)
+    private static let a20Pro = DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .sameHardware,
+                                               gradesFormulaPerPixel: true)
 
     private static let rows: [(models: [String], features: DeviceFeatures)] = [
         // iPhone 11 Pro: a composite never started at any memory budget.
@@ -67,7 +71,8 @@ public enum DeviceFeatureTable {
           "iPhone17,1", "iPhone17,2", "iPhone17,3", "iPhone17,4", "iPhone17,5",
           "iPhone18,1", "iPhone18,2", "iPhone18,3", "iPhone18,4", "iPhone18,5"], upTo30Composing),
         // iPhone 18 Pro Max is sold under two identifiers; this one was measured.
-        (["iPhone19,7"], DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .measured)),
+        (["iPhone19,7"], DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .measured,
+                                        gradesFormulaPerPixel: true)),
         (["iPhone19,2", "iPhone19,3"], a20Pro),
         // iPhone Duo: the chip of an 18 Pro in a foldable body that has not run any of this.
         (["iPhone19,4"], upTo30)

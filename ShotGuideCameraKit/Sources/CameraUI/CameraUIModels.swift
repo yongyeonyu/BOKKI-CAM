@@ -80,9 +80,36 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
     case fourByFour
     case centerCross
     case square
+    /// COMPGRID1112 (user): the golden ratio card with its spiral's eye toward one corner of the frame, in either
+    /// orientation. `goldenRatio` is lower right.
     case goldenRatio
+    case goldenRatioLowerLeft
+    case goldenRatioUpperRight
+    case goldenRatioUpperLeft
+    /// One diagonal and the perpendiculars to it from the other two corners: falling (↘) or rising (↗).
+    case goldenTriangle
+    case goldenTriangleRising
+    /// A 45° line from each corner (the diagonal method).
+    case diagonalMethod
+    /// Hambidge's armature: both diagonals, their reciprocals from each corner, and the lines through where the
+    /// reciprocals meet the frame.
+    case dynamicSymmetry
 
     public var id: String { rawValue }
+
+    /// The golden ratio card's four orientations, as the menu lists them.
+    public static let goldenRatioFamily: [CameraGridPreset] = [.goldenRatio, .goldenRatioLowerLeft, .goldenRatioUpperRight,
+                                                               .goldenRatioUpperLeft]
+    public static let goldenTriangleFamily: [CameraGridPreset] = [.goldenTriangle, .goldenTriangleRising]
+    /// The rows of the grid menu that pick a preset directly; the two families each have a row of their own.
+    public static let directMenuPresets: [CameraGridPreset] = [.thirds, .fourByFour, .centerCross, .square,
+                                                               .diagonalMethod, .dynamicSymmetry]
+
+    /// Drawn as solid lines: guides made of curves and diagonals read badly dashed.
+    public var drawsSolid: Bool {
+        Self.goldenRatioFamily.contains(self) || Self.goldenTriangleFamily.contains(self)
+            || self == .diagonalMethod || self == .dynamicSymmetry
+    }
 
     public var localizationKey: String {
         switch self {
@@ -91,7 +118,23 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
         case .fourByFour: "camera.grid.fourByFour"
         case .centerCross: "camera.grid.centerCross"
         case .square: "camera.grid.square"
-        case .goldenRatio: "camera.grid.goldenRatio"
+        case .goldenRatio, .goldenRatioLowerLeft, .goldenRatioUpperRight, .goldenRatioUpperLeft: "camera.grid.goldenRatio"
+        case .goldenTriangle, .goldenTriangleRising: "camera.grid.goldenTriangle"
+        case .diagonalMethod: "camera.grid.diagonalMethod"
+        case .dynamicSymmetry: "camera.grid.dynamicSymmetry"
+        }
+    }
+
+    /// The choice inside a family's menu.
+    public var orientationTitle: String {
+        switch self {
+        case .goldenRatio: "Spiral lower right"
+        case .goldenRatioLowerLeft: "Spiral lower left"
+        case .goldenRatioUpperRight: "Spiral upper right"
+        case .goldenRatioUpperLeft: "Spiral upper left"
+        case .goldenTriangle: "Diagonal ↘"
+        case .goldenTriangleRising: "Diagonal ↗"
+        default: ""
         }
     }
 
@@ -102,7 +145,10 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
         case .fourByFour: "square.grid.4x3.fill"
         case .centerCross: "plus"
         case .square: "viewfinder"
-        case .goldenRatio: "rectangle.split.3x1"
+        case .goldenRatio, .goldenRatioLowerLeft, .goldenRatioUpperRight, .goldenRatioUpperLeft: "rectangle.split.3x1"
+        case .goldenTriangle, .goldenTriangleRising: "triangle"
+        case .diagonalMethod: "xmark"
+        case .dynamicSymmetry: "square.split.diagonal.2x2"
         }
     }
 
@@ -125,14 +171,21 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
                 (CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)),
                 (CGPoint(x: 0, y: 1), CGPoint(x: 0, y: 0))
             ]
-        case .goldenRatio:
-            return goldenRatioGuideSegments(in: CGSize(width: 1, height: 1))
+        case .goldenRatio, .goldenRatioLowerLeft, .goldenRatioUpperRight, .goldenRatioUpperLeft,
+             .goldenTriangle, .goldenTriangleRising, .diagonalMethod, .dynamicSymmetry:
+            return segments(in: CGSize(width: 1, height: 1))
         }
     }
 
     public func segments(in size: CGSize) -> [(CGPoint, CGPoint)] {
-        if self == .goldenRatio {
-            return goldenRatioGuideSegments(in: size)
+        if Self.goldenRatioFamily.contains(self) {
+            return orientedGoldenRatioSegments(in: size)
+        }
+        switch self {
+        case .goldenTriangle, .goldenTriangleRising: return goldenTriangleSegments(in: size)
+        case .diagonalMethod: return diagonalMethodSegments(in: size)
+        case .dynamicSymmetry: return dynamicSymmetrySegments(in: size)
+        default: break
         }
         guard self != .square else {
             let side = min(size.width, size.height)
@@ -153,6 +206,87 @@ public enum CameraGridPreset: String, CaseIterable, Identifiable, Codable, Senda
                 CGPoint(x: end.x * size.width, y: end.y * size.height)
             )
         }
+    }
+
+    /// COMPGRID1112: the card flipped so the spiral's eye sits toward the chosen corner, whichever way the frame is held.
+    private func orientedGoldenRatioSegments(in size: CGSize) -> [(CGPoint, CGPoint)] {
+        let base = goldenRatioGuideSegments(in: size)
+        // The unflipped card's eye: lower right in landscape, lower left in portrait.
+        let eyeRight = size.width >= size.height
+        let wantsRight = self == .goldenRatio || self == .goldenRatioUpperRight
+        let wantsBottom = self == .goldenRatio || self == .goldenRatioLowerLeft
+        let flipX = eyeRight != wantsRight, flipY = !wantsBottom
+        func map(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: flipX ? size.width - p.x : p.x, y: flipY ? size.height - p.y : p.y)
+        }
+        return base.map { (map($0.0), map($0.1)) }
+    }
+
+    /// The foot of the perpendicular from `p` to the line through `a` and `b`.
+    private static func foot(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGPoint {
+        let d = CGPoint(x: b.x - a.x, y: b.y - a.y)
+        let t = ((p.x - a.x) * d.x + (p.y - a.y) * d.y) / max(d.x * d.x + d.y * d.y, .ulpOfOne)
+        return CGPoint(x: a.x + t * d.x, y: a.y + t * d.y)
+    }
+
+    /// From `p` along `direction` to where it leaves the frame.
+    private static func ray(_ p: CGPoint, _ direction: CGPoint, in size: CGSize) -> CGPoint {
+        var t = CGFloat.greatestFiniteMagnitude
+        if direction.x > 0 { t = min(t, (size.width - p.x) / direction.x) }
+        if direction.x < 0 { t = min(t, -p.x / direction.x) }
+        if direction.y > 0 { t = min(t, (size.height - p.y) / direction.y) }
+        if direction.y < 0 { t = min(t, -p.y / direction.y) }
+        guard t.isFinite, t < .greatestFiniteMagnitude else { return p }
+        return CGPoint(x: p.x + t * direction.x, y: p.y + t * direction.y)
+    }
+
+    /// One diagonal, and from each of the other two corners the perpendicular to it.
+    private func goldenTriangleSegments(in size: CGSize) -> [(CGPoint, CGPoint)] {
+        guard size.width > 0, size.height > 0 else { return [] }
+        let tl = CGPoint.zero, tr = CGPoint(x: size.width, y: 0)
+        let bl = CGPoint(x: 0, y: size.height), br = CGPoint(x: size.width, y: size.height)
+        // y grows downward: ↘ runs top left to bottom right.
+        let (a, b, others) = self == .goldenTriangle ? (tl, br, [tr, bl]) : (bl, tr, [tl, br])
+        return [(a, b)] + others.map { ($0, Self.foot($0, a, b)) }
+    }
+
+    /// A 45° line from each corner, as far as the frame allows.
+    private func diagonalMethodSegments(in size: CGSize) -> [(CGPoint, CGPoint)] {
+        guard size.width > 0, size.height > 0 else { return [] }
+        let corners: [(CGPoint, CGPoint)] = [
+            (.zero, CGPoint(x: 1, y: 1)), (CGPoint(x: size.width, y: 0), CGPoint(x: -1, y: 1)),
+            (CGPoint(x: 0, y: size.height), CGPoint(x: 1, y: -1)), (CGPoint(x: size.width, y: size.height), CGPoint(x: -1, y: -1))
+        ]
+        return corners.map { ($0.0, Self.ray($0.0, $0.1, in: size)) }
+    }
+
+    /// Both diagonals; from each corner the reciprocal (perpendicular to the diagonal it is not on) to the frame's edge;
+    /// and the lines across the frame through where the reciprocals meet it.
+    private func dynamicSymmetrySegments(in size: CGSize) -> [(CGPoint, CGPoint)] {
+        guard size.width > 0, size.height > 0 else { return [] }
+        let w = size.width, h = size.height
+        let tl = CGPoint.zero, tr = CGPoint(x: w, y: 0), bl = CGPoint(x: 0, y: h), br = CGPoint(x: w, y: h)
+        var result: [(CGPoint, CGPoint)] = [(tl, br), (tr, bl)]
+        // A corner's reciprocal is perpendicular to the diagonal through its neighbours.
+        let reciprocals: [(corner: CGPoint, diagonal: (CGPoint, CGPoint))] = [
+            (tl, (tr, bl)), (br, (tr, bl)), (tr, (tl, br)), (bl, (tl, br))
+        ]
+        var crossings: [CGPoint] = []
+        for item in reciprocals {
+            let foot = Self.foot(item.corner, item.diagonal.0, item.diagonal.1)
+            let end = Self.ray(item.corner, CGPoint(x: foot.x - item.corner.x, y: foot.y - item.corner.y), in: size)
+            result.append((item.corner, end))
+            crossings.append(end)
+        }
+        // Where a reciprocal meets the long sides, a line across the short way.
+        for point in crossings {
+            if w >= h, point.y <= 0.5 || point.y >= h - 0.5 {
+                result.append((CGPoint(x: point.x, y: 0), CGPoint(x: point.x, y: h)))
+            } else if h > w, point.x <= 0.5 || point.x >= w - 0.5 {
+                result.append((CGPoint(x: 0, y: point.y), CGPoint(x: w, y: point.y)))
+            }
+        }
+        return result
     }
 
     /// Builds the familiar Golden Ratio Card without bundling an image asset.
@@ -413,7 +547,7 @@ public struct CameraGridLayer: Codable, Equatable, Identifiable, Sendable {
         self.init(
             id: id,
             kind: .preset(preset),
-            strokeStyle: preset == .goldenRatio && strokeStyle == .defaultGrid
+            strokeStyle: CameraGridPreset.goldenRatioFamily.contains(preset) && strokeStyle == .defaultGrid
                 ? .goldenRatioGuide
                 : strokeStyle,
             isVisible: isVisible

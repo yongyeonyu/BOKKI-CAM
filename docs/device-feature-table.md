@@ -6,6 +6,7 @@
 
 - 같은 칩·메모리는 같은 기능을 씁니다(사용자 결정). 몸체가 크게 다른 Duo는 따로 둡니다.
 - 실제로 측정한 기기는 iPhone 11 Pro(`iPhone12,3`), iPhone 18 Pro Max(`iPhone19,7`) 두 대뿐입니다. 나머지 근거는 추론입니다.
+- 고사양 LUT(LUTPIXEL1111·LUTTONE1111, 사용자 결정 2026-11-11)는 iPhone 18 Pro·Pro Max(`iPhone19,2`, `19,3`, `19,7`)에서만 켭니다. 공식 필터를 픽셀마다 계산하고 로컬 톤을 더하며, LUT 목록에 CPU 아이콘이 붙습니다. `DeviceFeatures.gradesFormulaPerPixel`.
 - 없는 기종과 iPad는 기본값이 꺼짐입니다. 앱은 iPhone 전용 빌드(`TARGETED_DEVICE_FAMILY = 1`)라 iPad에서는 호환 모드로 돕니다.
 - iPhone 11 Pro 4K30 실시간 LUT는 발열 2에서 시작한 10분에서도 프레임 누락 3~5로 통과했습니다.
 - Multi Photo 합성은 iPhone 11, 11 Pro, 11 Pro Max, SE(2nd)에서 끕니다(MPCOMP1106). 합성은 세 장이 50 ms 안에 찍혀야 하는데, iPhone 11 Pro에서는 측정한 34장 모두 식은 상태에서도 이 기준을 넘었습니다(2026-11-06 직접 촬영 969 ms). 끄면 렌즈별 사진만 저장되고 큐에 남지 않습니다. iPhone 18 Pro Max는 켠 채로 둡니다.

@@ -3066,13 +3066,16 @@ final class CameraProcessingTests: XCTestCase {
 
     func testLUTSET0908BundledLooksAreCompleteAndDistinct() async throws {
         let items = try await CameraLUTLibrary().load().filter { !$0.isUserImported }
-        XCTAssertEqual(Array(items.map(\.name).dropFirst().prefix(42)), ["Seoul", "Santorini", "Copenhagen", "Bangkok", "Rome", "Paris", "Havana", "Marrakech", "Los Angeles", "Miami", "Prague", "Tokyo", "Hanoi", "Kyoto", "Zurich", "Barcelona", "Budapest", "Bali", "Sydney", "Maldives", "Oslo", "Helsinki", "Stockholm", "Berlin", "Dublin", "Vienna", "Istanbul", "Reykjavik", "Singapore", "Amsterdam", "Dubai", "Las Vegas", "Brussels", "Rio", "Florence", "Mumbai", "Mexico City", "Montreal", "Porto", "Manila", "Cape Town", "New York"])
+        XCTAssertEqual(Array(items.map(\.name).dropFirst().prefix(47)), ["Seoul", "Jeju", "Sapporo", "Santorini", "Copenhagen", "Bangkok", "Rome", "Paris", "Havana", "Marrakech", "Los Angeles", "Miami", "Prague", "Tokyo", "Hanoi", "Kyoto", "Zurich", "Barcelona", "Budapest", "Bali", "Sydney", "Maldives", "Nice", "Oslo", "Helsinki", "Stockholm", "Tromso", "Berlin", "Dublin", "Vienna", "Istanbul", "Reykjavik", "Singapore", "Amsterdam", "Dubai", "Las Vegas", "Brussels", "Rio", "Florence", "Mumbai", "Mexico City", "Montreal", "Porto", "Manila", "Naples", "Cape Town", "New York"])
         XCTAssertEqual(items.first?.id, "identity")
         let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let swatches = [(0.18, 0.18, 0.18), (0.65, 0.42, 0.30), (0.15, 0.40, 0.65), (0.25, 0.55, 0.20)]
         var signatures: [[UInt8]] = []
         for item in items {
-            if !item.isIdentity { XCTAssertEqual(item.cube.descriptor.size, 33) }
+            // REVIEW1111: a look that is a formula alone (Kyoto, Zurich, Jeju…) carries a 2³ cube that only names it.
+            let formulaOnly = CameraLUTRecipe.recipe(forIdentifier: item.id)?.replacesCube == true
+                || item.id == CameraLUTRecipe.customIdentifier
+            if !item.isIdentity, !formulaOnly { XCTAssertEqual(item.cube.descriptor.size, 33, item.name) }
             let data = try XCTUnwrap(CameraLUTRenderer.prepareCubeData(for: item))
             var signature: [UInt8] = []
             for (r, g, b) in swatches {

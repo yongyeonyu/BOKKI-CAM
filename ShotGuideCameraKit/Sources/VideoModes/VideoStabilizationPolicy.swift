@@ -299,6 +299,7 @@ public enum VideoModeStabilizationPolicy {
         mode: CameraMode,
         horizonLockEnabled: Bool,
         thermalBand: VideoStabilizationThermalBand = .nominal,
+        avoidsLookahead: Bool = false,
         supports: (VideoConnectionStabilizationPreference) -> Bool
     ) -> VideoStabilizationResolution {
         guard intent.isEnabled else {
@@ -319,6 +320,9 @@ public enum VideoModeStabilizationPolicy {
                 resolved: .cinematicExtended, reason: .cinematicMode)
         }
         var ladder = ladder(for: intent)
+        // VIDLIVE1112 (user: a LUT video is always graded live): a take graded on the GPU keeps stabilization on
+        // without the extended algorithms, whose frames come about a second late.
+        if avoidsLookahead { ladder = ladder.filter { !$0.usesLookahead } }
         // ACTMODE1024: heat removes the strongest rung only when it was the rung
         // this format could actually run; otherwise the format reason stands.
         var thermalTrimmed = false

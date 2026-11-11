@@ -3028,6 +3028,7 @@ actor CameraCaptureService {
     private var airPodsVideoOrigin: Double?
     /// AIRPODS1028: false while the AirPods recorder owns the audio of the current take.
     private var recordingMovieCarriesCaptureAudio = true
+    private var savesSystemEndedTake = false
     private var airPodsCorrectedVideoOrigin: Double?
     func recordingCorrectedAudioOffset() -> Double? {
         guard let original = airPodsVideoOrigin, let corrected = airPodsCorrectedVideoOrigin else { return nil }
@@ -3082,11 +3083,16 @@ actor CameraCaptureService {
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
         // TFIX1026A: the take configures the still pipeline as well, because a
         // photo can be taken while it runs.
-        bakesEffects: Bool = false
+        bakesEffects: Bool = false,
+        // REVIEW1111: the controller turns `saveToPhotos` off to save through its queue. A take the system ends has no
+        // stop for that queue to act on, so the service saves it itself.
+        savesSystemEndedTake: Bool = false
     ) async throws {
         var requested = settings ?? currentSettings
         requested.enforceAudioPolicy()
         bakesPhotoEffects = bakesEffects
+        self.savesSystemEndedTake = savesSystemEndedTake
+        recordingMovieCarriesCaptureAudio = true
         if requested.mode == .timeLapse {
             requested.videoCodec = .hevc
         }
@@ -4127,11 +4133,11 @@ actor CameraCaptureService {
             return try originalOrFailure()
         }
         // Replace the original with the cropped file, keeping the original name.
-        try? FileManager.default.removeItem(at: url)
+        // REVIEW1111: one swap; the original is not removed before the cropped file is in place.
         do {
-            try FileManager.default.moveItem(at: outURL, to: url)
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: outURL)
         } catch {
-            return outURL
+            return FileManager.default.fileExists(atPath: outURL.path) ? outURL : try originalOrFailure()
         }
         CameraDiagnostics.shared.record("video_aspect_crop_applied", fields: [
             "aspect": aspect.rawValue,
@@ -7885,7 +7891,8 @@ actor CameraCaptureService {
                 "preview_frames_suppressed_for_lookahead": String(
                     VideoModeStabilizationPolicy.previewInheritsRecordingLookahead(
                         sharesHighRateMovieData: currentSettings.sharesHighRateMovieData,
-                        intent: currentSettings.effectiveVideoStabilizationIntent))
+                        intent: currentSettings.effectiveVideoStabilizationIntent,
+                        recordingPreference: currentSettings.lookaheadCheckPreference))
             ])
         }
     }
@@ -8981,7 +8988,7 @@ actor CameraCaptureService {
             stopTimedOutRecordingURL = nil
             if finishedCleanly, let url = recordingURL ?? url {
                 let snapshot = recordingMetadataSnapshot
-                let saveToPhotos = recordingSettings?.saveToPhotos ?? true
+                let saveToPhotos = (recordingSettings?.saveToPhotos ?? true) || savesSystemEndedTake
                 CameraDiagnostics.shared.record("movie_finished_unsolicited_preserved", fields: [
                     "save_to_photos": String(saveToPhotos)
                 ])

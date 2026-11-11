@@ -645,7 +645,8 @@ extension MultiCamCaptureService {
             recorder.requestCaptureStop(at: sourceStop)
             let began = ProcessInfo.processInfo.systemUptime
             var critical = false
-            while !recorder.captureStopBoundaryReached,
+            // REVIEW1111: an interrupted or stopped session delivers no frame past the stop time.
+            while !recorder.captureStopBoundaryReached, session.isRunning, !session.isInterrupted,
                   ProcessInfo.processInfo.systemUptime - began < 6 {
                 critical = ProcessInfo.processInfo.thermalState == .critical
                     || CameraDiagnostics.currentMemoryPressure == .critical
@@ -812,9 +813,8 @@ extension MultiCamCaptureService {
             CameraDiagnostics.shared.record("multicam_stabilization_tail_timeout", fields: [
                 "originals_preserved": "true", "manifest_written": "true", "timeout_seconds": "6"
             ])
-            throw CaptureError.captureFailed(
-                "The stabilized capture tail did not arrive within 6 seconds. Source files and their manifest were preserved."
-            )
+            // REVIEW1111: both movies are finalized. Throwing here left them unqueued (phone call, another app taking
+            // the camera), so the take is returned and saved; it ends at the last delivered frame.
         }
         guard validateReadback else {
             CameraDiagnostics.shared.record("multicam_recording_readback_deferred", fields: [

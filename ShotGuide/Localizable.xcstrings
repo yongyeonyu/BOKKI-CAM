@@ -2313,6 +2313,28 @@
         }
       }
     },
+    "camera.grid.diagonalMethod": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diagonal method"
+          }
+        }
+      }
+    },
+    "camera.grid.dynamicSymmetry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dynamic symmetry"
+          }
+        }
+      }
+    },
     "camera.grid.fourByFour": {
       "extractionState": "stale",
       "localizations": {
@@ -2331,6 +2353,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Golden ratio guide"
+          }
+        }
+      }
+    },
+    "camera.grid.goldenTriangle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Golden triangle"
           }
         }
       }
