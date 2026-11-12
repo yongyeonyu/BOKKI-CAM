@@ -25,30 +25,6 @@ import UIKit
 import VideoToolbox
 import os
 
-/// MODSW1015A: monotonic phase marks for one mode transition; shared across the
-/// controller task and the capture-session lease closure.
-final class ModeSwitchPhaseClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private let start = ProcessInfo.processInfo.systemUptime
-    private var marks: [(name: String, elapsedMilliseconds: Double)] = []
-
-    func mark(_ name: String) {
-        let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1_000
-        lock.withLock { marks.append((name, elapsed)) }
-    }
-
-    func fields(mode: String) -> [String: String] {
-        var result = ["mode": mode]
-        var previous = 0.0
-        for item in lock.withLock({ marks }) {
-            result[item.name + "_ms"] = String(format: "%.1f", item.elapsedMilliseconds - previous)
-            previous = item.elapsedMilliseconds
-        }
-        result["total_ms"] = String(format: "%.1f", previous)
-        return result
-    }
-}
-
 /// Serializes camera-session mutations and capture requests behind an actor.
 /// Guide layers are not part of this service and are never written into media.
 /// APICAM1105: the Camera Control sliders need a delegate to become active. The app has nothing to hide for them.
@@ -4155,7 +4131,6 @@ actor CameraCaptureService {
         ])
         return url
     }
-
 
     private static func removeFailedRecording(at url: URL, stage: String) {
         let existed = FileManager.default.fileExists(atPath: url.path)
