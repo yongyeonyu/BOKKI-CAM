@@ -44,6 +44,20 @@ public struct LensPairDistortionFit: Codable, Equatable, Sendable {
     public let rejectedMatches: Int
     /// Largest `s` any used match reached: the values are only measured up to there.
     public let maximumS: Double
+    /// Direction of the parallax axis the fit ignored, in degrees from the picture's x axis; nil when none.
+    public let parallaxAngleDegrees: Double?
+}
+
+/// Direction in which the two lenses sit apart, as it appears in the pictures. Things at different
+/// distances are displaced along it (parallax) by amounts no lens model explains, so matches are judged
+/// only across it. `none` is for a scene that is far away everywhere, or flat.
+public enum LensPairParallaxAxis: String, Codable, Sendable {
+    case none
+    case horizontal
+    case vertical
+    /// Worked out from the matches: the direction in which they disagree most once scale and shift are
+    /// taken out. The lenses of a phone usually sit apart on a diagonal (iPhone 11 Pro: about 66 degrees).
+    case automatic
 }
 
 public enum LensPairDistortionFitError: Error, Equatable, Sendable {
@@ -59,24 +73,44 @@ public enum LensPairDistortionFitter {
     public static let minimumReach = 0.01
 
     /// - Parameter order: 1 fits k1 only, 2 fits k1 and k2.
-    public static func fit(matches: [LensPairMatch], order: Int = 1) throws -> LensPairDistortionFit {
+    public static func fit(
+        matches: [LensPairMatch], order: Int = 1, parallaxAxis: LensPairParallaxAxis = .none
+    ) throws -> LensPairDistortionFit {
         let order = min(max(order, 1), 2)
         var used = matches.filter {
             $0.idealX.isFinite && $0.idealY.isFinite && $0.capturedX.isFinite && $0.capturedY.isFinite
         }
         guard used.count >= minimumMatches else { throw LensPairDistortionFitError.tooFewMatches }
 
-        var parameters = try solve(used, order: order)
+        // Unit vector across the parallax axis: only that part of each match is judged.
+        var normal: (x: Double, y: Double)?
+        switch parallaxAxis {
+        case .none: normal = nil
+        case .horizontal: normal = (0, 1)
+        case .vertical: normal = (1, 0)
+        case .automatic:
+            let plain = try solve(used, order: 0, normal: nil)
+            var sxx = 0.0, syy = 0.0, sxy = 0.0
+            for match in used {
+                let point = predicted(match, plain)
+                let dx = point.x - match.capturedX, dy = point.y - match.capturedY
+                sxx += dx * dx; syy += dy * dy; sxy += dx * dy
+            }
+            let angle = 0.5 * atan2(2 * sxy, sxx - syy)
+            normal = (-sin(angle), cos(angle))
+        }
+
+        var parameters = try solve(used, order: order, normal: normal)
         // Two rounds of dropping matches that sit far off the rest (moving things, wrong patches).
         for _ in 0..<2 {
-            let errors = used.map { error($0, parameters) }
+            let errors = used.map { error($0, parameters, normal) }
             let median = errors.sorted()[errors.count / 2]
             // Never tighter than about a third of a pixel on a 2000-pixel picture: below that it is matching noise.
             let limit = max(4 * median, 1.5e-4)
             let kept = zip(used, errors).filter { $0.1 <= limit }.map(\.0)
             guard kept.count < used.count, kept.count >= minimumMatches else { break }
             used = kept
-            parameters = try solve(used, order: order)
+            parameters = try solve(used, order: order, normal: normal)
         }
 
         let maximumS = used.map { match -> Double in
@@ -86,9 +120,9 @@ public enum LensPairDistortionFitter {
         }.max() ?? 0
         guard maximumS >= minimumReach else { throw LensPairDistortionFitError.tooNarrow }
 
-        let errors = used.map { error($0, parameters) }
-        let plain = try solve(used, order: 0)
-        let plainErrors = used.map { error($0, plain) }
+        let errors = used.map { error($0, parameters, normal) }
+        let plain = try solve(used, order: 0, normal: normal)
+        let plainErrors = used.map { error($0, plain, normal) }
         func rms(_ values: [Double]) -> Double {
             (values.reduce(0) { $0 + $1 * $1 } / Double(max(1, values.count))).squareRoot()
         }
@@ -98,7 +132,13 @@ public enum LensPairDistortionFitter {
             rmsResidual: rms(errors), maximumResidual: errors.max() ?? 0,
             rmsResidualWithoutDistortion: rms(plainErrors),
             usedMatches: used.count, rejectedMatches: matches.count - used.count,
-            maximumS: maximumS
+            maximumS: maximumS,
+            // The axis is the normal turned a quarter; reported in 0..<180.
+            parallaxAngleDegrees: normal.map { normal in
+                let degrees = atan2(-normal.x, normal.y) * 180 / .pi
+                let wrapped = degrees.truncatingRemainder(dividingBy: 180)
+                return wrapped < 0 ? wrapped + 180 : wrapped
+            }
         )
     }
 
@@ -111,56 +151,80 @@ public enum LensPairDistortionFitter {
         return (x * factor, y * factor)
     }
 
-    static func error(_ match: LensPairMatch, _ parameters: [Double]) -> Double {
+    /// Distance between the model and the match; with `normal`, only the part along it.
+    static func error(_ match: LensPairMatch, _ parameters: [Double], _ normal: (x: Double, y: Double)? = nil) -> Double {
         let point = predicted(match, parameters)
         let dx = point.x - match.capturedX, dy = point.y - match.capturedY
+        if let normal { return abs(dx * normal.x + dy * normal.y) }
         return (dx * dx + dy * dy).squareRoot()
     }
 
-    /// Damped least squares over scale, shift and the first `order` coefficients.
-    private static func solve(_ matches: [LensPairMatch], order: Int) throws -> [Double] {
-        let free = 3 + order
-        var parameters = [1.0, 0, 0, 0, 0]
-        func cost(_ values: [Double]) -> Double {
+    /// Damped least squares over scale, shift and the first `order` coefficients. With `normal`, the shift
+    /// along the parallax axis cannot be measured (every match has its own), so one shift along `normal`
+    /// is fitted instead of two.
+    private static func solve(_ matches: [LensPairMatch], order: Int, normal: (x: Double, y: Double)?) throws -> [Double] {
+        let shiftCount = normal == nil ? 2 : 1
+        let free = 1 + shiftCount + order
+        func unpack(_ q: [Double]) -> [Double] {
+            var parameters = [q[0], 0, 0, 0, 0]
+            if let normal {
+                parameters[1] = q[1] * normal.x
+                parameters[2] = q[1] * normal.y
+            } else {
+                parameters[1] = q[1]
+                parameters[2] = q[2]
+            }
+            for index in 0..<order { parameters[3 + index] = q[1 + shiftCount + index] }
+            return parameters
+        }
+        /// One or two residuals of a match.
+        func residuals(_ match: LensPairMatch, _ q: [Double]) -> (Double, Double) {
+            let point = predicted(match, unpack(q))
+            let dx = point.x - match.capturedX, dy = point.y - match.capturedY
+            if let normal { return (dx * normal.x + dy * normal.y, 0) }
+            return (dx, dy)
+        }
+        func cost(_ q: [Double]) -> Double {
             matches.reduce(0) { sum, match in
-                let e = error(match, values)
-                return sum + e * e
+                let r = residuals(match, q)
+                return sum + r.0 * r.0 + r.1 * r.1
             }
         }
-        var current = cost(parameters)
+        var q = [Double](repeating: 0, count: free)
+        q[0] = 1
+        var current = cost(q)
         var damping = 1e-4
         var converged = false
         for _ in 0..<80 {
-            var normal = [[Double]](repeating: [Double](repeating: 0, count: free), count: free)
+            var normalMatrix = [[Double]](repeating: [Double](repeating: 0, count: free), count: free)
             var gradient = [Double](repeating: 0, count: free)
             for match in matches {
-                let base = predicted(match, parameters)
-                var jx = [Double](repeating: 0, count: free), jy = jx
+                let base = residuals(match, q)
+                var j0 = [Double](repeating: 0, count: free), j1 = j0
                 for index in 0..<free {
-                    var moved = parameters
+                    var moved = q
                     let step = 1e-6
                     moved[index] += step
-                    let point = predicted(match, moved)
-                    jx[index] = (point.x - base.x) / step
-                    jy[index] = (point.y - base.y) / step
+                    let r = residuals(match, moved)
+                    j0[index] = (r.0 - base.0) / step
+                    j1[index] = (r.1 - base.1) / step
                 }
-                let rx = base.x - match.capturedX, ry = base.y - match.capturedY
                 for row in 0..<free {
-                    gradient[row] += jx[row] * rx + jy[row] * ry
-                    for column in 0..<free { normal[row][column] += jx[row] * jx[column] + jy[row] * jy[column] }
+                    gradient[row] += j0[row] * base.0 + j1[row] * base.1
+                    for column in 0..<free { normalMatrix[row][column] += j0[row] * j0[column] + j1[row] * j1[column] }
                 }
             }
             var improved = false
             for _ in 0..<12 {
-                var damped = normal
+                var damped = normalMatrix
                 for index in 0..<free { damped[index][index] *= 1 + damping }
                 guard let step = solveLinear(damped, gradient.map { -$0 }) else { damping *= 10; continue }
-                var next = parameters
+                var next = q
                 for index in 0..<free { next[index] += step[index] }
                 let nextCost = cost(next)
                 if nextCost.isFinite, nextCost <= current {
                     let gain = current - nextCost
-                    parameters = next
+                    q = next
                     current = nextCost
                     damping = max(damping / 10, 1e-12)
                     improved = true
@@ -172,6 +236,7 @@ public enum LensPairDistortionFitter {
             if !improved { converged = true }
             if converged { break }
         }
+        let parameters = unpack(q)
         guard converged, parameters.allSatisfy(\.isFinite), parameters[0] > 0 else {
             throw LensPairDistortionFitError.notConverged
         }

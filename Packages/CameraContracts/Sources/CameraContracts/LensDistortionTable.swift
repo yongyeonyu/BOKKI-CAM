@@ -13,6 +13,8 @@ import Foundation
 public enum LensDistortionSource: String, Codable, CaseIterable, Hashable, Sendable {
     /// Reported by the device itself.
     case device
+    /// Measured from ordinary wide / ultra-wide photo pairs (`LensPairDistortionFitter`), no chart.
+    case measured
     /// Measured from a chart.
     case chart
     /// Measured by the user's own calibration.
@@ -22,8 +24,9 @@ public enum LensDistortionSource: String, Codable, CaseIterable, Hashable, Senda
     public var priority: Int {
         switch self {
         case .device: 0
-        case .chart: 1
-        case .user: 2
+        case .measured: 1
+        case .chart: 2
+        case .user: 3
         }
     }
 }
@@ -148,9 +151,18 @@ public struct LensDistortionTable: Codable, Equatable, Sendable {
         entries.first { $0.deviceModel == deviceModel && $0.role == role }
     }
 
-    /// Values shipped with the app. Empty until a device has been measured
-    /// (`-ShotGuideUITestDistortionProbe`); a lens without an entry is merged exactly as before.
-    public static let bundled = LensDistortionTable(entries: [])
+    /// Values shipped with the app; a lens without an entry is merged exactly as before.
+    ///
+    /// iPhone 11 Pro ultra-wide (11/13): what is left after iOS's own correction, from four pairs of one
+    /// room scene with `tune_lens_pair --zoom 1.93 --parallax automatic`: k1 0.080, 0.096, 0.105, 0.106,
+    /// error 2.0…3.2 px rms on a 4032 px picture. Only the part across the lenses' baseline (about 67
+    /// degrees) could be judged, and the scene was indoors: to be measured again on a far scene.
+    public static let bundled = LensDistortionTable(entries: [
+        LensDistortionEntry(
+            deviceModel: "iPhone12,3", role: .backUltraWide, source: .measured, imageState: .deviceCorrected,
+            coefficients: [0.10], referenceWidth: 4032, referenceHeight: 3024, fitResidualPixels: 2.5
+        )
+    ])
 }
 
 /// The values one picture is straightened with.

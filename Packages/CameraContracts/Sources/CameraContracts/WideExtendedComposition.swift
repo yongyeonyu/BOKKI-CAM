@@ -42,9 +42,32 @@ public enum WideExtendedCompositionPolicy {
     public static let baselineZoomRatio = 2.0
     public static let zoomRatioRange: ClosedRange<Double> = 1.2...4
 
+    /// ZOOMMEAS1113: wide / ultra-wide size ratio measured from Multi Photo pairs, by device model.
+    /// iPhone 11 Pro (11/13, `Scripts/tune_lens_pair.swift`, five pairs over two scenes): 1.92…1.94, while
+    /// the formats' fields of view give 2.065. The ultra-wide photo is delivered with iOS's own distortion
+    /// correction, which changes its field of view. The 7% gap was beyond what registration may correct
+    /// (4%), so the ultra-wide stayed about 3% too large and straight edges broke at the seam.
+    public static let measuredZoomRatios: [String: Double] = ["iPhone12,3": 1.93]
+
+    /// "iPhone12,3" on a phone; the host's own model elsewhere, which matches no entry.
+    public static let currentDeviceModel: String = {
+        var size = 0
+        sysctlbyname("hw.machine", nil, &size, nil, 0)
+        guard size > 0 else { return "" }
+        var buffer = [CChar](repeating: 0, count: size)
+        sysctlbyname("hw.machine", &buffer, &size, nil, 0)
+        return String(cString: buffer)
+    }()
+
     /// wideZoom / ultraWideZoom. Falls back to the baseline 2.0 when a lens is
     /// missing from the profile, so the merge works without measured calibration.
-    public static func zoomRatio(calibration: MultiPhotoCalibrationProfile?) -> Double {
+    public static func zoomRatio(
+        calibration: MultiPhotoCalibrationProfile?,
+        deviceModel: String = currentDeviceModel
+    ) -> Double {
+        // ZOOMMEAS1113: a ratio measured from this model's own photos beats the one worked out from the
+        // formats' fields of view.
+        if let measured = measuredZoomRatios[deviceModel], zoomRatioRange.contains(measured) { return measured }
         guard let wide = calibration?.calibration(for: .backWide)?.zoomFactor,
               let ultraWide = calibration?.calibration(for: .backUltraWide)?.zoomFactor,
               wide.isFinite, ultraWide.isFinite, wide > 0, ultraWide > 0 else {

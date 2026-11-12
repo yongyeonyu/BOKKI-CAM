@@ -16,6 +16,9 @@ ROOT=${0:A:h:h}
 OUT=${BOKKI_TUNE_OUT:-/private/tmp/bokki-lens-tune/$(date +%m%d-%H%M%S)}
 LOCK=/tmp/bokki-device-$DEVICE.lock
 TOOL=/private/tmp/bokki-lens-tune/tune_lens_pair
+# Wide to ultra-wide zoom ratio the merge reports for this phone (iPhone 11 Pro: 2.0651). A small error
+# only changes the fitted scale, not the distortion.
+zoom=${BOKKI_TUNE_ZOOM:-2.0651}
 
 mkdir -p "$OUT" "${TOOL:h}" || exit 1
 # Top-level code has to be in a file called main.swift.
@@ -51,6 +54,9 @@ good=0
 for shot in $(seq 1 $SHOTS); do
     dir=$OUT/shot$shot; mkdir -p $dir
     echo "== shot $shot/$SHOTS: keep the phone still"
+    # Takes already on the phone, so the new one can be told apart.
+    limited 60 xcrun devicectl device info files $container --subdirectory "Documents/PERF1011A1" 2>/dev/null \
+        | grep -o "^[^ ]*-asset-[0-9]*-photo\.jpg" | sed "s/-asset-[0-9]*-photo\.jpg//" | sort -u > $dir/before.txt
     if ! limited 60 xcrun devicectl device process launch --device $DEVICE --terminate-existing $BUNDLE -- \
         -ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun \
         -ShotGuideUITestPerformanceSoak -ShotGuideUITestNoPreferencePersistence \
@@ -60,60 +66,24 @@ for shot in $(seq 1 $SHOTS); do
         -camera.validation.thumbnailSide 4096 >$dir/launch.txt 2>&1; then
         echo "   FAIL: the app did not start (phone locked or not connected?). See $dir/launch.txt"; continue
     fi
-    # The merged photo is the last thing written; wait for the log to say so (about 3 minutes at most).
-    zoom=""
-    sleep 45
-    for _ in $(seq 1 9); do
+    # Wait for the new take's four photos (the merged one is written last). The app's log is not read:
+    # it is over 20 MB, and copying it every few seconds made the phone's file service stop answering
+    # twice on 11/12.
+    take=""
+    sleep 50
+    for _ in $(seq 1 8); do
         sleep 15
-        # The log is several MB: copy to a fresh file each time so a slow copy is never read half-written.
-        rm -f $dir/log.jsonl
-        limited 60 xcrun devicectl device copy from $container \
-            --source "Library/Application Support/ShotGuide/Diagnostics/camera-latest.jsonl" \
-            --destination $dir/log.jsonl >/dev/null 2>&1
-        zoom=$(python3 -I - $dir/log.jsonl <<'PY'
-import json, sys
-rows = []
-try:
-    for line in open(sys.argv[1]):
-        try: rows.append(json.loads(line))
-        except Exception: pass
-except Exception: pass
-if rows:
-    last = rows[-1]['sessionID']
-    for row in rows:
-        if row['sessionID'] == last and row['event'] == 'wide_extended_composition_completed':
-            print(row['fields'].get('zoom_ratio', ''))
-            break
-        if row['sessionID'] == last and row['event'] == 'wide_extended_composition_blocked':
-            print('blocked:' + row['fields'].get('reason', '?'))
-            break
-PY
-)
-        [[ -n $zoom ]] && break
+        limited 60 xcrun devicectl device info files $container --subdirectory "Documents/PERF1011A1" 2>/dev/null \
+            | grep -o "^[^ ]*-asset-[0-9]*-photo\.jpg" > $dir/files.txt
+        take=$(sed "s/-asset-[0-9]*-photo\.jpg//" $dir/files.txt | sort | uniq -c | awk '$1 >= 4 {print $2}' \
+            | grep -vxF -f $dir/before.txt | tail -1)
+        [[ -n $take ]] && break
     done
-    if [[ -z $zoom || $zoom == blocked:* ]]; then
-        echo "   FAIL: no merged photo (${zoom:-no result in 3 minutes}). Log: $dir/log.jsonl"; continue
-    fi
-    sleep 20   # the export of the saved photos follows the merge
     pid=$(limited 30 xcrun devicectl device info processes --device $DEVICE 2>/dev/null | grep ShotGuide.app/ShotGuide | awk '{print $1}')
     [[ -n $pid ]] && limited 30 xcrun devicectl device process terminate --device $DEVICE --pid $pid >/dev/null 2>&1
-    sleep 3
-    limited 60 xcrun devicectl device info files $container --subdirectory "Documents/PERF1011A1" 2>/dev/null \
-        | grep "photo.jpg" > $dir/files.txt
-    # The newest take's files. Which one is which lens changes from take to take (11/12), so all are
-    # pulled and the tool works it out from the pictures.
-    take=$(python3 -I - $dir/files.txt <<'PY'
-import sys, re, datetime
-rows = []
-for line in open(sys.argv[1]):
-    m = re.search(r'^(\S+)-asset-\d+-photo\.jpg\s.*?(\d+/\d+/\d+), (\d+:\d+)\s*(AM|PM)', line.replace('\u202f', ' '))
-    if m:
-        rows.append((datetime.datetime.strptime(' '.join(m.group(2, 3, 4)), '%m/%d/%y %I:%M %p'), m.group(1)))
-rows.sort()
-if rows: print(rows[-1][1])
-PY
-)
-    if [[ -z $take ]]; then echo "   FAIL: the photos were not exported. See $dir/files.txt"; continue; fi
+    if [[ -z $take ]]; then
+        echo "   FAIL: no new set of four photos within about 3 minutes (merge blocked, or the phone stopped answering)"; continue
+    fi
     pulled=()
     for index in 0 1 2 3; do
         limited 120 xcrun devicectl device copy from $container --source "Documents/PERF1011A1/$take-asset-$index-photo.jpg" \
@@ -137,14 +107,29 @@ python3 -I - $OUT <<'PY'
 import glob, json, sys
 fits = []
 for path in sorted(glob.glob(sys.argv[1] + '/shot*/fit.json')):
-    fit = json.load(open(path)).get('fit')
-    if fit: fits.append(fit)
+    report = json.load(open(path))
+    fit = report.get('fit')
+    if fit: fits.append((fit, report.get('matched', 0), report.get('patches', 1)))
 if fits:
-    values = sorted(f['coefficients'][0] for f in fits)
-    print('k1 per shot:', ', '.join('%.4f' % v for v in values), ' median %.4f  spread %.4f' % (values[len(values) // 2], values[-1] - values[0]))
-    print('error after fit (px rms):', ', '.join('%.2f' % f['rms_px'] for f in fits),
-          ' before:', ', '.join('%.2f' % f['rms_px_without_distortion'] for f in fits))
-    print('Usable when the shots agree (spread under about 0.01) and the error after the fit is clearly smaller than before.')
+    values = sorted(f['coefficients'][0] for f, _, _ in fits)
+    spread = values[-1] - values[0]
+    print('k1 per shot:', ', '.join('%.4f' % v for v in values), ' median %.4f  spread %.4f' % (values[len(values) // 2], spread))
+    print('error after fit (px rms):', ', '.join('%.2f' % f['rms_px'] for f, _, _ in fits),
+          ' before:', ', '.join('%.2f' % f['rms_px_without_distortion'] for f, _, _ in fits))
+    print('matched squares:', ', '.join('%d/%d' % (m, n) for _, m, n in fits))
+    # A far scene with detail matches most squares to within a pixel or two. Near things (11/12: a floor
+    # 1.5 m away with a stick in front) match a fifth of them, 10 px off, and give a k1 near -1.
+    problems = []
+    if any(m < 0.6 * n for _, m, n in fits): problems.append('fewer than 60% of the squares matched')
+    if any(f['rms_px'] > 2.0 for f, _, _ in fits): problems.append('error after the fit is above 2 px')
+    if any(abs(v) > 0.3 for v in values): problems.append('k1 is beyond anything a corrected lens has left (0.3)')
+    if len(fits) >= 2 and spread > 0.01: problems.append('the shots disagree (spread above 0.01)')
+    if len(fits) < 2: problems.append('fewer than two shots measured')
+    if problems:
+        print('VERDICT: NOT USABLE - ' + '; '.join(problems) + '.')
+        print('Most often something near is in the frame. Everything in view must be several metres away.')
+    else:
+        print('VERDICT: usable.')
 else:
-    print('No shot could be measured. Most often the scene is too close or too plain: point the phone at something far with detail.')
+    print('VERDICT: NOT USABLE - no shot could be measured. The scene is too close or too plain: point the phone at something far with detail.')
 PY

@@ -72,6 +72,12 @@ final class WideExtendedCompositionPolicyTests: XCTestCase {
         XCTAssertEqual(WideExtendedCompositionPolicy.zoomRatio(calibration: implausible), 2)
     }
 
+    func testMeasuredRatioOfADeviceModelBeatsTheCalculatedOne() {
+        XCTAssertEqual(WideExtendedCompositionPolicy.zoomRatio(calibration: nil, deviceModel: "iPhone12,3"), 1.93)
+        XCTAssertEqual(WideExtendedCompositionPolicy.zoomRatio(calibration: .baseline, deviceModel: "iPhone12,3"), 1.93)
+        XCTAssertEqual(WideExtendedCompositionPolicy.zoomRatio(calibration: nil, deviceModel: "iPhone99,9"), 2)
+    }
+
     func testRequestNeedsTheChoiceAndBothLensesButNoCalibration() throws {
         let wide = MultiPhotoDimensions(width: 4032, height: 3024)
         XCTAssertNil(WideExtendedCompositionPolicy.request(

@@ -122,8 +122,22 @@ final class LensDistortionTableTests: XCTestCase {
         )
     }
 
-    func testBundledTableStartsEmptyAndUnknownDeviceResolvesToNothing() {
-        XCTAssertEqual(LensDistortionTable.bundled.entries, [])
+    /// 11/13: the table got its first entry (iPhone 11 Pro ultra-wide, measured from photo pairs).
+    func testBundledTableHoldsOnlyMeasuredLensesAndUnknownDeviceResolvesToNothing() {
+        XCTAssertEqual(LensDistortionTable.bundled.entries.map(\.deviceModel), ["iPhone12,3"])
+        let measured = LensDistortionResolver.resolve(
+            deviceModel: "iPhone12,3", role: .backUltraWide, imageState: .deviceCorrected
+        )
+        XCTAssertEqual(measured.reason, .applied)
+        XCTAssertEqual(measured.distortion?.source, .measured)
+        XCTAssertEqual(measured.distortion?.coefficients.first ?? 0, 0.10, accuracy: 1e-9)
+        // The values describe the photo as iOS delivers it; a raw photo must not get them.
+        XCTAssertNil(LensDistortionResolver.resolve(
+            deviceModel: "iPhone12,3", role: .backUltraWide, imageState: .uncorrected
+        ).distortion)
+        XCTAssertNil(LensDistortionResolver.resolve(
+            deviceModel: "iPhone12,3", role: .backWide, imageState: .deviceCorrected
+        ).distortion)
         XCTAssertEqual(LensDistortionTable.bundled.version, "disttable-v1")
         let resolution = LensDistortionResolver.resolve(
             deviceModel: "iPhone99,9", role: .backUltraWide, imageState: .uncorrected

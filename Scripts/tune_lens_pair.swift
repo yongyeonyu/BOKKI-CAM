@@ -294,7 +294,7 @@ let coarseDX = Int((coarse.dx * Double(coarseFactor)).rounded()), coarseDY = Int
 let grid = max(5, options["grid"].flatMap(Int.init) ?? 11)
 let order = options["order"].flatMap(Int.init) ?? 1
 let patch = max(32, Int(longSide / 28))
-let search = max(8, Int(longSide / 160))
+let search = options["search"].flatMap(Int.init) ?? max(8, Int(longSide / 160))
 let minimumScore = options["min-score"].flatMap(Double.init) ?? 0.6
 var matches: [LensPairMatch] = []
 var rows: [[String: Double]] = []
@@ -325,17 +325,23 @@ var report: [String: Any] = [
     "patches": grid * grid, "matched": matches.count, "weak": weak,
 ]
 do {
-    let fit = try LensPairDistortionFitter.fit(matches: matches, order: order)
+    // --parallax automatic finds the direction itself (recommended indoors).
+    // --parallax horizontal|vertical: the lenses sit apart along that direction of the picture, and the
+    // scene has things at different distances (a room). Matches are then judged across it only.
+    let axis = LensPairParallaxAxis(rawValue: options["parallax"] ?? "none") ?? .none
+    let fit = try LensPairDistortionFitter.fit(matches: matches, order: order, parallaxAxis: axis)
     report["fit"] = [
         "coefficients": fit.coefficients, "scale": fit.scale, "shift": [fit.shiftX, fit.shiftY],
         "rms_px": fit.rmsResidual * longSide, "max_px": fit.maximumResidual * longSide,
         "rms_px_without_distortion": fit.rmsResidualWithoutDistortion * longSide,
         "used": fit.usedMatches, "rejected": fit.rejectedMatches, "maximum_s": fit.maximumS,
+        "parallax_angle_degrees": fit.parallaxAngleDegrees ?? NSNull(),
     ] as [String: Any]
     print(String(format: "matched %d/%d (weak %d, rejected %d)  coarse %d,%d px score %.2f",
                  matches.count, grid * grid, weak, fit.rejectedMatches, coarseDX, coarseDY, coarse.score))
     print("coefficients \(fit.coefficients.map { String(format: "%.5f", $0) }.joined(separator: ", "))"
         + String(format: "  scale %.5f  shift %.5f, %.5f", fit.scale, fit.shiftX, fit.shiftY))
+    if let angle = fit.parallaxAngleDegrees { print(String(format: "parallax axis %.0f degrees (ignored)", angle)) }
     print(String(format: "error %.2f px rms, %.2f px max (%.2f px rms with scale and shift only), measured up to s=%.3f",
                  fit.rmsResidual * longSide, fit.maximumResidual * longSide,
                  fit.rmsResidualWithoutDistortion * longSide, fit.maximumS))
