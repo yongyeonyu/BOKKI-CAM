@@ -20,7 +20,7 @@ import UIKit
 // REFSPLIT2-1112: members of CameraControlsView, moved out of CameraControlsView.swift unchanged.
 
 extension CameraControlsView {
-    var modePicker: some View {
+    private var modePicker: some View {
         GeometryReader { proxy in
             ZStack {
                 Color.black.opacity(0.001)
@@ -98,7 +98,7 @@ extension CameraControlsView {
         }
     }
 
-    func modePickerItemIsFullyVisible(
+    private func modePickerItemIsFullyVisible(
         _ center: CGFloat,
         viewportWidth: CGFloat
     ) -> Bool {
@@ -106,7 +106,7 @@ extension CameraControlsView {
         return center >= halfWidth && center <= viewportWidth - halfWidth
     }
 
-    func modePickerItemCenter(
+    private func modePickerItemCenter(
         _ candidate: CameraMode,
         viewportWidth: CGFloat
     ) -> CGFloat {
@@ -171,7 +171,7 @@ extension CameraControlsView {
             }
     }
 
-    func modePickerSelectionProgress(_ candidate: CameraMode) -> CGFloat {
+    private func modePickerSelectionProgress(_ candidate: CameraMode) -> CGFloat {
         guard let index = visibleModes.firstIndex(of: candidate),
               let visualState = modePickerTransitionVisualState else {
             return candidate == pickerCurrentMode ? 1 : 0
@@ -179,7 +179,7 @@ extension CameraControlsView {
         return CGFloat(visualState.selectionProgress(at: index))
     }
 
-    func modePickerItem(
+    private func modePickerItem(
         _ candidate: CameraMode,
         selectionProgress: CGFloat
     ) -> some View {
@@ -191,7 +191,7 @@ extension CameraControlsView {
         )
     }
 
-    func updateCenteredModeForDrag(_ translation: CGFloat) {
+    private func updateCenteredModeForDrag(_ translation: CGFloat) {
         guard let currentIndex = visibleModes.firstIndex(of: pickerCurrentMode), !visibleModes.isEmpty else {
             modePickerCenteredID = nil
             return
@@ -212,7 +212,7 @@ extension CameraControlsView {
         }
     }
 
-    func beginModePickerDragIfNeeded(_ value: DragGesture.Value) {
+    private func beginModePickerDragIfNeeded(_ value: DragGesture.Value) {
         guard !modePickerDragging else { return }
         let gestureID = UUID()
         modePickerDragOccurred = true
@@ -233,7 +233,7 @@ extension CameraControlsView {
         )
     }
 
-    func finishModePickerSwipe(
+    private func finishModePickerSwipe(
         translation: CGFloat,
         predictedEndTranslation: CGFloat,
         gestureID: UUID
@@ -280,7 +280,7 @@ extension CameraControlsView {
         )
     }
 
-    func commitModePickerSnap(_ finalMode: CameraMode, gestureID: UUID) {
+    private func commitModePickerSnap(_ finalMode: CameraMode, gestureID: UUID) {
         recordModePickerEvent(
             "mode_gesture_centered",
             gestureID: gestureID,
@@ -311,14 +311,14 @@ extension CameraControlsView {
         clearModePickerDragOccurrence()
     }
 
-    func clearModePickerDragOccurrence() {
+    private func clearModePickerDragOccurrence() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
             guard !self.modePickerDragging else { return }
             modePickerDragOccurred = false
         }
     }
 
-    func cancelModePickerSnapForNewDrag() {
+    private func cancelModePickerSnapForNewDrag() {
         guard let gestureID = modePickerInteraction.gestureID else {
             modePickerCommitScheduled = false
             modePickerDragging = false
@@ -341,7 +341,7 @@ extension CameraControlsView {
         modePickerLastPredictedEndTranslation = .zero
     }
 
-    func handleModePickerTap(_ candidate: CameraMode) {
+    private func handleModePickerTap(_ candidate: CameraMode) {
         guard !modePickerDragInProgress, !modePickerDragging else { return }
         let gestureID = UUID()
         recordModePickerEvent(
@@ -353,7 +353,7 @@ extension CameraControlsView {
         commitCenteredMode(candidate, gestureID: gestureID, source: "tap")
     }
 
-    func commitCenteredMode(_ candidate: CameraMode, gestureID: UUID, source: String) {
+    private func commitCenteredMode(_ candidate: CameraMode, gestureID: UUID, source: String) {
         let effect = modePickerInteraction.reduce(
             .tap(candidate),
             currentMode: pickerCurrentMode
@@ -373,7 +373,7 @@ extension CameraControlsView {
         )
     }
 
-    func recordModePickerEvent(
+    private func recordModePickerEvent(
         _ event: String,
         gestureID: UUID,
         source: String,
@@ -409,7 +409,7 @@ extension CameraControlsView {
         CameraDiagnostics.shared.record(event, fields: fields)
     }
 
-    var shutterBar: some View {
+    private var shutterBar: some View {
         return VStack(spacing: 0) {
             ZStack {
                 ZStack {
@@ -428,7 +428,7 @@ extension CameraControlsView {
         .frame(height: 110)
     }
 
-    var captureButton: some View {
+    private var captureButton: some View {
         Button {
             guard !modePickerDragging, !modePickerDragOccurred else { return }
             recordControlAction(
@@ -569,7 +569,7 @@ extension CameraControlsView {
         // HUDREC1009: empty control space lets through HUD widget editing.
     }
 
-    var bottomBar: some View {
+    private var bottomBar: some View {
         ZStack {
             if isRecording && mode != .timeLapse {
                 HStack {
@@ -624,7 +624,7 @@ extension CameraControlsView {
         .frame(height: 72)
     }
 
-    var recentButton: some View {
+    private var recentButton: some View {
         Button {
             guard !modePickerDragging, !modePickerDragOccurred else { return }
             onRecentCapture()
@@ -637,7 +637,7 @@ extension CameraControlsView {
         .accessibilityIdentifier("shotguide.camera.recent")
     }
 
-    var recentButtonLabel: some View {
+    private var recentButtonLabel: some View {
         Group {
             if let recentThumbnail {
                 recentThumbnail
@@ -657,7 +657,7 @@ extension CameraControlsView {
         }
     }
 
-    var shutterModeTitle: some View {
+    private var shutterModeTitle: some View {
         Text(recordingControlTitle ?? displayedShutterMode.controlTitle)
             .font(.system(size: shutterModeTitleFontSize(for: displayedShutterMode), weight: .semibold))
             .foregroundStyle(
@@ -676,7 +676,7 @@ extension CameraControlsView {
             .accessibilityValue(mode.rawValue)
     }
 
-    func shutterModeTitleFontSize(for mode: CameraMode) -> CGFloat {
+    private func shutterModeTitleFontSize(for mode: CameraMode) -> CGFloat {
         switch mode {
         case .dualCapture, .creator, .dualAspect:
             10
@@ -814,7 +814,7 @@ extension CameraControlsView {
         return label
     }
 
-    func modeDisplayTitle(_ mode: CameraMode) -> String {
+    private func modeDisplayTitle(_ mode: CameraMode) -> String {
         mode.controlTitle
     }
 
@@ -892,7 +892,7 @@ extension CameraControlsView {
         onSettingsChanged(settings)
     }
 
-    func recordControlAction(
+    private func recordControlAction(
         _ action: String,
         surface: String,
         fields: [String: String] = [:]

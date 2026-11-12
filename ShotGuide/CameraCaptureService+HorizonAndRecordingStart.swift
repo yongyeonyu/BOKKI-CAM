@@ -28,15 +28,6 @@ import os
 // REFSPLIT2-1112: members of CameraCaptureService, moved out of CameraCaptureService.swift unchanged.
 
 extension CameraCaptureService {
-    nonisolated static func exceedsObservedHorizonLockHardwareBudget(
-        width: Int,
-        height: Int,
-        frameRate: Double
-    ) -> Bool {
-        let pixels = Double(width) * Double(height)
-        return frameRate > 60.01 && pixels >= 3_840.0 * 2_160.0
-    }
-
     nonisolated static func horizonLockFormatRequest(
         _ requested: ShotGuideCaptureSettings
     ) -> ShotGuideCaptureSettings {
@@ -150,7 +141,7 @@ extension CameraCaptureService {
         }
     }
 
-    func reportHorizonLockReadinessFailure(
+    private func reportHorizonLockReadinessFailure(
         _ error: Error,
         processor: HorizonLockFrameProcessor
     ) {
@@ -159,7 +150,7 @@ extension CameraCaptureService {
         horizonLockFailureObserver?(error.localizedDescription)
     }
 
-    func waitForHorizonLockReadiness() async throws {
+    private func waitForHorizonLockReadiness() async throws {
         guard (currentSettings.singleCameraMode == .video || currentSettings.mode == .cinematic), currentSettings.horizonLockMode.isEnabled,
               let processor = horizonLockProcessor else { return }
         for _ in 0..<200 {
@@ -577,7 +568,7 @@ extension CameraCaptureService {
         return result
     }
 
-    func performPhotoCapture(
+    private func performPhotoCapture(
         _ settings: ShotGuideCaptureSettings,
         prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality,
         allowsFocusStack: Bool = true,
@@ -620,7 +611,7 @@ extension CameraCaptureService {
                                     horizonRoll: horizonRoll)
     }
 
-    func performNativePhotoCapture(
+    private func performNativePhotoCapture(
         _ settings: ShotGuideCaptureSettings,
         prioritization: AVCapturePhotoOutput.QualityPrioritization,
         focusStackPlan: FocusStackPlan,
@@ -731,7 +722,7 @@ extension CameraCaptureService {
         )
     }
 
-    func finalizedPhotoResult(
+    private func finalizedPhotoResult(
         _ result: CaptureResult,
         settings: ShotGuideCaptureSettings,
         defersPortraitEffects: Bool = false,
@@ -761,7 +752,7 @@ extension CameraCaptureService {
         return transformed
     }
 
-    func portraitLightingProcessedResult(
+    private func portraitLightingProcessedResult(
         _ result: CaptureResult,
         settings: ShotGuideCaptureSettings
     ) -> CaptureResult {
@@ -805,7 +796,7 @@ extension CameraCaptureService {
         )
     }
 
-    func makeFocusStackPlan(settings: ShotGuideCaptureSettings) -> FocusStackPlan {
+    private func makeFocusStackPlan(settings: ShotGuideCaptureSettings) -> FocusStackPlan {
         guard let device = currentVideoInput?.device else { return .nativeSingleFrame }
         // MACAUT1008: automatic close-focus planning ignores the retired macro toggle.
         let nearSubject = device.deviceType == .builtInUltraWideCamera || device.lensPosition <= 0.38
@@ -819,7 +810,7 @@ extension CameraCaptureService {
         )
     }
 
-    func performFocusStackCapture(
+    private func performFocusStackCapture(
         _ settings: ShotGuideCaptureSettings,
         plan: FocusStackPlan
     ) async throws -> CaptureResult {
@@ -897,7 +888,7 @@ extension CameraCaptureService {
         }
     }
 
-    func makeFocusStackMergedResult(
+    private func makeFocusStackMergedResult(
         settings: ShotGuideCaptureSettings,
         plan: FocusStackPlan,
         native: CaptureResult,
@@ -944,7 +935,7 @@ extension CameraCaptureService {
         )
     }
 
-    func focusStackFallback(
+    private func focusStackFallback(
         _ result: CaptureResult,
         reason: String,
         positions: [Float],
@@ -963,7 +954,7 @@ extension CameraCaptureService {
         )
     }
 
-    func setLockedFocus(
+    private func setLockedFocus(
         _ position: Float,
         on device: AVCaptureDevice
     ) async throws {
@@ -1002,7 +993,7 @@ extension CameraCaptureService {
         })
     }
 
-    func focusLockTimedOut() {
+    private func focusLockTimedOut() {
         guard focusContinuation != nil else { return }
         CameraDiagnostics.shared.record("focus_lock_timed_out", fields: [
             "timeout_seconds": "3"
@@ -1012,7 +1003,7 @@ extension CameraCaptureService {
         )
     }
 
-    func cancelFocusLock() {
+    private func cancelFocusLock() {
         guard focusContinuation != nil else { return }
         CameraDiagnostics.shared.record("focus_lock_cancelled")
         completeFocusLock(.failure(CaptureError.cancelled))
@@ -1026,7 +1017,7 @@ extension CameraCaptureService {
         continuation.resume(with: result)
     }
 
-    func restoreFocus(
+    private func restoreFocus(
         mode: AVCaptureDevice.FocusMode,
         position: Float,
         on device: AVCaptureDevice
@@ -1049,7 +1040,7 @@ extension CameraCaptureService {
     /// STAMPBG1101 (user: saving was slow): records what to stamp at shutter time; the stamp is drawn
     /// later, off the shutter path (`CameraFilmStampEncoder`), before the Photos commit or the
     /// deferred look.
-    func stampedPhotoResult(
+    private func stampedPhotoResult(
         _ result: CaptureResult,
         settings: ShotGuideCaptureSettings
     ) -> CaptureResult {
@@ -1065,7 +1056,7 @@ extension CameraCaptureService {
     }
 
     /// STAMPBG1101: draws the recorded stamp now, for the save paths that commit inside the shutter.
-    func applyingRecordedStamp(_ data: Data, metadata: [String: String]) -> Data {
+    private func applyingRecordedStamp(_ data: Data, metadata: [String: String]) -> Data {
         guard CameraFilmStampEncoder.hasStamp(metadata) else { return data }
         let started = ProcessInfo.processInfo.systemUptime
         let stamped = CameraFilmStampEncoder.stamped(data, fields: metadata,
@@ -1080,7 +1071,7 @@ extension CameraCaptureService {
         await photoLibraryImporter.stampStagedPhoto(handle, fields: fields)
     }
 
-    func transformedPhotoResult(
+    private func transformedPhotoResult(
         _ result: CaptureResult,
         settings: ShotGuideCaptureSettings
     ) -> CaptureResult {
@@ -1131,7 +1122,7 @@ extension CameraCaptureService {
     /// (the levelling must run on a rendered RGB image, not a mosaic). Only
     /// applied when Horizon Lock is enabled in a photo mode and a usable roll
     /// was captured.
-    func horizonLevelledPhotoResult(
+    private func horizonLevelledPhotoResult(
         _ result: CaptureResult,
         settings: ShotGuideCaptureSettings,
         roll pendingHorizonPhotoRoll: Double?
@@ -1200,7 +1191,7 @@ extension CameraCaptureService {
     }
 
     /// Pixel size from the container properties, without decoding the image.
-    static func encodedPhotoPixelSize(_ data: Data) -> CGSize? {
+    private static func encodedPhotoPixelSize(_ data: Data) -> CGSize? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
@@ -1208,7 +1199,7 @@ extension CameraCaptureService {
         return CGSize(width: width, height: height)
     }
 
-    func centerCroppedPhotoData(_ data: Data, settings: ShotGuideCaptureSettings) -> Data? {
+    private func centerCroppedPhotoData(_ data: Data, settings: ShotGuideCaptureSettings) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let requestedRatio: CGFloat = switch settings.photoAspectRatio {

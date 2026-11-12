@@ -263,7 +263,7 @@ extension CameraCaptureController {
         return task
     }
 
-    func recordingDualAspectRotationTimelineSnapshot() -> DualAspectRecordingRotationTimeline? {
+    private func recordingDualAspectRotationTimelineSnapshot() -> DualAspectRecordingRotationTimeline? {
         guard let startPhysicalOrientation = recordingPhysicalOrientation,
               recordingDualAspectConfiguration?.lensConfiguration.sourcePolicy == .sharedSensorCrop else {
             return nil
@@ -723,7 +723,7 @@ extension CameraCaptureController {
         )
     }
 
-    func existingMultiPhotoIdentifiers(
+    private func existingMultiPhotoIdentifiers(
         in album: PHAssetCollection,
         expectedIDs: Set<String>,
         journalIdentifiers: [String: String],
@@ -916,7 +916,7 @@ extension CameraCaptureController {
         return entries.joined(separator: ",")
     }
 
-    func requestMultiPhotoAssetImageReadback(
+    private func requestMultiPhotoAssetImageReadback(
         for asset: PHAsset
     ) async -> (orientation: UInt32, bytes: Int) {
         await withCheckedContinuation { continuation in
@@ -936,7 +936,7 @@ extension CameraCaptureController {
         }
     }
 
-    func ensureMultiPhotoAlbum() async throws -> PHAssetCollection {
+    private func ensureMultiPhotoAlbum() async throws -> PHAssetCollection {
         let title = "ShotGuide MultiCam"
         if let existing = fetchPhotoAlbum(named: title) { return existing }
         try await PHPhotoLibrary.shared().performChanges {
@@ -948,7 +948,7 @@ extension CameraCaptureController {
         return created
     }
 
-    func fetchPhotoAlbum(named title: String) -> PHAssetCollection? {
+    private func fetchPhotoAlbum(named title: String) -> PHAssetCollection? {
         let options = PHFetchOptions()
         options.predicate = NSPredicate(format: "localizedTitle = %@", title)
         return PHAssetCollection.fetchAssetCollections(
@@ -1109,7 +1109,7 @@ extension CameraCaptureController {
         )
     }
 
-    func dualCaptureStagingRoot() throws -> URL {
+    private func dualCaptureStagingRoot() throws -> URL {
         try FileManager.default.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
@@ -1138,7 +1138,7 @@ extension CameraCaptureController {
         }.value
     }
 
-    func persistPendingDualCapturePhotoSave(
+    private func persistPendingDualCapturePhotoSave(
         _ journal: PendingDualCapturePhotoSave,
         directory: URL
     ) throws {
@@ -1160,7 +1160,7 @@ extension CameraCaptureController {
         )
     }
 
-    func removePendingDualCapturePhotoSave(at directory: URL) {
+    private func removePendingDualCapturePhotoSave(at directory: URL) {
         try? FileManager.default.removeItem(
             at: directory.appendingPathComponent("photo-library-pending.json")
         )
@@ -1233,7 +1233,7 @@ extension CameraCaptureController {
         }
     }
 
-    func savePendingDualCaptureArtifacts(
+    private func savePendingDualCaptureArtifacts(
         _ pending: PendingDualCapturePhotoSave,
         directory: URL
     ) async -> PendingDualCapturePhotoSave {

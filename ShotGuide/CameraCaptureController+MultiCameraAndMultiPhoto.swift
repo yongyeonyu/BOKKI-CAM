@@ -508,7 +508,7 @@ extension CameraCaptureController {
         }
     }
 
-    func reconcileExposureBias(_ applied: Float) {
+    private func reconcileExposureBias(_ applied: Float) {
         guard applied.isFinite, settings.exposureBias != applied else { return }
         settings.exposureBias = applied
         Self.saveSettings(settings)
@@ -662,7 +662,7 @@ extension CameraCaptureController {
         }
     }
 
-    func startPhotoInterval(source: String) {
+    private func startPhotoInterval(source: String) {
         let seconds = settings.photoIntervalSeconds
         guard seconds > 0, photoIntervalTask == nil else { return }
         isPhotoIntervalRunning = true
@@ -700,7 +700,7 @@ extension CameraCaptureController {
         publishDiagnosticsStatus("Interval photos stopped")
     }
 
-    func finishPhotoInterval(shots: Int, reason: String) {
+    private func finishPhotoInterval(shots: Int, reason: String) {
         photoIntervalTask = nil
         guard isPhotoIntervalRunning else { return }
         isPhotoIntervalRunning = false
@@ -711,7 +711,7 @@ extension CameraCaptureController {
     }
 
     /// ADJ1030: after a Portrait still with depth, offer the depth-of-field adjustment screen.
-    func presentPortraitDepthReview(
+    private func presentPortraitDepthReview(
         nativeResult: CaptureResult,
         settings: ShotGuideCaptureSettings,
         codec: CapturePhotoCodec,
@@ -1055,7 +1055,7 @@ extension CameraCaptureController {
     /// these in flight without touching the capture session. Failure is a
     /// delayed save, not a lost photo: the payload and its journal are on disk
     /// and `resumeAuthorizedPhotoLibraryRecovery` picks them up on activation.
-    func commitPhotoSaveInBackground(_ handle: PhotoSaveHandle, stampFields: [String: String] = [:]) {
+    private func commitPhotoSaveInBackground(_ handle: PhotoSaveHandle, stampFields: [String: String] = [:]) {
         pendingPhotoSaveCount += 1
         Task { [weak self] in
             guard let self else { return }
@@ -1098,7 +1098,7 @@ extension CameraCaptureController {
 
     /// The asset is now in Photos. `savedToPhotos=true` is published only here,
     /// so probes that wait for it still measure "shutter → asset confirmed".
-    func markPhotoSaveCompleted(identifier: String, handle: PhotoSaveHandle) {
+    private func markPhotoSaveCompleted(identifier: String, handle: PhotoSaveHandle) {
         guard var result = recentResult, result.pendingSave == handle else {
             photoLibrarySync.refresh()
             return
@@ -1136,7 +1136,7 @@ extension CameraCaptureController {
         sensorRAWReview = nil
     }
 
-    func scheduleSensorRAWReview(for result: CaptureResult, codec: CapturePhotoCodec) {
+    private func scheduleSensorRAWReview(for result: CaptureResult, codec: CapturePhotoCodec) {
         guard SensorRAWReviewRenderer.shouldRender(codec: codec, metadata: result.metadata),
               let data = result.data else { return }
         sensorRAWReviewTask = Task { [weak self] in
@@ -1166,7 +1166,7 @@ extension CameraCaptureController {
         }
     }
 
-    func captureMultiPhoto() {
+    private func captureMultiPhoto() {
         guard accessState == .ready, !isBusy, !isModeTransitioning else { return }
         let captureRoles = multiPhotoCaptureRoles
         let preferredRole = preferredMultiPhotoCaptureRole.flatMap { captureRoles.contains($0) ? $0 : nil }

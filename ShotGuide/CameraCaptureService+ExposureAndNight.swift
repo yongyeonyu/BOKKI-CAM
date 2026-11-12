@@ -203,7 +203,7 @@ extension CameraCaptureService {
         device.activeMaxExposureDuration = CMTime(seconds: ceiling, preferredTimescale: 1_000_000_000)
     }
 
-    func evaluateNightScene() {
+    private func evaluateNightScene() {
         guard let device = currentVideoInput?.device else { return }
         // A brightness step in the middle of a take is worse than a late switch.
         guard !movieOutput.isRecording else { return }
@@ -226,7 +226,7 @@ extension CameraCaptureService {
         applyNightTransition(to: next, device: device, ev100: ev100)
     }
 
-    func applyNightTransition(to next: NightScenePolicy.State, device: AVCaptureDevice, ev100: Double?) {
+    private func applyNightTransition(to next: NightScenePolicy.State, device: AVCaptureDevice, ev100: Double?) {
         nightSceneState = next
         let settings = currentSettings
         guard (try? device.lockForConfiguration()) != nil else { return }
@@ -543,7 +543,7 @@ extension CameraCaptureService {
             && format.minLensAperture > 0 && format.maxLensAperture > format.minLensAperture + 0.01
     }
 
-    func preferredPhotoFormat(
+    private func preferredPhotoFormat(
         for device: AVCaptureDevice,
         requiresDepth: Bool,
         settings: ShotGuideCaptureSettings
@@ -593,7 +593,7 @@ extension CameraCaptureService {
         return nativeFormats[selection]
     }
 
-    func preferredPanoramaFormat(for device: AVCaptureDevice) -> AVCaptureDevice.Format? {
+    private func preferredPanoramaFormat(for device: AVCaptureDevice) -> AVCaptureDevice.Format? {
         let nativeFormats = device.formats
         let facts = nativeFormats.enumerated().map { deviceOrder, format in
             let preview = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
@@ -624,7 +624,7 @@ extension CameraCaptureService {
     /// ACTFMT1027: while Action is on, keep only formats that can be stabilized at the
     /// strongest available rung without changing the aspect ratio or frame rate. Horizon Lock
     /// keeps hardware stabilization off on purpose, so it is left alone.
-    static func actionStabilizationNarrowing(
+    private static func actionStabilizationNarrowing(
         _ facts: [CameraDeviceVideoFormatFacts],
         nativeFormats: [AVCaptureDevice.Format],
         settings: ShotGuideCaptureSettings
@@ -655,7 +655,7 @@ extension CameraCaptureService {
         return ActionStabilizationFormatPolicy.narrowing(candidates)
     }
 
-    static func avStabilizationMode(
+    private static func avStabilizationMode(
         for rung: VideoConnectionStabilizationPreference
     ) -> AVCaptureVideoStabilizationMode? {
         switch rung {
@@ -684,7 +684,7 @@ extension CameraCaptureService {
     }
 
     /// 4:2:2 capture formats (`x422`, `xf22`, `422v`, `422f`): the data output offers only ProRes for them.
-    static func isProResOnlyChroma(_ format: AVCaptureDevice.Format) -> Bool {
+    private static func isProResOnlyChroma(_ format: AVCaptureDevice.Format) -> Bool {
         let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
         return [
             kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
@@ -834,7 +834,7 @@ extension CameraCaptureService {
         return nativeFormats[selection]
     }
 
-    func preferredSpatialVideoFormat(
+    private func preferredSpatialVideoFormat(
         for device: AVCaptureDevice,
         settings: ShotGuideCaptureSettings
     ) -> AVCaptureDevice.Format? {
@@ -944,14 +944,14 @@ extension CameraCaptureService {
         ))
     }
 
-    func videoZoomRange(for device: AVCaptureDevice) -> VideoZoomRange {
+    private func videoZoomRange(for device: AVCaptureDevice) -> VideoZoomRange {
         VideoZoomRange(
             minimum: Double(device.minAvailableVideoZoomFactor),
             maximum: Double(device.maxAvailableVideoZoomFactor)
         )
     }
 
-    func cinematicZoomRange(for device: AVCaptureDevice) -> VideoZoomRange {
+    private func cinematicZoomRange(for device: AVCaptureDevice) -> VideoZoomRange {
         VideoZoomRange(
             minimum: Double(device.activeFormat.videoMinZoomFactorForCinematicVideo),
             maximum: Double(device.activeFormat.videoMaxZoomFactorForCinematicVideo)
@@ -970,7 +970,7 @@ extension CameraCaptureService {
         )
     }
 
-    func displayZoomFactor(
+    private func displayZoomFactor(
         forHardwareFactor hardwareFactor: CGFloat,
         device: AVCaptureDevice
     ) -> Double {
@@ -1043,7 +1043,7 @@ extension CameraCaptureService {
         )
     }
 
-    func activeLensNativeDisplayFactor(
+    private func activeLensNativeDisplayFactor(
         for primary: AVCaptureDevice,
         in device: AVCaptureDevice,
         lenses: [CameraLens],
@@ -1241,7 +1241,7 @@ extension CameraCaptureService {
         ])
     }
 
-    func applyStabilizationThermalBand(
+    private func applyStabilizationThermalBand(
         _ band: VideoStabilizationThermalBand, source: String
     ) {
         stabilizationThermalBand = band

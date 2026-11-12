@@ -7,6 +7,7 @@ import CameraQualityRender
 import CoreLocation
 import CoreImage
 import struct MultiPhotoModeRuntime.MultiPhotoStagedResult
+import enum MultiPhotoModeKit.MultiPhotoTakeResultPolicy
 import enum CameraCore.CaptureOutputStoragePolicy
 import Foundation
 import ImageIO
@@ -93,7 +94,7 @@ extension DeferredPhotoProcessing {
         return removed
     }
 
-    static func allocatedBytes(at url: URL) -> Int64 {
+    private static func allocatedBytes(at url: URL) -> Int64 {
         guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.totalFileAllocatedSizeKey]) else { return 0 }
         var total: Int64 = 0
         for case let file as URL in walker {
@@ -285,7 +286,7 @@ extension DeferredPhotoProcessing {
         if let firstError { throw firstError }
     }
 
-    static func localArtifactsAreComplete(
+    private static func localArtifactsAreComplete(
         for job: DeferredPhotoJob,
         at directory: URL
     ) -> Bool {
@@ -297,7 +298,7 @@ extension DeferredPhotoProcessing {
         return derivativesComplete && compositionsComplete
     }
 
-    static func derivativeArtifactsAreComplete(
+    private static func derivativeArtifactsAreComplete(
         for job: DeferredPhotoJob,
         at directory: URL
     ) -> Bool {
@@ -346,7 +347,7 @@ extension DeferredPhotoProcessing {
             && originalsAreComplete(for: job)
     }
 
-    func photoLibraryOutputsAreComplete(
+    private func photoLibraryOutputsAreComplete(
         for job: DeferredPhotoJob
     ) -> Bool {
         let derivativesComplete = job.publishedDerivativeKeys.allSatisfy { key in
@@ -405,21 +406,15 @@ extension DeferredPhotoProcessing {
     static func finalPhotoLibraryIdentifiers(
         for job: DeferredPhotoJob
     ) -> [String] {
-        if !job.publishesOriginalsToPhotos, !job.expectedCompositionKeys.isEmpty {
-            // MPOUT1112 (user, 11/12: all four are the take's results): OUTDEF1102 saves the role photos alongside the
-            // composite, so the take's results are the composite first, then every role photo. Naming only the
-            // composite hid a role photo that failed to save. Before the composite exists, the role photos alone.
-            return job.expectedCompositionKeys.compactMap { job.compositionPhotoLibraryIdentifiers[$0] }
-                + job.expectedDerivativeKeys.compactMap { job.derivativePhotoLibraryIdentifiers[$0] }
-        }
-        let derivativeIdentifiers = job.expectedDerivativeKeys.compactMap {
-            job.derivativePhotoLibraryIdentifiers[$0]
-        }
-        if !derivativeIdentifiers.isEmpty || job.storagePolicy == .processedOnly
-            || !job.publishesOriginalsToPhotos {
-            return derivativeIdentifiers
-        }
-        return job.originalKeys.compactMap { job.originalPhotoLibraryIdentifiers[$0] }
+        // POLICYPKG1112: the rule (MPOUT1112, OUTDEF1102) is `MultiPhotoTakeResultPolicy` in MultiPhotoModeKit.
+        MultiPhotoTakeResultPolicy.finalPhotoLibraryIdentifiers(
+            publishesOriginalsToPhotos: job.publishesOriginalsToPhotos,
+            isProcessedOnly: job.storagePolicy == .processedOnly,
+            originalKeys: job.originalKeys, originalIdentifiers: job.originalPhotoLibraryIdentifiers,
+            expectedDerivativeKeys: job.expectedDerivativeKeys,
+            derivativeIdentifiers: job.derivativePhotoLibraryIdentifiers,
+            expectedCompositionKeys: job.expectedCompositionKeys,
+            compositionIdentifiers: job.compositionPhotoLibraryIdentifiers)
     }
 
     func loadLUT(for job: DeferredPhotoJob, at directory: URL) throws -> CubeLUT {
@@ -581,7 +576,7 @@ extension DeferredPhotoProcessing {
         jobStore.moveLegacyDirectoryAside(directory, takeID: takeID)
     }
 
-    static func legacyCompositionIdentifierKeys(
+    private static func legacyCompositionIdentifierKeys(
         takeID: String,
         fov: MultiPhotoCompositionFOV
     ) -> [String] {
@@ -769,7 +764,7 @@ extension DeferredPhotoProcessing {
             && stillImageTime.value == contract.stillImageTime.value
     }
 
-    static func livePhotoAssetIdentifier(in asset: AVAsset) async throws -> String? {
+    private static func livePhotoAssetIdentifier(in asset: AVAsset) async throws -> String? {
         let metadata = try await asset.load(.metadata)
         guard let item = metadata.first(where: {
             metadataIdentifierMatches($0, containing: "content.identifier")
@@ -777,7 +772,7 @@ extension DeferredPhotoProcessing {
         return await metadataStringValue(item)
     }
 
-    static func livePhotoStillImageTime(
+    private static func livePhotoStillImageTime(
         in asset: AVAsset
     ) async throws -> LivePhotoStillImageTime {
         let metadataTracks = try await asset.loadTracks(withMediaType: .metadata)
@@ -810,14 +805,14 @@ extension DeferredPhotoProcessing {
         )
     }
 
-    static func metadataIdentifierMatches(
+    private static func metadataIdentifierMatches(
         _ item: AVMetadataItem,
         containing value: String
     ) -> Bool {
         item.identifier?.rawValue.localizedCaseInsensitiveContains(value) == true
     }
 
-    static func metadataStringValue(_ item: AVMetadataItem) async -> String? {
+    private static func metadataStringValue(_ item: AVMetadataItem) async -> String? {
         if let value = try? await item.load(.stringValue), !value.isEmpty {
             return value
         }
@@ -831,7 +826,7 @@ extension DeferredPhotoProcessing {
         return nil
     }
 
-    static func imageAssetIdentifier(from data: Data) -> String? {
+    private static func imageAssetIdentifier(from data: Data) -> String? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil),
               let makerApple = (properties as NSDictionary)[kCGImagePropertyMakerAppleDictionary]
@@ -1055,7 +1050,7 @@ extension DeferredPhotoProcessing {
         return parts.joined(separator: "_") + (ext.isEmpty ? "" : ".\(ext)")
     }
 
-    static func legacyOutputFilenames(
+    private static func legacyOutputFilenames(
         for item: PhotoLibraryItem,
         job: DeferredPhotoJob
     ) -> [String] {

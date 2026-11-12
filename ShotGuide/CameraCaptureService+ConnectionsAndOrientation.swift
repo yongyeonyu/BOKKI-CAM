@@ -615,7 +615,7 @@ extension CameraCaptureService {
         try Self.commitCatchingObjCException(session)
     }
 
-    func useSensorNativeRotationIfNeeded(
+    private func useSensorNativeRotationIfNeeded(
         on connection: AVCaptureConnection,
         requestedAngle: CGFloat,
         path: String

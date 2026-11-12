@@ -311,68 +311,55 @@ extension CameraCaptureController {
     }
 
     /// DALIVE1107 (idea 1): a one-lens Dual Aspect records one sensor file like Video, so it can grade live too.
-    func singleCameraLiveMode(_ settings: ShotGuideCaptureSettings) -> Bool {
-        settings.mode == .video || settings.isSingleSensorCreator || (settings.mode == .dualAspect
-            && dualAspectPreviewConfiguration.lensConfiguration.sourcePolicy == .sharedSensorCrop
-            && !dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses)
+    private func singleCameraLiveMode(_ settings: ShotGuideCaptureSettings) -> Bool {
+        VideoLookPolicy.isSingleCameraLiveMode(
+            mode: settings.mode, isSingleSensorCreator: settings.isSingleSensorCreator,
+            dualAspectSharesOneSensor: dualAspectSharesOneSensor)
+    }
+
+    private var dualAspectSharesOneSensor: Bool {
+        dualAspectPreviewConfiguration.lensConfiguration.sourcePolicy == .sharedSensorCrop
+            && !dualAspectPreviewConfiguration.lensConfiguration.usesIndependentLenses
+    }
+
+    /// POLICYPKG1112: the facts `VideoLookPolicy` (CameraModesKit) decides from. The rules live there.
+    func videoLookTraits(_ item: CameraLUTItem) -> VideoLookTraits {
+        VideoLookTraits(
+            hasEffect: !item.hasNoEffect, isThreeDimensional: item.cube.descriptor.dimension == .threeD,
+            styleGradesLive: CameraLUTFinish.finish(forIdentifier: item.id)?.stylize?.gradesLive,
+            isPhotoOnly: CameraLUTPresets.isPhotoOnly(item.id))
+    }
+
+    private func videoLookTake(_ item: CameraLUTItem, intensity: Double, settings: ShotGuideCaptureSettings) -> VideoLookTake {
+        VideoLookTake(
+            mode: settings.mode, isSingleSensorCreator: settings.isSingleSensorCreator,
+            dualAspectSharesOneSensor: dualAspectSharesOneSensor,
+            deviceAllowsLiveGrade: LiveLUTPolicy.allows(frameRate: settings.frameRate, lutIdentifier: item.id),
+            composesPiPInRealtime: PiPRecordingPolicy.composesInRealtime,
+            timeLapseIntervalSeconds: settings.timeLapseIntervalSeconds, isProRes: settings.videoCodec == .proRes422,
+            hdrEnabled: settings.hdrEnabled, intensity: intensity,
+            horizonLockEnabled: settings.horizonLockMode.isEnabled,
+            hasRegionalLUT: activeRegionalLUT != nil, hasSoftwareAperture: activeSoftwareApertureFNumber != nil)
     }
 
     /// The look itself and the take's settings allow the GPU to grade every frame while it records.
-    func lookGradesLive(_ item: CameraLUTItem, intensity: Double, settings: ShotGuideCaptureSettings) -> Bool {
-        guard lookCanGradeLive(item),
-              LiveLUTPolicy.allows(frameRate: settings.frameRate, lutIdentifier: item.id), settings.timeLapseIntervalSeconds <= 0,
-              settings.videoCodec != .proRes422,
-              // A partial look over HLG highlights did not match the export (mean ΔE 1.3); the full look does.
-              !settings.hdrEnabled || intensity >= 1,
-              activeRegionalLUT == nil, activeSoftwareApertureFNumber == nil,
-              !SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
-                  mode: settings.mode, isSingleSensorCreator: settings.isSingleSensorCreator) else { return false }
-        return true
+    private func lookGradesLive(_ item: CameraLUTItem, intensity: Double, settings: ShotGuideCaptureSettings) -> Bool {
+        VideoLookPolicy.gradesLive(
+            videoLookTraits(item), take: videoLookTake(item, intensity: intensity, settings: settings))
     }
 
-    /// VIDLIVE1112 (user): a look that can never be graded while recording, whatever the settings. The picker marks
-    /// it with the photo icon.
-    func lookCanGradeLive(_ item: CameraLUTItem) -> Bool {
-        // VIDGRAIN1112 (user: as many looks in video as can be): grain and colour noise are graded live (Porto, Manila
-        // without its sharpening), and Seoul records without its face glow, which needs a blur. A style that smooths
-        // or draws (STYLIZE1102) still looks at neighbouring pixels and stays a photo look.
-        !item.hasNoEffect && item.cube.descriptor.dimension == .threeD
-            && (CameraLUTFinish.finish(forIdentifier: item.id)?.stylize?.gradesLive ?? true)
-            && !CameraLUTPresets.isPhotoOnly(item.id)
-    }
-
-    /// VIDSTYLE1112 (user, 11/12: the painted looks in video, graded after the take): a style that smooths or draws
-    /// cannot run per pixel while recording, so a plain Video take with one is recorded as shot and graded once it
-    /// stops, the same picture as the photo. This is the one exception to VIDLIVE1112's "live or not at all"; the save
-    /// takes as long as the grade. Not a photo-only look (Naples' print is fixed to the frame), not Time-lapse.
-    func lookGradesAfterTake(_ item: CameraLUTItem, settings: ShotGuideCaptureSettings) -> Bool {
-        guard !item.hasNoEffect, item.cube.descriptor.dimension == .threeD, !CameraLUTPresets.isPhotoOnly(item.id),
-              let style = CameraLUTFinish.finish(forIdentifier: item.id)?.stylize, !style.gradesLive else { return false }
-        return settings.timeLapseIntervalSeconds <= 0 && settings.videoCodec != .proRes422
-    }
-
-    /// The picker's video mark: the look can be in a video, live or after the take.
+    /// The picker's video mark: the look can be in a video, live or after the take (VIDSTYLE1112).
     func lookWorksInVideo(_ item: CameraLUTItem) -> Bool {
-        lookCanGradeLive(item) || lookGradesAfterTake(item, settings: settings)
+        VideoLookPolicy.worksInVideo(
+            videoLookTraits(item), timeLapseIntervalSeconds: settings.timeLapseIntervalSeconds,
+            isProRes: settings.videoCodec == .proRes422)
     }
 
-    /// VIDLIVE1112 (user: a LUT video is saved with the look, graded live, with no question and no encode after Stop):
-    /// in a mode that records video, a look applies only where it is graded while recording. Anywhere else it is no
-    /// look, on the viewfinder and in the take.
-    func videoLookApplies(_ item: CameraLUTItem, settings: ShotGuideCaptureSettings) -> Bool {
-        if singleCameraLiveMode(settings) {
-            return lookGradesLive(item, intensity: lutIntensity, settings: settings)
-                || (settings.mode == .video && lookGradesAfterTake(item, settings: settings))
-        }
-        switch settings.mode {
-        case .dualCapture, .creator:
-            // MULTILUT1103: both sensor files and the composite are graded on the GPU, where the phone composes live.
-            return PiPRecordingPolicy.composesInRealtime && !settings.horizonLockMode.isEnabled
-                && activeRegionalLUT == nil && activeSoftwareApertureFNumber == nil && lookCanGradeLive(item)
-        default:
-            // Cinematic, Dual Aspect with two lenses: no live grade.
-            return false
-        }
+    /// VIDLIVE1112: in a mode that records video, a look applies only where it is graded while recording (or, in
+    /// plain Video, after the take: VIDSTYLE1112).
+    private func videoLookApplies(_ item: CameraLUTItem, settings: ShotGuideCaptureSettings) -> Bool {
+        VideoLookPolicy.applies(
+            videoLookTraits(item), take: videoLookTake(item, intensity: lutIntensity, settings: settings))
     }
 
     /// SAVEHW1101: whether the session should be built for the live grade. VIDLIVE1112 (user): whenever a look applies,
@@ -382,7 +369,7 @@ extension CameraCaptureController {
         liveLUTGradingEligible(settings) && lutIntensity > 0 && !settings.horizonLockMode.isEnabled
     }
 
-    func syncLiveLUTRecording() {
+    private func syncLiveLUTRecording() {
         if settings.mode == .video, selectedLUTIdentifier != "identity" {
             let item = availableLUTs.first { $0.id == selectedLUTIdentifier }
             Task.detached(priority: .utility) { LiveLUTMetalGrader.warmUp(for: item) }
@@ -448,7 +435,7 @@ extension CameraCaptureController {
         if lutPreviewRendererFailed { lutPreviewRendererFailed = false }
     }
 
-    func airPodsSnapshot(rms: Float = -80, peak: Float = -80, live: Bool = false) -> AudioWaveformSnapshot {
+    private func airPodsSnapshot(rms: Float = -80, peak: Float = -80, live: Bool = false) -> AudioWaveformSnapshot {
         AudioWaveformSnapshot(
             routeID: "airpods", label: "AirPods", samples: [], rmsDecibels: rms,
             peakDecibels: peak, peakHoldDecibels: peak, isClipping: peak >= -0.5, isShared: false,
@@ -523,7 +510,7 @@ extension CameraCaptureController {
         }
     }
 
-    func refreshStabilizationThermalBand() {
+    private func refreshStabilizationThermalBand() {
         let observed: VideoStabilizationThermalBand =
             switch ProcessInfo.processInfo.thermalState {
             case .serious, .critical: .hot
@@ -792,7 +779,7 @@ extension CameraCaptureController {
 
     /// LUTSTYLE1026: one place for the LUT gate, so the delivery decision and the
     /// `lut_preview_deferred` diagnostic cannot drift apart.
-    func lutPreviewFramesRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
+    private func lutPreviewFramesRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
         VideoModeStabilizationPolicy.lutPreviewFramesRequired(
             lutRequiresFrames: selectedLUTRequiresPreviewFrames,
             sharesHighRateMovieData: configuration.sharesHighRateMovieData,
@@ -804,7 +791,7 @@ extension CameraCaptureController {
     /// LUTON1108 (user): stabilization "On" on a format that cannot stabilize at all (4:3 4032×3024 reports
     /// `connectionUnsupported`) has no look-ahead to protect, so the preview keeps its LUT. Unknown formats
     /// keep the old behaviour.
-    func stabilizationOnHasNoEffect(_ configuration: ShotGuideCaptureSettings) -> Bool {
+    private func stabilizationOnHasNoEffect(_ configuration: ShotGuideCaptureSettings) -> Bool {
         guard configuration.effectiveVideoStabilizationIntent == .on else { return false }
         var matching = capability.formats.filter {
             $0.position == configuration.position
@@ -1203,7 +1190,7 @@ extension CameraCaptureController {
     }
 
     @discardableResult
-    func beginSensorShutdownBackgroundTask() -> UInt64 {
+    private func beginSensorShutdownBackgroundTask() -> UInt64 {
         sensorShutdownBackgroundTaskGeneration &+= 1
         let generation = sensorShutdownBackgroundTaskGeneration
         guard sensorShutdownBackgroundTaskID == .invalid else { return generation }

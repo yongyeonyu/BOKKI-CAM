@@ -750,7 +750,7 @@ extension CameraCaptureController {
         }
     }
 
-    func discoverAuthorizedCapabilities() async throws -> CaptureCapability {
+    private func discoverAuthorizedCapabilities() async throws -> CaptureCapability {
         switch await captureService.requestAuthorization() {
         case .authorized:
             return await captureService.discoverCapabilities()
@@ -1024,7 +1024,7 @@ extension CameraCaptureController {
         }
     }
 
-    func waitForAdvancingFrames(
+    private func waitForAdvancingFrames(
         from drivers: [CameraSensorDriver],
         timeout: Duration = .seconds(5)
     ) async -> Bool {
@@ -1062,7 +1062,7 @@ extension CameraCaptureController {
 
     // SENSINIT1021: native-preview readiness. `isRunning` alone accepts a session that the
     // system interrupted (app not yet active, camera held by another client), which draws black.
-    func waitForRunningUninterruptedSession(
+    private func waitForRunningUninterruptedSession(
         _ session: AVCaptureSession,
         timeout: Duration = SingleCameraStartReadinessPolicy.interruptionGrace
     ) async -> Bool {
@@ -1088,7 +1088,7 @@ extension CameraCaptureController {
     /// Reading them from the main actor froze the UI for the length of a start,
     /// and iOS kills an app whose main thread stops answering for five seconds
     /// (0x8BADF00D on 2026-10-26). Read them on a utility queue instead.
-    func sessionReadiness(
+    private func sessionReadiness(
         _ session: AVCaptureSession
     ) async -> SingleCameraSessionStartState {
         await withCheckedContinuation { continuation in

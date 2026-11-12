@@ -291,7 +291,7 @@ extension DeferredCaptureProcessing {
         PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count == 1
     }
 
-    func persistPhotoUpdates(
+    private func persistPhotoUpdates(
         _ updates: [String: String],
         into job: DeferredCaptureJob
     ) {
@@ -301,7 +301,7 @@ extension DeferredCaptureProcessing {
         try? writeJournal(checkpoint)
     }
 
-    func photoLibraryFilename(for url: URL) -> String {
+    private func photoLibraryFilename(for url: URL) -> String {
         CameraCaptureController.photoLibraryOriginalFilename(for: url)
     }
 
@@ -309,7 +309,7 @@ extension DeferredCaptureProcessing {
     /// applied, joined by underscores; an unprocessed copy is `_Original`. The name stays deterministic for
     /// a take (capture time + job settings) so a retry finds the asset it already saved; a second sensor of
     /// the same take gets `_2`.
-    func readableLibraryFilename(
+    private func readableLibraryFilename(
         for identity: URL,
         job: DeferredCaptureJob,
         naming: LibraryNaming,
@@ -377,7 +377,7 @@ extension DeferredCaptureProcessing {
         return fileDate(url) ?? Date(timeIntervalSince1970: 0)
     }
 
-    func fileDate(_ url: URL) -> Date? {
+    private func fileDate(_ url: URL) -> Date? {
         guard let values = try? url.resourceValues(forKeys: [
             .creationDateKey,
             .contentModificationDateKey
@@ -709,7 +709,7 @@ extension DeferredCaptureProcessing {
     }
 
     /// Takes the job as it finished: by now the queue has retired its journal.
-    func removeFinishedTake(_ job: DeferredCaptureJob) async {
+    private func removeFinishedTake(_ job: DeferredCaptureJob) async {
         let id = job.id
         guard !CameraProcessingActivity.shared.isCaptureActive, !isQueueJobBusy(id),
               job.idleCompleted, !job.photoIdentifiers.isEmpty,
@@ -736,7 +736,7 @@ extension DeferredCaptureProcessing {
     /// It read every take's journal and summed every file's size on this actor, 53 s on that phone,
     /// and the take's own save could not get back onto the actor until it ended. The scan now runs
     /// off the actor; only the busy-job set is read here, and removal still rechecks each job.
-    func storageCleanupEntries() async -> [CaptureStorageCleanupEntry] {
+    private func storageCleanupEntries() async -> [CaptureStorageCleanupEntry] {
         let busy = busyQueueJobIDs()
         let store = journalStore
         return await Task.detached(priority: .utility) {
@@ -744,14 +744,14 @@ extension DeferredCaptureProcessing {
         }.value
     }
 
-    func busyQueueJobIDs() -> Set<UUID> {
+    private func busyQueueJobIDs() -> Set<UUID> {
         var ids = priorityQueueJobs.union(compositionJobs).union(scheduledCompositionJobs)
             .union(originalSaveTasks.keys).union(mapPreparationTasks.keys)
         if let activeQueueJob { ids.insert(activeQueueJob) }
         return ids
     }
 
-    nonisolated static func scanStorageCleanupEntries(
+    private nonisolated static func scanStorageCleanupEntries(
         store: DeferredCaptureJournalStore, busy: Set<UUID>
     ) -> [CaptureStorageCleanupEntry] {
         let fileManager = FileManager.default
@@ -805,7 +805,7 @@ extension DeferredCaptureProcessing {
     }
 
     /// The journals of takes that have not finished, as text, to see whether a loose file is still one of their inputs.
-    nonisolated static func liveJournalText(
+    private nonisolated static func liveJournalText(
         root: URL, store: DeferredCaptureJournalStore, loadJob: (URL) throws -> DeferredCaptureJob
     ) -> [String] {
         let fileManager = FileManager.default
@@ -830,7 +830,7 @@ extension DeferredCaptureProcessing {
         return texts
     }
 
-    static func storageBytes(at url: URL, fileManager: FileManager) -> Int64 {
+    private static func storageBytes(at url: URL, fileManager: FileManager) -> Int64 {
         let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isRegularFileKey]
         func size(_ file: URL) -> Int64 {
             guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true else { return 0 }

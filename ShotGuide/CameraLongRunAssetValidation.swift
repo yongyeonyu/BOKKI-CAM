@@ -11,7 +11,11 @@ import AudioToolbox
 /// the app container. Intended only for explicitly launched device acceptance.
 internal enum CameraLongRunAssetValidation {
     private static let requestTimeout: Duration = .seconds(120)
-    private static let thumbnailSide = 320
+    /// `-camera.validation.thumbnailSide 2048` exports larger pictures, to look at a saved result (e.g. a big merge).
+    private static let thumbnailSide: Int = {
+        let asked = UserDefaults.standard.integer(forKey: "camera.validation.thumbnailSide")
+        return asked >= 64 ? min(asked, 4096) : 320
+    }()
     private static let videoThumbnailCount = 6
 
     static func validate(identifiers: [String], expectsAudio: Bool,

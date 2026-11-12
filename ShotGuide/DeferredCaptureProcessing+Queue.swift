@@ -65,7 +65,7 @@ extension DeferredCaptureProcessing {
     /// IP11NIGHT1101: an export's scratch copies are removed when it ends, so a process killed mid-export
     /// leaves them behind for good: 5.3 GB across old takes on iPhone 11 Pro. Nothing resumes from them,
     /// and before the first job of a launch nothing can be using them.
-    func removeAbandonedScratchOnce() {
+    private func removeAbandonedScratchOnce() {
         guard !removedAbandonedScratch else { return }
         removedAbandonedScratch = true
         guard let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -105,7 +105,7 @@ extension DeferredCaptureProcessing {
         isBusy = false
     }
 
-    func cancelMapPreparationTasks() {
+    private func cancelMapPreparationTasks() {
         mapPreparationTasks.values.forEach { $0.cancel() }
     }
 
@@ -162,7 +162,7 @@ extension DeferredCaptureProcessing {
         return await runComposition(jobID: jobID, allowsGPU: allowsGPU, progress: progress)
     }
 
-    func runComposition(jobID: UUID, allowsGPU: Bool, progress: @escaping @Sendable (Double) -> Void) async -> Bool {
+    private func runComposition(jobID: UUID, allowsGPU: Bool, progress: @escaping @Sendable (Double) -> Void) async -> Bool {
         if validCompletedReadback(for: jobID) != nil { progress(1); return true }
         if loadNewJob(withID: jobID)?.awaitsFinishApproval == true { return false }
         guard compositionJobs.insert(jobID).inserted else { return false }
@@ -343,7 +343,7 @@ extension DeferredCaptureProcessing {
         return identifiers
     }
 
-    func saveOriginalJob(_ jobID: UUID) async throws -> [String] {
+    private func saveOriginalJob(_ jobID: UUID) async throws -> [String] {
         if let completed = validCompletedReadback(for: jobID) {
             return try verifiedOriginalIdentifiers(in: completed)
         }
@@ -518,7 +518,7 @@ extension DeferredCaptureProcessing {
         CameraUserNotice.post("Processed video saved")
     }
 
-    func runPriorityStage(
+    private func runPriorityStage(
         _ initialJob: DeferredCaptureJob,
         originalsSaved: (@Sendable ([String]) async -> Void)? = nil
     ) async throws -> PriorityRunResult {
@@ -667,7 +667,7 @@ extension DeferredCaptureProcessing {
         )
     }
 
-    func correctionInputFailureReason(for job: DeferredCaptureJob) async -> String? {
+    private func correctionInputFailureReason(for job: DeferredCaptureJob) async -> String? {
         if let reason = job.correctionFailureReason?.trimmingCharacters(in: .whitespacesAndNewlines),
            !reason.isEmpty {
             return reason
@@ -711,7 +711,7 @@ extension DeferredCaptureProcessing {
         return PriorityRunResult(job: final.job, targets: final.targets, savedURLs: final.targets.map(\.url))
     }
 
-    func runIdleStage(
+    private func runIdleStage(
         _ priority: PriorityRunResult
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = priority.job
@@ -871,7 +871,7 @@ extension DeferredCaptureProcessing {
         mapPreparationTasks[jobID] = task
     }
 
-    func prepareMapSnapshots(jobID: UUID, sourceURLs: [URL]) async {
+    private func prepareMapSnapshots(jobID: UUID, sourceURLs: [URL]) async {
         defer { mapPreparationTasks.removeValue(forKey: jobID) }
         guard let job = loadNewJob(withID: jobID),
               let hud = job.hud,
@@ -961,7 +961,7 @@ extension DeferredCaptureProcessing {
         }
     }
 
-    func loadMapSnapshots(
+    private func loadMapSnapshots(
         for job: DeferredCaptureJob,
         sourceURLs: [URL]
     ) async throws -> RideHUDMapSnapshotProvider.Snapshots {
@@ -989,7 +989,7 @@ extension DeferredCaptureProcessing {
         }
     }
 
-    func waitForMapPreparation(jobID: UUID) async throws {
+    private func waitForMapPreparation(jobID: UUID) async throws {
         guard let task = mapPreparationTasks[jobID] else { return }
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -1000,7 +1000,7 @@ extension DeferredCaptureProcessing {
         }
     }
 
-    func loadMapSnapshotsIfPresent(
+    private func loadMapSnapshotsIfPresent(
         for job: DeferredCaptureJob,
         sourceURLs: [URL]
     ) async throws -> RideHUDMapSnapshotProvider.Snapshots? {
@@ -1060,7 +1060,7 @@ extension DeferredCaptureProcessing {
         return hud.commonStartSeconds + offset
     }
 
-    func hudMapTimeline(
+    private func hudMapTimeline(
         for job: DeferredCaptureJob,
         sourceURLs: [URL],
         fallbackDuration: Double
@@ -1115,19 +1115,19 @@ extension DeferredCaptureProcessing {
         return (hud.commonStartSeconds + commonStart, duration)
     }
 
-    func correctedRoleIndex(in key: String) -> Int? {
+    private func correctedRoleIndex(in key: String) -> Int? {
         let parts = key.split(separator: ".")
         guard parts.count >= 2, parts[0] == "video" else { return nil }
         return Int(parts[1])
     }
 
-    func isForegroundForMapPreparation() async -> Bool {
+    private func isForegroundForMapPreparation() async -> Bool {
         await MainActor.run {
             UIApplication.shared.applicationState == .active
         }
     }
 
-    func needsIdleCompletion(_ job: DeferredCaptureJob) -> Bool {
+    private func needsIdleCompletion(_ job: DeferredCaptureJob) -> Bool {
         job.idleCompositionRequired
     }
 
@@ -1142,7 +1142,7 @@ extension DeferredCaptureProcessing {
         return !item.isIdentity && item.cube.descriptor.dimension == .threeD
     }
 
-    func completedFinalTargets(for job: DeferredCaptureJob) -> [VideoTarget] {
+    private func completedFinalTargets(for job: DeferredCaptureJob) -> [VideoTarget] {
         var finals = job.completedOutputs.filter { $0.key.hasSuffix(".final") }
         if job.pipConfiguration != nil {
             let compositions = finals.filter { $0.key.hasPrefix("pip.") }
@@ -1155,7 +1155,7 @@ extension DeferredCaptureProcessing {
         }
     }
 
-    func completedPriorityTargets(for job: DeferredCaptureJob) -> [VideoTarget] {
+    private func completedPriorityTargets(for job: DeferredCaptureJob) -> [VideoTarget] {
         if job.independentDualAspectSourcesAreNative,
            job.independentDualAspectConfiguration != nil {
             let dualAspectTargets = job.completedOutputs

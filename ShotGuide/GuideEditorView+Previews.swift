@@ -279,7 +279,7 @@ extension GuideEditorView {
         }
     }
 
-    func singlePreviewSourcePoint(
+    private func singlePreviewSourcePoint(
         from displayPoint: CGPoint,
         viewport: CGRect,
         sourceSize: CGSize,
@@ -299,7 +299,7 @@ extension GuideEditorView {
         )
     }
 
-    func recordSinglePreviewDisplayRotation(
+    private func recordSinglePreviewDisplayRotation(
         _ angle: Double,
         sourceSize: CGSize,
         viewport: CGRect
@@ -312,7 +312,7 @@ extension GuideEditorView {
         ])
     }
 
-    func recordSingleCameraPreviewRoute(_ decision: SingleCameraPreviewRouteDecision) {
+    private func recordSingleCameraPreviewRoute(_ decision: SingleCameraPreviewRouteDecision) {
         CameraDiagnostics.shared.record("single_preview_route_decision", fields: [
             "route": decision.route.rawValue,
             "mode": camera.settings.mode.rawValue,
@@ -324,7 +324,7 @@ extension GuideEditorView {
         ])
     }
 
-    func singlePreviewViewport(in proxy: GeometryProxy) -> CGRect {
+    private func singlePreviewViewport(in proxy: GeometryProxy) -> CGRect {
         let size = proxy.size
         if camera.settings.mode == .creator && camera.settings.isSingleSensorCreator {
             // CRTOVR1005: single Creator's canvas spans the whole screen,
@@ -446,7 +446,7 @@ extension GuideEditorView {
             ? CGSize(width: output.height, height: output.width) : output
     }
 
-    func sensorVideoOptions(for role: MultiCameraRole, pane: DualAspectPreviewPane?) -> [DualCaptureVideoOption] {
+    private func sensorVideoOptions(for role: MultiCameraRole, pane: DualAspectPreviewPane?) -> [DualCaptureVideoOption] {
         if let pane { return camera.dualAspectVideoOptions(for: pane) }
         if camera.settings.usesMultiCamSession {
             return role == .front ? camera.availableDualFrontVideoOptions : camera.availableDualBackVideoOptions
@@ -888,7 +888,7 @@ extension GuideEditorView {
         .disabled(camera.isRecording || camera.isBusy)
     }
 
-    func previewSensorLenses(
+    private func previewSensorLenses(
         for role: MultiCameraRole,
         pane: DualAspectPreviewPane?
     ) -> [CameraLens] {
@@ -932,7 +932,7 @@ extension GuideEditorView {
         return lenses
     }
 
-    func selectedPreviewSensorID(
+    private func selectedPreviewSensorID(
         for role: MultiCameraRole,
         pane: DualAspectPreviewPane?,
         sensors: [CameraLens]
@@ -969,7 +969,7 @@ extension GuideEditorView {
         }
     }
 
-    func sensorTitle(_ lens: CameraLens) -> String {
+    private func sensorTitle(_ lens: CameraLens) -> String {
         let kind = switch lens.kind {
         case .wide: "Wide"
         case .ultraWide: "Ultra Wide"

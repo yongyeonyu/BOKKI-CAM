@@ -290,23 +290,22 @@ extension CameraCaptureController {
             && settings.includeAudio && airPodsAudioPlan == nil && audioPlan == nil
             && settings.effectiveMicrophoneMode != .auto && settings.voiceClearEnabled
             && enhancedMicrophoneRoute && VoiceIsolationProcessor.isAvailable
-        // LITE1103 (user): a Multi Camera take saves at Stop. Only a composite made while recording is kept;
-        // anything that would render afterwards moves to BOKKI Filter. Settings stay in the movie and sidecars.
-        let originalsOnly = recordingUsesMultiCam && realtimeCompositionURL == nil
-        // VIDLIVE1112 (user): a look in a video take is graded while it records or not at all; sensor files already
-        // graded are not graded again.
-        let lutEffect = !framesGradedLive && colorEffectSnapshot.item.map { !$0.hasNoEffect && !$0.isIdentity } == true
-            && colorEffectSnapshot.intensity > 0
-        // FINISH1105 (user): Multi Camera's composite waits for a yes, with the originals already in Photos. A Horizon
-        // take is excepted: its leveled copies are what reach Photos, and holding them back would save nothing.
-        // VIDLIVE1112 (user: no question for a look): a plain Video take is never asked about its look.
-        let multiCamFinishWanted = originalsOnly && correctedVideoURLs == nil && (lutEffect || hud != nil || regionalLUTSnapshot?.hasEffect == true
-            || activeSoftwareApertureFNumber != nil || dualPreviewConfigurationSnapshot?.mode == .pictureInPicture)
-        let awaitsFinishApproval = multiCamFinishWanted
-        let dropsFinish = originalsOnly && !awaitsFinishApproval
-        let compositesPiP = !dropsFinish && dualPreviewConfigurationSnapshot?.mode == .pictureInPicture
-        // DALIVE1107: a live-graded Dual Aspect still saves only its two crops in Processed (OUTDEF1102).
-        let keepsEveryOriginal = ((lutBakedLive && sharedPlan == nil) || originalsOnly) && correctedVideoURLs == nil
+        // POLICYPKG1112: LITE1103 / VIDLIVE1112 / FINISH1105 / DALIVE1107 — what the take saves and still renders is
+        // decided by `RecordedTakeSavePlan` (CameraModesKit) from these facts.
+        let savePlan = RecordedTakeSavePlan(.init(
+            usesMultiCam: recordingUsesMultiCam, hasRealtimeComposition: realtimeCompositionURL != nil,
+            framesGradedLive: framesGradedLive,
+            lookHasEffect: colorEffectSnapshot.item.map { !$0.hasNoEffect && !$0.isIdentity } == true,
+            lookIntensity: colorEffectSnapshot.intensity, hasCorrectedVideos: correctedVideoURLs != nil,
+            hasHUD: hud != nil, regionalLUTHasEffect: regionalLUTSnapshot?.hasEffect == true,
+            hasSoftwareAperture: activeSoftwareApertureFNumber != nil,
+            isPictureInPicture: dualPreviewConfigurationSnapshot?.mode == .pictureInPicture,
+            lutBakedLive: lutBakedLive, hasSharedDualAspectPlan: sharedPlan != nil))
+        let originalsOnly = savePlan.originalsOnly
+        let awaitsFinishApproval = savePlan.awaitsFinishApproval
+        let dropsFinish = savePlan.dropsFinish
+        let compositesPiP = savePlan.compositesPiP
+        let keepsEveryOriginal = savePlan.keepsEveryOriginal
         let job = DeferredCaptureJob(
             directory: directory, originalVideoURLs: originals,
             correctedVideoURLs: correctedVideoURLs,
@@ -321,7 +320,7 @@ extension CameraCaptureController {
             lutIntensity: colorEffectSnapshot.intensity,
             lutBakedLive: lutBakedLive,
             // OUTDEF1103: an approved composite grades in its one encode.
-            compositesLUTInPiP: multiCamFinishWanted && compositesPiP && lutEffect,
+            compositesLUTInPiP: savePlan.compositesLUTInPiP,
             softwareApertureFNumber: dropsFinish ? nil : activeSoftwareApertureFNumber,
             // OUTDEF1102: one rule in every mode, including Cinematic (replaces CINSAVE1031). A Horizon copy
             // counts as processing, so its untouched original follows the setting too.

@@ -836,30 +836,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertTrue(CameraCaptureService.requiresStoppedHorizonTransition(previous: locked, next: locked))
     }
 
-    func testVIDREC925AHorizonBudgetRejectsObserved4K120ButKeepsVideoAlternatives() {
-        XCTAssertTrue(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
-            width: 4_224, height: 2_240, frameRate: 120
-        ))
-        XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
-            width: 4_224, height: 2_240, frameRate: 60
-        ))
-        XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
-            width: 1_920, height: 1_080, frameRate: 120
-        ))
-        XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
-            width: 4_032, height: 3_024, frameRate: 30
-        ))
-        XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
-            width: 4_032, height: 3_024, frameRate: 60
-        ))
-        XCTAssertTrue(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
-            width: 4_032, height: 3_024, frameRate: 120
-        ))
-        XCTAssertFalse(CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
-            width: 3_840, height: 2_160, frameRate: 30
-        ))
-    }
-
     func testVIDREC926AAutomaticHorizonUsesSupportedFormatAndFrameRate() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video

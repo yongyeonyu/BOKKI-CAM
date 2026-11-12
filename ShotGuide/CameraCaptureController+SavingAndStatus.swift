@@ -738,7 +738,7 @@ extension CameraCaptureController {
         resourceHistory.removeAll { $0.timestamp < cutoff }
     }
 
-    func handleDualResourcePressure(memoryWarning: Bool) {
+    private func handleDualResourcePressure(memoryWarning: Bool) {
         CameraDiagnostics.shared.refreshRuntimeResourceState()
         refreshResourceHealth()
         let criticalWarning = resourceHealth.shouldPresentWarning
@@ -854,7 +854,7 @@ extension CameraCaptureController {
     /// session, and the cycle ran until "Camera did not start" / AVError -11800 (-12780).
     /// No untracked session may run: stop it as soon as it starts or resumes. Dual Aspect owns a
     /// session this controller does not name, so it is left alone while that graph is active.
-    func stopStrayCaptureSession(_ object: Any?, trigger: String) {
+    private func stopStrayCaptureSession(_ object: Any?, trigger: String) {
         // GRIDNIGHT1112: in camera-restricted mode (MDMUIX1001, hosted tests) this app runs no session of its own, so
         // there is nothing to protect; a test's own capture service must not be stopped as stray. Debug builds only.
         guard !LaunchArguments.has(.uiTestCameraRestricted) else { return }
@@ -882,7 +882,7 @@ extension CameraCaptureController {
         }
     }
 
-    func sessionName(for object: Any?) -> String {
+    private func sessionName(for object: Any?) -> String {
         if let session = object as? AVCaptureSession {
             if session === multiPhotoCaptureService.session { return "multi_photo" }
             if session === dualPreviewSession { return "multicam" }
@@ -1054,7 +1054,7 @@ extension CameraCaptureController {
         refreshMultiPhotoPreparedResolutions()
     }
 
-    func refreshMultiPhotoPreparedResolutions() {
+    private func refreshMultiPhotoPreparedResolutions() {
         multiPhotoPreparedResolutions = Dictionary(uniqueKeysWithValues: multiPhotoRoles.compactMap { role in
             let requested = multiPhotoResolution(for: role)
             guard let size = multiPhotoCaptureService.plannedPhotoDimensions(
@@ -1066,7 +1066,7 @@ extension CameraCaptureController {
         })
     }
 
-    func isCurrentOrientationApplication(
+    private func isCurrentOrientationApplication(
         _ state: CameraOrientationState,
         physicalOrientation: CameraPhysicalOrientation
     ) -> Bool {
@@ -1365,7 +1365,7 @@ extension CameraCaptureController {
         }
     }
 
-    func effectiveInterfaceOrientation(
+    private func effectiveInterfaceOrientation(
         preferredOrientation: CameraInterfaceOrientation? = nil
     ) -> CameraInterfaceOrientation {
         if let preferredOrientation {

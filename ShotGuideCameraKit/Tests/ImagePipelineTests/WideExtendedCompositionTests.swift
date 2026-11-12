@@ -226,11 +226,11 @@ final class WideExtendedCompositionTests: XCTestCase {
             "take-ultra": try jpeg(try makeUltraWide())
         ]
         XCTAssertThrowsError(try core.process(
-            take: makeTake(skewMilliseconds: 501), dataByAssetID: data, calibration: nil, outputFormat: .jpeg
+            take: makeTake(skewMilliseconds: 1501), dataByAssetID: data, calibration: nil, outputFormat: .jpeg
         )) { error in
             XCTAssertEqual(
                 error as? WideExtendedCompositionError,
-                .blocked("wide_extended_capture_skew_ms=501")
+                .blocked("wide_extended_capture_skew_ms=1501")
             )
         }
         XCTAssertThrowsError(try core.process(

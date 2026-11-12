@@ -1613,13 +1613,13 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     /// capture graph and the preview policy both read this one property, so they cannot
     /// disagree about which route the take uses.
     var sharesHighRateMovieData: Bool {
-        // SAVEHW1101: a take the GPU grades live is written from the data output, whatever its format.
-        if liveLUTRecording, singleCameraMode == .video || singleCameraMode == .dualAspect,   // DALIVE1107
-           !horizonLockMode.isEnabled, timeLapseIntervalSeconds == 0 { return true }
+        // POLICYPKG1112: the rule (SAVEHW1101 live grade, DALIVE1107, shared high-rate writer) is
+        // `VideoRecordingOutputPolicy` in VideoModes.
         let landscapeCropRatio = forcesLandscapeVideoOutput
             ? VideoFramingGeometry.landscapeRatio(aspectRatio)
             : VideoFramingGeometry.videoAspectCropRatio(for: aspectRatio)
-        return VideoModeStabilizationPolicy.requiresSharedHighRateMovieData(
+        return VideoRecordingOutputPolicy.sharesHighRateMovieData(
+            liveLUTRecording: liveLUTRecording,
             mode: singleCameraMode,
             horizonLockEnabled: horizonLockMode.isEnabled,
             timeLapseIntervalSeconds: timeLapseIntervalSeconds,

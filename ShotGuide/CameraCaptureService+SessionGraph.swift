@@ -469,7 +469,7 @@ extension CameraCaptureService {
     /// block — `stopRunning` throws there and aborted the app on portrait back→front after
     /// REVTOP1027 (C9) started batching this update. A caller that opens the block stops the
     /// session first with this predicate and restarts it after its commit.
-    func videoDataOutputChangeNeedsStoppedSession() -> Bool {
+    private func videoDataOutputChangeNeedsStoppedSession() -> Bool {
         isConfigured && session.isRunning
             && session.outputs.contains(where: { $0 === videoDataOutput }) != requiresVideoDataOutput(for: currentSettings)
             && currentSettings.mode.isPhotoMode && currentSettings.position == .front
@@ -592,7 +592,7 @@ extension CameraCaptureService {
         }
     }
 
-    func requiresVideoDataOutput(for settings: ShotGuideCaptureSettings) -> Bool {
+    private func requiresVideoDataOutput(for settings: ShotGuideCaptureSettings) -> Bool {
         videoFrameSink != nil || timeLapseRecorder != nil || usesSharedHighRateMovieData(for: settings)
             || ((settings.singleCameraMode == .video || settings.mode == .cinematic) && settings.horizonLockMode.isEnabled)
             || (settings.mode.isPhotoMode && settings.horizonLockMode.isEnabled)
@@ -653,7 +653,7 @@ extension CameraCaptureService {
         )
     }
 
-    func updatePreviewDepthOutput() {
+    private func updatePreviewDepthOutput() {
         previewDepthOutputUpdateRequestedCount &+= 1
         guard isConfigured, let device = currentVideoInput?.device else {
             previewDepthOutputUpdateNoOpCount &+= 1
@@ -696,7 +696,7 @@ extension CameraCaptureService {
     /// LIDAR1024T: the same facts on both outcomes so a field report can be compared against a
     /// healthy start. Without them "has no depth sensor" cannot be told apart from "the format
     /// that is active right now has no depth formats".
-    func previewDepthFacts(
+    private func previewDepthFacts(
         device: AVCaptureDevice,
         requestedFrameRate: Double
     ) -> [String: String] {
@@ -717,7 +717,7 @@ extension CameraCaptureService {
         ]
     }
 
-    func configurePreviewDepthOutput(
+    private func configurePreviewDepthOutput(
         for settings: ShotGuideCaptureSettings,
         device: AVCaptureDevice
     ) {
@@ -818,7 +818,7 @@ extension CameraCaptureService {
         ]) { _, new in new })
     }
 
-    func preferredPreviewDepthFormat(
+    private func preferredPreviewDepthFormat(
         for videoFormat: AVCaptureDevice.Format,
         requestedFrameRate: Double
     ) -> AVCaptureDevice.Format? {
@@ -861,7 +861,7 @@ extension CameraCaptureService {
     /// configured inside the session transaction because several of these
     /// switches rebuild the photo pipeline and can otherwise interrupt the
     /// live preview.
-    func configurePhotoQualityPipeline(for settings: ShotGuideCaptureSettings) {
+    private func configurePhotoQualityPipeline(for settings: ShotGuideCaptureSettings) {
         let usesProcessedPhoto = settings.photoCodec != .raw
         let policy = CameraQualityPolicy.decision(requested: .maximum)
         let plan = StillPhotoOutputQualityPlan.resolve(facts: .init(
@@ -1324,7 +1324,7 @@ extension CameraCaptureService {
     /// buffers were tagged/encoded as SDR. Select HLG BT.2020 when HDR is active
     /// and the format supports it, otherwise the widest SDR space (P3_D65),
     /// always falling back to sRGB.
-    func applyColorSpace(to device: AVCaptureDevice, settings: ShotGuideCaptureSettings) {
+    private func applyColorSpace(to device: AVCaptureDevice, settings: ShotGuideCaptureSettings) {
         let supported = device.activeFormat.supportedColorSpaces
         guard !supported.isEmpty else {
             let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)

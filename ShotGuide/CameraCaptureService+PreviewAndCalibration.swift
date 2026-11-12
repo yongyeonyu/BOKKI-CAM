@@ -701,7 +701,7 @@ extension CameraCaptureService {
     // foreground active, or another client still holds the camera) usually becomes usable
     // within a second or two. Wait that long instead of failing at once; the controller
     // retries the same settings if the grace runs out.
-    func waitForRunningSession(
+    private func waitForRunningSession(
         phase: String,
         mode: CameraMode,
         checkpoint: @escaping @Sendable () async throws -> Void
@@ -966,10 +966,11 @@ extension CameraCaptureService {
     /// stabilization. GRIDNIGHT1112: a take written from the data output (4:3 crop, live grade:
     /// `sharesHighRateMovieData`) has no movie output; reading that one gave no mode (-99) and an empty Action readback.
     func recordingOutput(for settings: ShotGuideCaptureSettings) -> AVCaptureOutput {
-        let usesDataOutput = settings.mode == .timeLapse || settings.timeLapseIntervalSeconds > 0
-            || (settings.singleCameraMode == .video && settings.horizonLockMode.isEnabled)
-            || settings.sharesHighRateMovieData
-        return usesDataOutput ? videoDataOutput : movieOutput
+        VideoRecordingOutputPolicy.recordsFromVideoDataOutput(
+            mode: settings.mode, singleCameraMode: settings.singleCameraMode,
+            horizonLockEnabled: settings.horizonLockMode.isEnabled,
+            timeLapseIntervalSeconds: settings.timeLapseIntervalSeconds,
+            sharesHighRateMovieData: settings.sharesHighRateMovieData) ? videoDataOutput : movieOutput
     }
 
     func refreshedActiveCapability() -> CaptureCapability {
@@ -1410,7 +1411,7 @@ extension CameraCaptureService {
         // Keep the observed high-frame-rate hardware overage out of the graph.
         // Full-sensor 4:3 formats use the data-output-only Horizon graph and
         // must not be rejected solely because their pixel count exceeds 4K.
-        if Self.exceedsObservedHorizonLockHardwareBudget(
+        if HorizonLockHardwareBudgetPolicy.exceedsObservedBudget(
             width: Int(dimensions.width),
             height: Int(dimensions.height),
             frameRate: requestedFrameRate

@@ -314,7 +314,7 @@ extension CameraCaptureController {
         audioWaveformTelemetrySnapshotCount = 0
     }
 
-    static func audioWaveformRole(for snapshot: AudioWaveformSnapshot) -> String {
+    private static func audioWaveformRole(for snapshot: AudioWaveformSnapshot) -> String {
         let route = snapshot.routeID.lowercased()
         if route.contains("front") { return "front" }
         if route.contains("back") { return "back" }
@@ -474,7 +474,7 @@ extension CameraCaptureController {
     /// profile keeps everything else (formats, effects), but these values follow the user across modes.
     /// Values a mode cannot use are ignored by that mode's own pipeline (for example analysis tools in
     /// the multi-sensor modes, or Action stabilization outside video).
-    func carryTopBarSettings(from current: ShotGuideCaptureSettings, into target: inout ShotGuideCaptureSettings) {
+    private func carryTopBarSettings(from current: ShotGuideCaptureSettings, into target: inout ShotGuideCaptureSettings) {
         target.histogramEnabled = current.histogramEnabled
         target.zebraEnabled = current.zebraEnabled
         target.focusPeakingEnabled = current.focusPeakingEnabled
@@ -951,7 +951,7 @@ extension CameraCaptureController {
         horizonLockPreflightTask = nil
     }
 
-    func applyValidatedSettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool) {
+    private func applyValidatedSettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool) {
         let updated = updated.enforcingAudioPolicy()
         // FMTARG1110: the aspect is not in any format event; an explicit 16:9 request came back 4:3 on iPhone 11.
         if updated.aspectRatio != settings.aspectRatio || updated.videoResolution != settings.videoResolution {

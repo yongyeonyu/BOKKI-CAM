@@ -285,7 +285,7 @@ extension DeferredPhotoProcessing {
 
     /// REVTOP1027: the one job loop behind `processPending` and `processPendingPriority`;
     /// the two differ only in whether composition outputs count toward completion.
-    func processPendingJobs(includeComposition: Bool) async -> Bool {
+    private func processPendingJobs(includeComposition: Bool) async -> Bool {
         migrateLegacyJobsIfNeeded()
         guard let directories = jobDirectories() else { return true }
 
@@ -430,7 +430,7 @@ extension DeferredPhotoProcessing {
         }
     }
 
-    func resolveMissingLUT(
+    private func resolveMissingLUT(
         _ job: inout DeferredPhotoJob,
         at directory: URL
     ) async -> Bool {
@@ -848,7 +848,7 @@ extension DeferredPhotoProcessing {
         try await saveOutputs(&job, at: directory)
     }
 
-    func processPairedVideo(
+    private func processPairedVideo(
         sourceURL: URL,
         destinationPath: String,
         directory: URL,
@@ -1093,7 +1093,7 @@ extension DeferredPhotoProcessing {
         }
     }
 
-    func processPendingJob(
+    private func processPendingJob(
         jobID: String,
         at directory: URL,
         includeComposition: Bool,

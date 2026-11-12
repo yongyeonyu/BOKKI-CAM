@@ -70,6 +70,15 @@ public enum PhotoRasterGeometry {
 
 /// Pixel geometry shared by live framing readback and saved-video cropping.
 public enum VideoFramingGeometry {
+    /// POLICYPKG1112: true when the sensor format already has the aspect (orientation-independent, 1% tolerance).
+    /// `landscapeRatio` is long side over short side (16:9 and 9:16 are both 16/9); `nil` is an aspect no sensor
+    /// format has (1:1).
+    public static func isNativeAspect(width: Int, height: Int, landscapeRatio: Double?) -> Bool {
+        guard width > 0, height > 0, let target = landscapeRatio else { return false }
+        let ratio = Double(max(width, height)) / Double(min(width, height))
+        return abs(ratio - target) < 0.01 * target
+    }
+
     /// Returns an even-sized center crop inside the source raster; it never upscales.
     public static func croppedSize(source: CGSize, ratio: CGFloat) -> CGSize {
         guard source.width.isFinite, source.height.isFinite, ratio.isFinite,

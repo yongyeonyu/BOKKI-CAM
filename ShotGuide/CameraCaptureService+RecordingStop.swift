@@ -33,7 +33,7 @@ extension CameraCaptureService {
         airPodsVideoOrigin = audioHostSeconds(pts.seconds)
     }
 
-    func drainCaptureCallbackQueue(_ queue: DispatchQueue) async {
+    private func drainCaptureCallbackQueue(_ queue: DispatchQueue) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             queue.async {
                 continuation.resume()
@@ -637,7 +637,7 @@ extension CameraCaptureService {
         ])
     }
 
-    static func validateRecordingTrackReadback(
+    private static func validateRecordingTrackReadback(
         at url: URL,
         expectsAudio: Bool
     ) async throws -> [String: String] {
@@ -724,7 +724,7 @@ extension CameraCaptureService {
         }
     }
 
-    func retimedVideoResult(_ result: CaptureResult) async throws -> CaptureResult {
+    private func retimedVideoResult(_ result: CaptureResult) async throws -> CaptureResult {
         guard let sourceURL = result.fileURL else { return result }
         let asset = AVURLAsset(url: sourceURL)
         let duration = try await asset.load(.duration)
@@ -792,7 +792,7 @@ extension CameraCaptureService {
         )
     }
 
-    func cinematicValidatedResult(_ result: CaptureResult) async -> CaptureResult {
+    private func cinematicValidatedResult(_ result: CaptureResult) async -> CaptureResult {
         guard let fileURL = result.fileURL else { return result }
         var metadata = result.metadata
         do {
@@ -1340,7 +1340,7 @@ extension CameraCaptureService {
     // ACTLAT1006: an optional preview must not trigger the Enhanced-audio
     // single-input fallback. Retire an invalid graph and retry the same capture
     // settings and session family once with only that preview branch excluded.
-    func configureSessionGraphPreservingRecording(
+    private func configureSessionGraphPreservingRecording(
         for settings: ShotGuideCaptureSettings, preparesRecording: Bool,
         horizonSupportResolution: HorizonLockSupportResolution
     ) throws {

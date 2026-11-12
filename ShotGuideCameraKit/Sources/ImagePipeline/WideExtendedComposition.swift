@@ -272,12 +272,12 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         ))
         // (4) Ultra-wide colour and exposure follow the wide.
         let gains = registration.gains
-        stretched = stretched.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: CGFloat(gains.red), y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: CGFloat(gains.green), z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(gains.blue), w: 0),
-            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)
-        ])
+        // WIDEBIG1112 (iPhone 11 Pro, 11/12): one gain for the whole frame left the wide as a bright box. The
+        // ultra-wide was far darker than the wide and darker still towards its edges, and the clamp (0.65…1.55)
+        // could not close the gap. The gain is now a smooth map: wide over ultra-wide where they overlap, both
+        // blurred so detail and parallax do not print through, held at its edge value outside the overlap. The
+        // two pictures then meet at the same brightness all along the seam.
+        stretched = Self.locallyMatched(stretched, to: placedWide, overlap: wideRect, fallback: gains)
 
         // (5)/(6) Feathered edge inside the wide; wider when the registration is not trusted.
         let fraction = usedRegistration ? options.featherFraction : options.lowConfidenceFeatherFraction
@@ -776,6 +776,65 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         let mean = raster.luminance.reduce(0, +) / Float(raster.luminance.count)
         let deviation = raster.luminance.reduce(Float(0)) { $0 + abs($1 - mean) }
         return Double(deviation / Float(raster.luminance.count))
+    }
+
+    /// The ultra-wide multiplied by a smooth gain map so it meets `wide` at the same brightness and colour over
+    /// `overlap`. Falls back to the per-channel `fallback` gains when the map cannot be built.
+    static func locallyMatched(
+        _ ultraWide: CIImage,
+        to wide: CIImage,
+        overlap: CGRect,
+        fallback: (red: Double, green: Double, blue: Double)
+    ) -> CIImage {
+        func uniform(_ image: CIImage) -> CIImage {
+            image.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: CGFloat(fallback.red), y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: CGFloat(fallback.green), z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(fallback.blue), w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)
+            ])
+        }
+        let short = min(overlap.width, overlap.height)
+        guard short >= 16, !ultraWide.extent.isInfinite, ultraWide.extent.contains(overlap.insetBy(dx: 1, dy: 1)) else {
+            return uniform(ultraWide)
+        }
+        // Low frequencies only: about a sixth of the overlap's short side.
+        let sigma = Double(short) / 6
+        func smooth(_ image: CIImage) -> CIImage {
+            image.cropped(to: overlap).clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: sigma])
+                .cropped(to: overlap)
+        }
+        // A small floor keeps deep shadow from producing a huge ratio.
+        func floored(_ image: CIImage) -> CIImage {
+            image.applyingFilter("CIColorMatrix", parameters: ["inputBiasVector": CIVector(x: 0.004, y: 0.004, z: 0.004, w: 0)])
+        }
+        // CIDivideBlendMode gives background / source and clamps the result to 1, so a gain above 1 cannot be held
+        // in one map. Two maps, each at most 1: `darken` = wide / ultra-wide (where the ultra-wide is brighter) and
+        // `lift` = ultra-wide / wide (where it is darker); the picture is multiplied by the first and divided by
+        // the second. `lift` is floored at 1/3, so nothing is brightened more than three times.
+        let smoothWide = floored(smooth(wide)), smoothUltra = floored(smooth(ultraWide))
+        func extended(_ map: CIImage) -> CIImage {
+            // Outside the overlap a map keeps the value it has on the overlap's edge, softened once more.
+            map.cropped(to: overlap).clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: sigma / 2])
+                .cropped(to: ultraWide.extent)
+        }
+        let darken = extended(smoothUltra.applyingFilter("CIDivideBlendMode", parameters: [
+            kCIInputBackgroundImageKey: smoothWide
+        ]).applyingFilter("CIColorClamp", parameters: [
+            "inputMinComponents": CIVector(x: 0.33, y: 0.33, z: 0.33, w: 1),
+            "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
+        ]))
+        let lift = extended(smoothWide.applyingFilter("CIDivideBlendMode", parameters: [
+            kCIInputBackgroundImageKey: smoothUltra
+        ]).applyingFilter("CIColorClamp", parameters: [
+            "inputMinComponents": CIVector(x: 0.33, y: 0.33, z: 0.33, w: 1),
+            "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
+        ]))
+        let darkened = ultraWide.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: darken])
+        return lift.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: darkened])
+            .cropped(to: ultraWide.extent)
     }
 
     /// Per-channel gain that takes the ultra-wide's overlap to the wide's, clamped like MultiPhotoCompositionProcessor.

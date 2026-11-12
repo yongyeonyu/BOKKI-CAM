@@ -163,7 +163,7 @@ extension CameraControlsView {
     }
 
     // Status items that stay in the action-menu capsule.
-    var topStatusGroup: some View {
+    private var topStatusGroup: some View {
         HStack(alignment: .center, spacing: 4) {
             if isCaptureReady {
                 captureReadyIndicator
@@ -173,7 +173,7 @@ extension CameraControlsView {
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    var resourceStatusButton: some View {
+    private var resourceStatusButton: some View {
         Button(action: onResourceStatus) {
             Image(systemName: resourceHealth.statusSymbolName)
                 .font(.system(size: 14, weight: .semibold))
@@ -189,7 +189,7 @@ extension CameraControlsView {
         .accessibilityValue(resourceHealth.accessibilityValue)
     }
 
-    var captureReadyIndicator: some View {
+    private var captureReadyIndicator: some View {
         Circle()
             .fill(Color.green)
             .frame(width: 8, height: 8)
@@ -200,7 +200,7 @@ extension CameraControlsView {
     }
 
     @ViewBuilder
-    var captureFormatReadback: some View {
+    private var captureFormatReadback: some View {
         if mode.requiresVideoRecording && settings.usesMultiCamSession {
             dualVideoSummaryControl
         } else {
@@ -210,7 +210,7 @@ extension CameraControlsView {
 
     // RESROW1003: compact bottom readback of resolution (video adds FPS).
     // Values are still changed from the settings panel.
-    var singleCameraFormatChip: some View {
+    private var singleCameraFormatChip: some View {
         let isVideo = mode.requiresVideoRecording && !settings.usesMultiCamSession
         let base: String = isVideo
             ? "\(currentVideoResolutionTitle) · \(currentVideoFrameRateTitle)"
@@ -230,7 +230,7 @@ extension CameraControlsView {
     /// Save format, its own capsule left of the notch/Island (FMTLEFT1101). Video picks the movie container (MP4/MOV);
     /// photo picks HEIC/PNG/JPG/RAW. The codec (HEVC/H.264) stays in the settings menu.
     @ViewBuilder
-    var topFormatTrailingControl: some View {
+    private var topFormatTrailingControl: some View {
         if mode.requiresVideoRecording {
             // All video-recording modes (video, creator, multi-camera) share the container choice.
             let container: CaptureVideoContainer = settings.videoCodec == .proRes422 ? .mov : settings.videoContainer
@@ -257,14 +257,14 @@ extension CameraControlsView {
         }
     }
 
-    func selectPhotoSaveFormat(codec: CapturePhotoCodec, png: Bool) {
+    private func selectPhotoSaveFormat(codec: CapturePhotoCodec, png: Bool) {
         settings.photoCodec = codec
         settings.photoPNGChoice = png
         notifySettingsChanged()
     }
 
     @ViewBuilder
-    var topFormatLeadingCapsule: some View {
+    private var topFormatLeadingCapsule: some View {
         if mode.requiresVideoRecording || mode.isPhotoMode {
             topFormatTrailingControl
                 .padding(.horizontal, CameraUIControlMetrics.trailingStatusHorizontalPadding)
@@ -274,7 +274,7 @@ extension CameraControlsView {
         }
     }
 
-    func saveFormatMenu<Items: View>(title: String, @ViewBuilder items: () -> Items) -> some View {
+    private func saveFormatMenu<Items: View>(title: String, @ViewBuilder items: () -> Items) -> some View {
         Menu {
             items()
         } label: {
@@ -294,7 +294,7 @@ extension CameraControlsView {
         .accessibilityIdentifier("shotguide.camera.formatTrailing")
     }
 
-    var dualVideoSummaryControl: some View {
+    private var dualVideoSummaryControl: some View {
         VStack(alignment: .center, spacing: 1) {
             Text(dualVideoSummaryLine(for: .front))
             Text(dualVideoSummaryLine(for: .back))
@@ -312,7 +312,7 @@ extension CameraControlsView {
         )
     }
 
-    func dualVideoSummaryLine(for side: DualCaptureCameraSide) -> String {
+    private func dualVideoSummaryLine(for side: DualCaptureCameraSide) -> String {
         // Short F / R labels distinguish both streams in the bottom readback.
         let title = side == .front ? "F" : "R"
         let pane: MultiCamPreviewPane = side == .front ? .front : .back
@@ -346,23 +346,23 @@ extension CameraControlsView {
         )
     }
 
-    func dualResolution(for side: DualCaptureCameraSide) -> CaptureVideoResolution {
+    private func dualResolution(for side: DualCaptureCameraSide) -> CaptureVideoResolution {
         side == .front ? settings.dualFrontVideoResolution : settings.dualBackVideoResolution
     }
 
-    func dualFrameRate(for side: DualCaptureCameraSide) -> Double {
+    private func dualFrameRate(for side: DualCaptureCameraSide) -> Double {
         side == .front ? settings.dualFrontFrameRate : settings.dualBackFrameRate
     }
 
-    func appliedDualResolution(for side: DualCaptureCameraSide) -> CaptureVideoResolution? {
+    private func appliedDualResolution(for side: DualCaptureCameraSide) -> CaptureVideoResolution? {
         appliedDualVideoConfiguration?.applied.resolution(for: side)
     }
 
-    func appliedDualFrameRate(for side: DualCaptureCameraSide) -> Double? {
+    private func appliedDualFrameRate(for side: DualCaptureCameraSide) -> Double? {
         appliedDualVideoConfiguration?.applied.frameRate(for: side)
     }
 
-    func dualResolutionTitle(for side: DualCaptureCameraSide) -> String {
+    private func dualResolutionTitle(for side: DualCaptureCameraSide) -> String {
         let requested = videoResolutionLabel(dualResolution(for: side))
         guard let applied = appliedDualResolution(for: side), applied != dualResolution(for: side) else {
             return requested
@@ -370,7 +370,7 @@ extension CameraControlsView {
         return "\(requested) → \(videoResolutionLabel(applied))"
     }
 
-    func dualFrameRateTitle(for side: DualCaptureCameraSide) -> String {
+    private func dualFrameRateTitle(for side: DualCaptureCameraSide) -> String {
         let requested = Int(dualFrameRate(for: side))
         guard let applied = appliedDualFrameRate(for: side), abs(applied - dualFrameRate(for: side)) > 0.1 else {
             return "\(requested)"
@@ -380,7 +380,7 @@ extension CameraControlsView {
 
     /// GRIDSLOW1111 / GRIDINVIEW1112: the open state lives in `CameraGridMenuState`, read only by the button and the menu
     /// layer, so opening the menu does not re-evaluate this whole controls view.
-    var gridSelectionPopoverButton: some View {
+    private var gridSelectionPopoverButton: some View {
         CameraGridMenuButton(
             state: gridMenu,
             symbolName: gridSelectionSymbolName,
@@ -390,7 +390,7 @@ extension CameraControlsView {
         )
     }
 
-    var aperturePopoverButton: some View {
+    private var aperturePopoverButton: some View {
         CameraLiveApertureButton(settings: $settings, isPresented: $isAperturePopoverPresented,
             isRecording: isRecording, capability: capability,
             editingBinding: mode == .cinematic ? cinematicApertureBinding : softwareApertureBinding,
@@ -429,7 +429,7 @@ extension CameraControlsView {
         candidate.zoomFactor = target.minimumZoomFactor
     }
 
-    var topActionCapsule: some View {
+    private var topActionCapsule: some View {
         // Keep the same top-bar slots across modes. Cinematic uses the inactive
         // Live Photo slot for aperture, so adding it does not crowd other controls.
         return EvenlySpacedFittingRow {
@@ -882,7 +882,7 @@ extension CameraControlsView {
         .accessibilityIdentifier("shotguide.camera.captureInfoRow")
     }
 
-    var videoFormatControls: some View {
+    private var videoFormatControls: some View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 settingMenu(title: cameraUIString("camera.menu.codec"), value: currentVideoCodecTitle) {
@@ -900,7 +900,7 @@ extension CameraControlsView {
         .disabled(isRecording)
     }
 
-    var multiCamOptionControls: some View {
+    private var multiCamOptionControls: some View {
         VStack(spacing: 10) {
             settingMenu(
                 title: cameraUIString("camera.output.audioFiles"),
@@ -1001,7 +1001,7 @@ extension CameraControlsView {
     /// UXOPT1024S: 흐리게만 두면 "고장"으로 읽힌다. 적용되지 않는 이유를 한 줄로 적는다
     /// (MCOPT82901). 사유는 섹션마다 다르므로 호출부가 넘긴다 — 기본값을 두면
     /// 엉뚱한 사유가 조용히 붙는다.
-    func panelSection<Content: View>(
+    private func panelSection<Content: View>(
         _ title: String, enabled: Bool, reason: String, @ViewBuilder content: () -> Content
     ) -> some View {
         let status = enabled ? BokkiControlStatus.enabled : .unsupported(reason)
@@ -1024,7 +1024,7 @@ extension CameraControlsView {
         .accessibilityElement(children: .contain)
     }
 
-    var proControls: some View {
+    private var proControls: some View {
         VStack(spacing: 10) {
             VStack(spacing: 8) {
                 // UIMIN1018A: exposure mode lives in the top-bar EV control.

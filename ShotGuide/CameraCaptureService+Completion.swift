@@ -317,12 +317,12 @@ extension CameraCaptureService {
         )
     }
 
-    static func lidarDevice(id: String) -> AVCaptureDevice? {
+    private static func lidarDevice(id: String) -> AVCaptureDevice? {
         CameraHardwareDiscovery.discoverVideoDevices(position: .back, deviceTypes: [.builtInLiDARDepthCamera])
             .first { $0.uniqueID == id }
     }
 
-    func automaticVideoDevice(
+    private func automaticVideoDevice(
         for settings: ShotGuideCaptureSettings,
         defaultDevice: AVCaptureDevice,
         candidates: [AVCaptureDevice]
@@ -392,7 +392,7 @@ extension CameraCaptureService {
     /// format that also reports a variable aperture; otherwise the previous device stands.
     /// The LiDAR depth camera when it has a depth-capable format with a variable aperture.
     /// `SingleCameraDeviceSelectionPolicy` decides when back Portrait asks (wide framing only).
-    func portraitVariableApertureDepthDevice(
+    private func portraitVariableApertureDepthDevice(
         for settings: ShotGuideCaptureSettings
     ) -> AVCaptureDevice? {
         guard #available(iOS 27, *) else { return nil }
@@ -434,7 +434,7 @@ extension CameraCaptureService {
 
     /// DPTMON1018B/C/VIDNR1018B: the LiDAR depth camera for the depth monitor. Video keeps its
     /// native MovieFileOutput recording there, so it needs the requested format on that device.
-    func depthMonitorLiDARDevice(
+    private func depthMonitorLiDARDevice(
         for settings: ShotGuideCaptureSettings,
         requiresExactVideoFormat: Bool
     ) -> AVCaptureDevice? {

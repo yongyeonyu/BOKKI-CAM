@@ -158,7 +158,7 @@ extension DeferredCaptureProcessing {
         return job
     }
 
-    func exportAirPodsWAV(video: URL, plan: AirPodsMovieAudioPlan, capturedAt: Date) async {
+    private func exportAirPodsWAV(video: URL, plan: AirPodsMovieAudioPlan, capturedAt: Date) async {
         do {
             let documents = try fileManager.url(for: .documentDirectory, in: .userDomainMask,
                                                 appropriateFor: nil, create: true)
@@ -373,7 +373,7 @@ extension DeferredCaptureProcessing {
         return (job, targets)
     }
 
-    func processSharedDualAspect(
+    private func processSharedDualAspect(
         _ plan: PendingDualAspectProcessingPlan,
         sourceURL: URL,
         job initialJob: DeferredCaptureJob
@@ -456,7 +456,7 @@ extension DeferredCaptureProcessing {
         )
     }
 
-    func processIndependentDualAspect(
+    private func processIndependentDualAspect(
         _ configuration: DualAspectPreviewConfiguration,
         sourceTargets: [VideoTarget],
         job initialJob: DeferredCaptureJob,
@@ -968,7 +968,7 @@ extension DeferredCaptureProcessing {
         return (job, resultTargets)
     }
 
-    func videoResourcePlan(targets: [VideoTarget], composition: Bool = false) async -> MediaProcessingResourcePlan {
+    private func videoResourcePlan(targets: [VideoTarget], composition: Bool = false) async -> MediaProcessingResourcePlan {
         var pixels: UInt64 = 0
         for target in targets {
             guard let tracks = try? await AVURLAsset(url: target.url).loadTracks(withMediaType: .video),
@@ -1017,7 +1017,7 @@ extension DeferredCaptureProcessing {
         return plan
     }
 
-    func processIndependentLUTTargets(
+    private func processIndependentLUTTargets(
         _ initialJob: DeferredCaptureJob, targets: [VideoTarget], item: CameraLUTItem
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = initialJob
@@ -1142,7 +1142,7 @@ extension DeferredCaptureProcessing {
         }
     }
 
-    func retimeSlowMotion(
+    private func retimeSlowMotion(
         sourceURL: URL,
         outputURL: URL,
         metadataSnapshot: CaptureMetadataSnapshot?

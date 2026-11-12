@@ -278,7 +278,7 @@ extension GuideEditorView {
         ])
     }
 
-    func finishLayoutEditingBeforeModeChange(
+    private func finishLayoutEditingBeforeModeChange(
         to mode: CameraMode,
         reason: String
     ) {
@@ -429,7 +429,7 @@ extension GuideEditorView {
     }
 
     @ViewBuilder
-    func photoModeHorizonCropOverlay(in preview: CGRect) -> some View {
+    private func photoModeHorizonCropOverlay(in preview: CGRect) -> some View {
         if camera.settings.mode == .photo || camera.settings.mode == .portrait,
            camera.settings.photoCodec != .raw,
            !camera.settings.livePhotoEnabled,
@@ -530,7 +530,7 @@ extension GuideEditorView {
         ])
     }
 
-    func reconcileOverlayGridSelection() {
+    private func reconcileOverlayGridSelection() {
         if let overlayGridLoadError {
             CameraDiagnostics.shared.record("overlay_grid_load_failed", fields: [
                 "error": overlayGridLoadError
@@ -554,7 +554,7 @@ extension GuideEditorView {
         ])
     }
 
-    func importOverlayGridPhoto(
+    private func importOverlayGridPhoto(
         _ slot: CameraOverlayGridSlot,
         _ item: PhotosPickerItem
     ) {
@@ -596,14 +596,14 @@ extension GuideEditorView {
 
     // OVLSEP1030: grid popup checkboxes. The slot row shows/hides the whole slot; the Grid and
     // Photo rows show/hide each layer and switch the active slot when they belong to another.
-    func toggleOverlaySlot(_ slot: CameraOverlayGridSlot) {
+    private func toggleOverlaySlot(_ slot: CameraOverlayGridSlot) {
         var updated = camera.settings
         updated.overlayGridSlot = updated.overlayGridSlot == slot ? nil : slot
         camera.applySettings(updated)
         refreshActiveOverlayPhoto()
     }
 
-    func toggleOverlayGridLayer(_ slot: CameraOverlayGridSlot) {
+    private func toggleOverlayGridLayer(_ slot: CameraOverlayGridSlot) {
         var updated = camera.settings
         if updated.overlayGridSlot == slot {
             updated.overlayShowsGrid.toggle()
@@ -615,7 +615,7 @@ extension GuideEditorView {
         refreshActiveOverlayPhoto()
     }
 
-    func toggleOverlayPhotoLayer(_ slot: CameraOverlayGridSlot) {
+    private func toggleOverlayPhotoLayer(_ slot: CameraOverlayGridSlot) {
         var updated = camera.settings
         if updated.overlayGridSlot == slot {
             updated.overlayShowsPhoto.toggle()
@@ -627,7 +627,7 @@ extension GuideEditorView {
         refreshActiveOverlayPhoto()
     }
 
-    func removeOverlayGridPhoto(_ slot: CameraOverlayGridSlot) {
+    private func removeOverlayGridPhoto(_ slot: CameraOverlayGridSlot) {
         do {
             overlayGridPhotoLibrary = try overlayGridPhotoStore.remove(
                 from: slot,
@@ -843,7 +843,7 @@ extension GuideEditorView {
         recordRideHUDLayoutChange()
     }
 
-    func recordRideHUDLayoutChange() {
+    private func recordRideHUDLayoutChange() {
         CameraDiagnostics.shared.record("hud_layout_changed", fields: [
             "mode": camera.settings.mode.rawValue,
             "orientation": camera.cameraOrientationState.interfaceOrientation.rawValue,
@@ -924,7 +924,7 @@ extension GuideEditorView {
         camera.stop()
     }
 
-    func openPhotoLibrary() {
+    private func openPhotoLibrary() {
         camera.lastError = nil
         albumCameraRelease?.cancel()
         albumCameraRelease = nil
@@ -1015,7 +1015,7 @@ extension GuideEditorView {
         }
     }
 
-    func multiPhotoProgressTitle(_ stage: MultiPhotoWorkStage) -> String {
+    private func multiPhotoProgressTitle(_ stage: MultiPhotoWorkStage) -> String {
         switch stage {
         case .capturing: cameraUIString("camera.multiPhoto.progress.capturing")
         case .processing: cameraUIString("camera.multiPhoto.progress.processing")
@@ -1094,7 +1094,7 @@ extension GuideEditorView {
         }
     }
 
-    func cameraStatusView(
+    private func cameraStatusView(
         symbol: String,
         title: String,
         detail: String,

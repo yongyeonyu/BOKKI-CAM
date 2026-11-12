@@ -117,7 +117,7 @@ enum VideoCombinationFormatPolicy {
             for fps in rates where fps.isFinite && fps > 0 && fps <= 240.01
                 && fps >= format.minimumFrameRate - 0.01 && fps <= format.maximumFrameRate + 0.01 {
                 if settings.horizonLockMode.isEnabled,
-                   CameraCaptureService.exceedsObservedHorizonLockHardwareBudget(
+                   HorizonLockHardwareBudgetPolicy.exceedsObservedBudget(
                     width: format.width, height: format.height, frameRate: fps) { continue }
                 let option = DualCaptureVideoOption(resolution: resolution, frameRate: fps,
                                                     width: format.width, height: format.height)
@@ -135,16 +135,15 @@ enum VideoCombinationFormatPolicy {
     }
 
     /// True when the sensor format already has the aspect (orientation-independent, 1% tolerance).
+    /// POLICYPKG1112: the comparison is `VideoFramingGeometry.isNativeAspect` (CameraCore).
     static func isNativeAspect(width: Int, height: Int, aspect: CameraAspectRatio) -> Bool {
-        guard width > 0, height > 0 else { return false }
-        let target: Double
+        let landscapeRatio: Double?
         switch aspect {
-        case .fourByThree: target = 4.0 / 3.0
-        case .sixteenByNine, .nineBySixteen: target = 16.0 / 9.0
-        case .oneByOne: return false
+        case .fourByThree: landscapeRatio = 4.0 / 3.0
+        case .sixteenByNine, .nineBySixteen: landscapeRatio = 16.0 / 9.0
+        case .oneByOne: landscapeRatio = nil
         }
-        let ratio = Double(max(width, height)) / Double(min(width, height))
-        return abs(ratio - target) < 0.01 * target
+        return VideoFramingGeometry.isNativeAspect(width: width, height: height, landscapeRatio: landscapeRatio)
     }
 
     static func selectedPhysicalSensorID(settings: ShotGuideCaptureSettings, capability: CaptureCapability) -> String? {

@@ -194,7 +194,7 @@ extension CameraCaptureController {
         lifecycleTasks.startupRetryAttempts = 0
     }
 
-    func resetStartFailureBudget() {
+    private func resetStartFailureBudget() {
         if startStatus != .idle {
             startStatus = .idle
             CameraDiagnostics.shared.record("camera_start_status_cleared", fields: [
@@ -410,7 +410,7 @@ extension CameraCaptureController {
         startCapture(resourcesAlreadyReset: true, transitionOperation: operation)
     }
 
-    func canWarmReconfigureCapture(
+    private func canWarmReconfigureCapture(
         from source: CaptureGraphSignature,
         to target: CaptureGraphSignature
     ) -> Bool {
@@ -428,7 +428,7 @@ extension CameraCaptureController {
         )
     }
 
-    func warmReconfigureSingleCapture(
+    private func warmReconfigureSingleCapture(
         _ updated: ShotGuideCaptureSettings,
         operation: CaptureTransitionOperation
     ) {
@@ -579,7 +579,7 @@ extension CameraCaptureController {
         }
     }
 
-    func warmReconfigureMultiCamCapture(
+    private func warmReconfigureMultiCamCapture(
         _ updated: ShotGuideCaptureSettings,
         operation: CaptureTransitionOperation
     ) {
@@ -1009,7 +1009,7 @@ extension CameraCaptureController {
         return fields
     }
 
-    func setAirPodsSessionOwnership(_ managed: Bool) async {
+    private func setAirPodsSessionOwnership(_ managed: Bool) async {
         if managed { airPodsOwningGraph = activeCaptureGraph }
         switch airPodsOwningGraph {
         case .single: await captureService.setExternalAudioSessionManaged(managed)
@@ -1020,7 +1020,7 @@ extension CameraCaptureController {
         if !managed { airPodsOwningGraph = .none }
     }
 
-    func prepareAirPodsRecording(settings snapshot: ShotGuideCaptureSettings) async throws -> Bool {
+    private func prepareAirPodsRecording(settings snapshot: ShotGuideCaptureSettings) async throws -> Bool {
         completedAirPodsAudioPlan = nil
         airPodsRecordingStatus = nil
         let audioSession = AVAudioSession.sharedInstance()
@@ -1423,10 +1423,12 @@ extension CameraCaptureController {
                     await multiCamService.setHorizonLiveLUT(liveLUT, intensity: colorEffectSnapshot.intensity)
                     // MULTILUT1103: both sensor files and the composite take the look on the GPU while recording.
                     let liveFrameLUT = colorEffectSnapshot.item.flatMap { item -> CameraLUTItem? in
-                        PiPRecordingPolicy.composesInRealtime && !captureSettings.horizonLockMode.isEnabled
-                            && recordingRegionalLUTSnapshot == nil && activeSoftwareApertureFNumber == nil
-                            && colorEffectSnapshot.intensity > 0 && !item.isIdentity
-                            && lookCanGradeLive(item) ? item : nil
+                        colorEffectSnapshot.intensity > 0 && !item.isIdentity
+                            && VideoLookPolicy.multiCameraGradesLive(
+                                videoLookTraits(item), composesPiPInRealtime: PiPRecordingPolicy.composesInRealtime,
+                                horizonLockEnabled: captureSettings.horizonLockMode.isEnabled,
+                                hasRegionalLUT: recordingRegionalLUTSnapshot != nil,
+                                hasSoftwareAperture: activeSoftwareApertureFNumber != nil) ? item : nil
                     }
                     await multiCamService.setLiveFrameLUT(liveFrameLUT, intensity: colorEffectSnapshot.intensity)
                     let lookNeedsDeferredGrade = colorEffectSnapshot.item?.isIdentity == false && liveFrameLUT == nil
