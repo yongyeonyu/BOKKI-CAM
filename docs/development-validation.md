@@ -147,7 +147,7 @@ xcrun devicectl device process launch --device <ID> --terminate-existing com.tap
 ## 패키지 테스트 전체
 
 ```bash
-for p in ShotGuideCameraKit Packages/CameraContracts Packages/CameraLUTKit Packages/CameraOverlayKit Packages/CameraQualityKit; do (cd "$p" && swift test); done
+for p in ShotGuideCameraKit Packages/CameraContracts Packages/CameraLUTKit Packages/CameraOverlayKit Packages/CameraQualityKit Packages/CameraEngineKit Packages/CameraPreviewKit; do (cd "$p" && swift test); done
 ```
 ```bash
 Scripts/run_host_tests.sh
