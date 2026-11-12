@@ -95,7 +95,7 @@ extension CameraCaptureController {
         if !isModeTransitioning { activeCaptureGraph = .none }
         // UXSTA1024K: only the first request of a failure window starts the clock. Retries reuse
         // it, otherwise the "≤6s to the retry button" number would reset every 500ms.
-        if startFailureBeganAt == nil { startRequestedAt = ContinuousClock.now }
+        startAttemptClock.markRequestedUnlessFailing()
         CameraDiagnostics.shared.record("camera_start_requested", fields: [
             "mode": settings.mode.rawValue,
             "position": settings.position.rawValue,
@@ -1268,17 +1268,16 @@ extension CameraCaptureController {
             let reason = Self.startFailureReason(sessionState)
             let now = ContinuousClock.now
             let beganAt: ContinuousClock.Instant
-            if let existing = startFailureBeganAt {
+            if let existing = startAttemptClock.failureBeganAt {
                 beganAt = existing
             } else {
                 beganAt = now
-                startFailureBeganAt = now
-                startRetrySpent = .zero
+                startAttemptClock.beginFailureWindow(at: now)
                 // Published before any sleep so the surface changes inside the 1.5s budget.
                 publishStartStatus(.preparing(reason), elapsed: .zero)
             }
             let spent = now - beganAt
-            startRetrySpent = spent
+            startAttemptClock.recordRetrySpent(spent)
 
             let attempt = lifecycleTasks.startupRetryAttempts + 1
             if let delay = CaptureStartRetryPolicy.delay(forAttempt: attempt, spent: spent) {

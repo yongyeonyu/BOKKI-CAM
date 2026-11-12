@@ -70,6 +70,14 @@ import UIKit
 
 // REFCTRL1112: methods of CameraCaptureController, moved out of CameraCaptureController.swift unchanged.
 
+/// REPRIV2-1112: state of the INTERVAL1031 photo loop. Only this file reads or writes the fields;
+/// the controller just stores the value.
+struct PhotoIntervalLoopState {
+    fileprivate var task: Task<Void, Never>?
+    /// True while the loop itself presses the shutter, so that press is not taken as "stop".
+    fileprivate var bypass = false
+}
+
 extension CameraCaptureController {
     func setMultiCameraLayout(_ layout: MultiCameraLayout) {
         if isCameraUIOnly {
@@ -609,7 +617,7 @@ extension CameraCaptureController {
         }
         // INTERVAL1031: with an interval set, the Photo shutter starts a still every N seconds;
         // pressing it again stops. The loop's own shots skip this check.
-        if !photoIntervalBypass {
+        if !photoIntervalLoop.bypass {
             if isPhotoIntervalRunning {
                 stopPhotoInterval(reason: "shutter")
                 return
@@ -664,13 +672,13 @@ extension CameraCaptureController {
 
     private func startPhotoInterval(source: String) {
         let seconds = settings.photoIntervalSeconds
-        guard seconds > 0, photoIntervalTask == nil else { return }
+        guard seconds > 0, photoIntervalLoop.task == nil else { return }
         isPhotoIntervalRunning = true
         publishDiagnosticsStatus("Interval photos every \(Int(seconds.rounded())) s. Press the shutter to stop.")
         CameraDiagnostics.shared.record("photo_interval_started", fields: [
             "interval_seconds": String(seconds), "source": source
         ])
-        photoIntervalTask = Task { [weak self] in
+        photoIntervalLoop.task = Task { [weak self] in
             var shots = 0
             while !Task.isCancelled {
                 guard let self else { return }
@@ -679,9 +687,9 @@ extension CameraCaptureController {
                     return
                 }
                 if accessState == .ready, !isBusy, !isModeTransitioning {
-                    photoIntervalBypass = true
+                    photoIntervalLoop.bypass = true
                     capture(source: "photo_interval")
-                    photoIntervalBypass = false
+                    photoIntervalLoop.bypass = false
                     shots += 1
                 }
                 let wait = max(1, settings.photoIntervalSeconds)
@@ -692,16 +700,16 @@ extension CameraCaptureController {
     }
 
     func stopPhotoInterval(reason: String) {
-        guard photoIntervalTask != nil else { return }
-        photoIntervalTask?.cancel()
-        photoIntervalTask = nil
+        guard photoIntervalLoop.task != nil else { return }
+        photoIntervalLoop.task?.cancel()
+        photoIntervalLoop.task = nil
         isPhotoIntervalRunning = false
         CameraDiagnostics.shared.record("photo_interval_stopped", fields: ["reason": reason])
         publishDiagnosticsStatus("Interval photos stopped")
     }
 
     private func finishPhotoInterval(shots: Int, reason: String) {
-        photoIntervalTask = nil
+        photoIntervalLoop.task = nil
         guard isPhotoIntervalRunning else { return }
         isPhotoIntervalRunning = false
         CameraDiagnostics.shared.record("photo_interval_finished", fields: [

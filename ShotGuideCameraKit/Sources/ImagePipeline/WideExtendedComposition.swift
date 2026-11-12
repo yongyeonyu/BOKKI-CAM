@@ -974,7 +974,10 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         // CIDivideBlendMode gives background / source and clamps the result to 1, so a gain above 1 cannot be held
         // in one map. Two maps, each at most 1: `darken` = wide / ultra-wide (where the ultra-wide is brighter) and
         // `lift` = ultra-wide / wide (where it is darker); the picture is multiplied by the first and divided by
-        // the second. `lift` is floored at 1/3, so nothing is brightened more than three times.
+        // the second. `lift` is floored at 1/8, so nothing is brightened more than eight times (three stops).
+        // SEAMGAIN1112 (iPhone 11 Pro, 11/12): the limit was three times, in linear light, which is only about
+        // 1.6 times as seen. An ultra-wide two stops under the wide (dim room) stayed darker than the wide all
+        // round it and the wide showed as a bright box with a hard-looking edge.
         let smoothWide = floored(smooth(wide)), smoothUltra = floored(smooth(ultraWide))
         func extended(_ map: CIImage) -> CIImage {
             // Outside the overlap a map keeps the value it has on the overlap's edge, softened once more.
@@ -985,13 +988,13 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         let darken = extended(smoothUltra.applyingFilter("CIDivideBlendMode", parameters: [
             kCIInputBackgroundImageKey: smoothWide
         ]).applyingFilter("CIColorClamp", parameters: [
-            "inputMinComponents": CIVector(x: 0.33, y: 0.33, z: 0.33, w: 1),
+            "inputMinComponents": CIVector(x: 0.125, y: 0.125, z: 0.125, w: 1),
             "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
         ]))
         let lift = extended(smoothWide.applyingFilter("CIDivideBlendMode", parameters: [
             kCIInputBackgroundImageKey: smoothUltra
         ]).applyingFilter("CIColorClamp", parameters: [
-            "inputMinComponents": CIVector(x: 0.33, y: 0.33, z: 0.33, w: 1),
+            "inputMinComponents": CIVector(x: 0.125, y: 0.125, z: 0.125, w: 1),
             "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
         ]))
         let darkened = ultraWide.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: darken])

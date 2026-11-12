@@ -488,8 +488,7 @@ extension CameraCaptureController {
             [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains(port.portType)
                 && port.portName.localizedCaseInsensitiveContains("AirPods")
         }
-        defer { lastAirPodsRouteConnected = connected }
-        guard let previous = lastAirPodsRouteConnected, previous != connected else { return }
+        guard userNotices.recordAirPodsRoute(connected: connected) else { return }
         publishDiagnosticsStatus(connected ? "AirPods connected" : "AirPods disconnected")
     }
 
@@ -498,16 +497,16 @@ extension CameraCaptureController {
     /// debounce and the 10 s restore window actually be reached.
     func startStabilizationThermalMonitoring() {
         refreshStabilizationThermalBand()
-        guard stabilizationThermalObserver == nil else { return }
-        stabilizationThermalObserver = NotificationCenter.default.addObserver(
+        guard !stabilizationThermalWatch.isObserving else { return }
+        stabilizationThermalWatch.keepObserver(NotificationCenter.default.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refreshStabilizationThermalBand() }
-        }
-        stabilizationThermalTimer?.invalidate()
-        stabilizationThermalTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        })
+        stabilizationThermalWatch.invalidateTimer()
+        stabilizationThermalWatch.keepTimer(Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refreshStabilizationThermalBand() }
-        }
+        })
     }
 
     private func refreshStabilizationThermalBand() {
@@ -516,11 +515,11 @@ extension CameraCaptureController {
             case .serious, .critical: .hot
             default: .nominal
             }
-        guard stabilizationThermalGuard.observe(
+        guard stabilizationThermalWatch.observe(
             observed, at: ProcessInfo.processInfo.systemUptime
         ) else { return }
         // The capture service is its own actor; hop instead of blocking the UI.
-        let band = stabilizationThermalGuard.band
+        let band = stabilizationThermalWatch.band
         Task { await self.captureService.setStabilizationThermalBand(band) }
     }
 

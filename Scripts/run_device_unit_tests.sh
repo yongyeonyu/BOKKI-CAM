@@ -34,6 +34,6 @@ caffeinate -dims xcodebuild test-without-building -xctestrun "$run" -destination
 code=$?
 set -e
 echo "passed $(grep -cE "Test Case '.*' passed" "$out/unit.log") / failed $(grep -E "Test Case '.*' failed" "$out/unit.log" | sort -u | wc -l | tr -d ' ') / restarts $(grep -c 'Restarting after' "$out/unit.log")"
-grep -E "Test Case '.*' failed" "$out/unit.log" | sed -E "s/.*ShotGuideTests\.([A-Za-z]+) ([A-Za-z0-9_]+)\].*/\1.\2/" | sort -u
+grep -E "Test Case '.*' failed" "$out/unit.log" | sed -E "s/.*ShotGuideTests\.([A-Za-z]+) ([A-Za-z0-9_]+)\].*/\1.\2/" | sort -u || true   # no failed test is not an error (grep exits 1 under pipefail)
 echo "log: $out/unit.log"
 exit $code

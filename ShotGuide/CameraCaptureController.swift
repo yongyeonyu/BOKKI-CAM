@@ -112,20 +112,13 @@ final class CameraCaptureController {
         if case .failed = startStatus { return true }
         return false
     }
-    /// Time already spent inside the retry budget for the current start attempt.
-    @ObservationIgnored var startRetrySpent: Duration = .zero
-    /// First instant of the current start failure, used to prove the 6s budget in the log.
-    @ObservationIgnored var startFailureBeganAt: ContinuousClock.Instant?
-    /// Instant of the `camera_start_requested` row. The plan judges "the user sees a state within
-    /// 1.5s" from the request, so every publish reports its distance from this instant; without it
-    /// only the distance from the first failure is known and the criterion cannot be checked.
-    @ObservationIgnored var startRequestedAt: ContinuousClock.Instant?
+    /// REPRIV2-1112: request instant, failure-window start and retry budget of the current start.
+    @ObservationIgnored var startAttemptClock = CameraStartAttemptClock()
     /// UXSTA1024K test hook: `-ShotGuideUITestCameraStartFailureSeconds <n>` keeps start attempts
     /// failing with `cameraUnavailable` for n seconds, including the Photo fallback, so the retry
     /// window, the banner and the retry button can be measured on a real device without trying to
-    /// steal the camera from another app. Nil means the argument was not read yet.
-    @ObservationIgnored var forcedStartFailureDeadline: ContinuousClock.Instant?
-    @ObservationIgnored var forcedStartFailureConfigured = false
+    /// steal the camera from another app.
+    @ObservationIgnored var forcedStartFailureHook = ForcedStartFailureHookState()
     // MDMUIX1001: UI availability is independent of camera/capture readiness.
     var isCameraUIOnly: Bool { accessState == .restricted || accessState == .denied }
     var cameraUIOnlyReadbackValue: String {
@@ -208,14 +201,12 @@ final class CameraCaptureController {
     var isFinishingTake = false
     var takeFinishProgress: Double?
     var diagnosticsExportStatus: String?
-    @ObservationIgnored var statusToken = 0
+    /// REPRIV2-1112: status-pill token, external notice observer, last announced heat and AirPods route.
+    @ObservationIgnored var userNotices = CameraUserNoticeLedger()
     @ObservationIgnored var sharedSoftwareApertureEnabled = false
-    @ObservationIgnored var photoIntervalTask: Task<Void, Never>?
-    @ObservationIgnored var photoIntervalBypass = false
+    /// REPRIV2-1112: the interval loop's task and its shutter bypass flag.
+    @ObservationIgnored var photoIntervalLoop = PhotoIntervalLoopState()
     var isPhotoIntervalRunning = false
-    @ObservationIgnored var userNoticeObserver: NSObjectProtocol?
-    @ObservationIgnored var lastThermalNoticeState = "nominal"
-    @ObservationIgnored var lastAirPodsRouteConnected: Bool?
     var diagnosticsShareURL: URL?
     private(set) var locationTaggingStatus = "Location tag off"
     var rideLocation: RideLocationSnapshot?
@@ -513,13 +504,8 @@ final class CameraCaptureController {
     var airPodsMicrophone: AudioWaveformSnapshot?
     @ObservationIgnored var airPodsRouteObserver: NSObjectProtocol?
     @ObservationIgnored var airPodsStartInProgress = false
-    // ACTMODE1024: heat debounce for the Action stabilization rung.
-    @ObservationIgnored var stabilizationThermalObserver: NSObjectProtocol?
-    @ObservationIgnored var stabilizationThermalGuard = VideoStabilizationThermalGuard()
-    /// ACTMODE1024: `thermalStateDidChangeNotification` fires at most twice on
-    /// the way up (serious, critical), but the guard needs three consecutive hot
-    /// samples. This cadence is what makes the guard reachable at all.
-    @ObservationIgnored var stabilizationThermalTimer: Timer?
+    // ACTMODE1024: heat debounce for the Action stabilization rung, with its observer and timer.
+    @ObservationIgnored var stabilizationThermalWatch = StabilizationThermalWatch()
     var airPodsLevelSequence: UInt64 = 0
     /// MICWGT2901: iPhone built-in input of the dual-route AirPods take.
     var iPhoneTrackMicrophone: AudioWaveformSnapshot?
@@ -1470,14 +1456,7 @@ final class CameraCaptureController {
         CoreMotionHorizonLockSource.cancelPrefetch()
         sessionObservers.forEach(NotificationCenter.default.removeObserver)
         if let airPodsRouteObserver { NotificationCenter.default.removeObserver(airPodsRouteObserver) }
-        if let stabilizationThermalObserver {
-            NotificationCenter.default.removeObserver(stabilizationThermalObserver)
-            // ACTMODE1024: clear the token, or the next session's start guard
-            // returns early and no monitoring is ever registered again.
-            self.stabilizationThermalObserver = nil
-        }
-        stabilizationThermalTimer?.invalidate()
-        stabilizationThermalTimer = nil
+        stabilizationThermalWatch.tearDown()
         Task { @MainActor in
             levelMonitor.stop()
             locationService.update(enabled: false, active: false)
@@ -1609,7 +1588,7 @@ final class CameraCaptureController {
 
     /// Readiness wait for the current attempt, never longer than the retry budget allows.
     var retryReadinessTimeout: Duration {
-        guard let beganAt = startFailureBeganAt else {
+        guard let beganAt = startAttemptClock.failureBeganAt else {
             return SingleCameraStartReadinessPolicy.interruptionGrace
         }
         let spent = ContinuousClock.now - beganAt

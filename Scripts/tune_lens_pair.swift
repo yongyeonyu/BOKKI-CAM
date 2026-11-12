@@ -3,6 +3,8 @@
 // Build (from the repository root; top-level code has to be in a file called main.swift):
 //   mkdir -p /tmp/tune && cp Scripts/tune_lens_pair.swift /tmp/tune/main.swift && swiftc -O /tmp/tune/main.swift \
 //     Packages/CameraContracts/Sources/CameraContracts/LensPairDistortionFitter.swift -o /tmp/tune/tune_lens_pair
+// Which exported file is which lens:
+//   tune_lens_pair --identify a.jpg,b.jpg,c.jpg,d.jpg --zoom 2.0651
 // Whole run on a phone (shoot, pull, measure): Scripts/tune_lens_pair_device.sh
 // Measure:
 //   tune_lens_pair --wide wide.jpg --ultra ultra.jpg --zoom 2.0651 [--grid 11] [--order 1] [--json out.json]
@@ -169,6 +171,62 @@ while !arguments.isEmpty {
     guard key.hasPrefix("--"), !arguments.isEmpty else { fail("unexpected argument \(key)") }
     options[String(key.dropFirst(2))] = arguments.removeFirst()
 }
+// MARK: - Which file is which lens
+
+// The exported files of one take come in no fixed order (11/12: wide was file 2 in one take and file 0 in
+// the next). `--identify a.jpg,b.jpg,c.jpg,d.jpg --zoom z` works it out from the pictures: the merged photo
+// holds the wide's own pixels in its middle, so that pair matches almost perfectly; the ultra-wide is the
+// remaining picture that contains the wide best.
+if let list = options["identify"] {
+    guard let zoom = options["zoom"].flatMap(Double.init), zoom > 1 else { fail("--identify needs --zoom") }
+    let paths = list.split(separator: ",").map(String.init)
+    guard paths.count >= 2 else { fail("--identify a.jpg,b.jpg,...") }
+    /// How well `inner`, shrunk by `zoom`, is found in the middle of `outer` (-1…1).
+    func containment(inner: String, outer: String) -> Double {
+        let probe = loadGray(outer)
+        let width = max(64, probe.width * 384 / max(probe.width, probe.height))
+        let height = max(64, probe.height * 384 / max(probe.width, probe.height))
+        let big = loadGray(outer, size: (width, height))
+        let smallWidth = Int((Double(width) / zoom).rounded()), smallHeight = Int((Double(height) / zoom).rounded())
+        let small = loadGray(inner, size: (smallWidth, smallHeight))
+        let size = min(smallWidth, smallHeight) * 3 / 4
+        let rx = (smallWidth - size) / 2, ry = (smallHeight - size) / 2
+        let originX = (width - smallWidth) / 2, originY = (height - smallHeight) / 2
+        let search = max(4, min(originX + rx, originY + ry, 24) - 1)
+        return matchPatch(reference: small, rx: rx, ry: ry, target: big, tx: originX + rx, ty: originY + ry,
+                          size: size, search: search, step: 1)?.score ?? -1
+    }
+    var scores: [[Double]] = paths.map { _ in paths.map { _ in -1 } }
+    for inner in paths.indices {
+        for outer in paths.indices where inner != outer {
+            scores[inner][outer] = containment(inner: paths[inner], outer: paths[outer])
+        }
+    }
+    for inner in paths.indices {
+        FileHandle.standardError.write((paths.indices.map { String(format: "%5.2f", scores[inner][$0]) }.joined(separator: " ") + "\n").data(using: .utf8)!)
+    }
+    // The merged photo holds the wide's own pixels in its middle: that pair matches almost perfectly and
+    // no other pair does (11/12: 0.99 against 0.87 at best). A telephoto shot also sits inside the wide at
+    // about this zoom, so "contained by others" alone picked the telephoto as the wide.
+    var best = (inner: 0, outer: 1, score: -1.0)
+    for inner in paths.indices {
+        for outer in paths.indices where inner != outer && scores[inner][outer] > best.score {
+            best = (inner, outer, scores[inner][outer])
+        }
+    }
+    guard best.score >= 0.9 else { fail("cannot find the merged photo of this take (best match \(best.score))") }
+    let threshold = options["min-score"].flatMap(Double.init) ?? 0.5
+    let others = paths.indices.filter { $0 != best.inner && $0 != best.outer }
+        .sorted { scores[best.inner][$0] > scores[best.inner][$1] }
+    guard let ultra = others.first, scores[best.inner][ultra] >= threshold else {
+        fail("cannot tell which picture is the ultra-wide (scene too close or too plain)")
+    }
+    print("wide=\(paths[best.inner])")
+    print("merged=\(paths[best.outer])")
+    print("ultra=\(paths[ultra])")
+    exit(0)
+}
+
 guard let widePath = options["wide"], let zoom = options["zoom"].flatMap(Double.init), zoom > 1 else {
     fail("usage: tune_lens_pair --wide wide.jpg --ultra ultra.jpg --zoom 2.0651 [--grid 11] [--order 1] [--json out.json]")
 }

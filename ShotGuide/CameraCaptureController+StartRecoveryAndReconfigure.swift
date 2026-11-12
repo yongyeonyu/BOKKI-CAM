@@ -70,21 +70,29 @@ import UIKit
 
 // REFCTRL1112: methods of CameraCaptureController, moved out of CameraCaptureController.swift unchanged.
 
+/// REPRIV2-1112: state of the UXSTA1024K forced-start-failure hook. Only this file reads or
+/// writes the fields; the controller just stores the value.
+struct ForcedStartFailureHookState {
+    /// Nil means the launch argument was absent, or was not read yet.
+    fileprivate var deadline: ContinuousClock.Instant?
+    fileprivate var configured = false
+}
+
 extension CameraCaptureController {
     /// UXSTA1024K test hook. The launch argument is read once and turned into a deadline, so the
     /// same window covers the retry attempts AND the Photo fallback; a counter would let the
     /// fallback succeed and hide the state this hook exists to measure.
     func forcedStartFailureActive() -> Bool {
-        if !forcedStartFailureConfigured {
-            forcedStartFailureConfigured = true
+        if !forcedStartFailureHook.configured {
+            forcedStartFailureHook.configured = true
             let arguments = ProcessInfo.processInfo.arguments
             if let index = LaunchArguments.index(in: arguments, .uiTestCameraStartFailureSeconds),
                arguments.indices.contains(index + 1),
                let seconds = Double(arguments[index + 1]), seconds > 0 {
-                forcedStartFailureDeadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+                forcedStartFailureHook.deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
             }
         }
-        guard let deadline = forcedStartFailureDeadline else { return false }
+        guard let deadline = forcedStartFailureHook.deadline else { return false }
         return ContinuousClock.now < deadline
     }
 
@@ -114,9 +122,8 @@ extension CameraCaptureController {
                   startupTask != nil,
                   accessState != .ready,
                   startStatus == .idle else { return }
-            if startFailureBeganAt == nil {
-                startFailureBeganAt = requestedAt
-                startRetrySpent = .zero
+            if startAttemptClock.failureBeganAt == nil {
+                startAttemptClock.beginFailureWindow(at: requestedAt)
             }
             publishStartStatus(
                 .preparing(reason),
@@ -160,7 +167,7 @@ extension CameraCaptureController {
             }(),
             "elapsed_ms": String(Int(elapsed / .milliseconds(1))),
             // Distance from `camera_start_requested`: this is the number the 1.5s criterion uses.
-            "since_request_ms": startRequestedAt.map {
+            "since_request_ms": startAttemptClock.requestedAt.map {
                 String(Int((ContinuousClock.now - $0) / .milliseconds(1)))
             } ?? "none",
             "budget_ms": String(Int(CaptureStartRetryPolicy.totalLimit / .milliseconds(1))),
@@ -187,10 +194,9 @@ extension CameraCaptureController {
     }
 
     func clearStartStatus() {
-        guard startStatus != .idle || startFailureBeganAt != nil else { return }
+        guard startStatus != .idle || startAttemptClock.failureBeganAt != nil else { return }
         startStatus = .idle
-        startFailureBeganAt = nil
-        startRetrySpent = .zero
+        startAttemptClock.clearFailureWindow()
         lifecycleTasks.startupRetryAttempts = 0
     }
 
@@ -201,8 +207,7 @@ extension CameraCaptureController {
                 "mode": settings.mode.rawValue
             ])
         }
-        startFailureBeganAt = nil
-        startRetrySpent = .zero
+        startAttemptClock.clearFailureWindow()
     }
 
     func retryCameraStart() {

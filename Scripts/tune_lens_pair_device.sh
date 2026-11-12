@@ -100,12 +100,13 @@ PY
     sleep 3
     limited 60 xcrun devicectl device info files $container --subdirectory "Documents/PERF1011A1" 2>/dev/null \
         | grep "photo.jpg" > $dir/files.txt
-    # The newest take's files: asset-1 is the ultra-wide, asset-2 the wide (asset-0 tele, asset-3 merged).
+    # The newest take's files. Which one is which lens changes from take to take (11/12), so all are
+    # pulled and the tool works it out from the pictures.
     take=$(python3 -I - $dir/files.txt <<'PY'
 import sys, re, datetime
 rows = []
 for line in open(sys.argv[1]):
-    m = re.search(r'^(\S+)-asset-\d+-photo\.jpg\s.*?(\d+/\d+/\d+), (\d+:\d+)\s*(AM|PM)', line.replace(' ', ' '))
+    m = re.search(r'^(\S+)-asset-\d+-photo\.jpg\s.*?(\d+/\d+/\d+), (\d+:\d+)\s*(AM|PM)', line.replace('\u202f', ' '))
     if m:
         rows.append((datetime.datetime.strptime(' '.join(m.group(2, 3, 4)), '%m/%d/%y %I:%M %p'), m.group(1)))
 rows.sort()
@@ -113,11 +114,18 @@ if rows: print(rows[-1][1])
 PY
 )
     if [[ -z $take ]]; then echo "   FAIL: the photos were not exported. See $dir/files.txt"; continue; fi
-    for pair in "1 ultra" "2 wide" "3 merged"; do
-        limited 120 xcrun devicectl device copy from $container --source "Documents/PERF1011A1/$take-asset-${pair%% *}-photo.jpg" \
-            --destination $dir/${pair##* }.jpg >/dev/null 2>&1
+    pulled=()
+    for index in 0 1 2 3; do
+        limited 120 xcrun devicectl device copy from $container --source "Documents/PERF1011A1/$take-asset-$index-photo.jpg" \
+            --destination $dir/asset$index.jpg >/dev/null 2>&1
+        [[ -s $dir/asset$index.jpg ]] && pulled+=($dir/asset$index.jpg)
     done
-    if [[ ! -s $dir/wide.jpg || ! -s $dir/ultra.jpg ]]; then echo "   FAIL: could not copy the photos from the phone"; continue; fi
+    if (( ${#pulled} < 3 )); then echo "   FAIL: could not copy the photos from the phone (${#pulled} of 4)"; continue; fi
+    roles=$("$TOOL" --identify ${(j:,:)pulled} --zoom $zoom 2>$dir/identify.txt)
+    if [[ -z $roles ]]; then echo "   FAIL: $(tail -1 $dir/identify.txt)"; continue; fi
+    for role in wide ultra merged; do
+        cp "$(print -r -- $roles | sed -n "s/^$role=//p")" $dir/$role.jpg
+    done
     echo "   photos $(sips -g pixelWidth -g pixelHeight $dir/wide.jpg | tail -2 | awk '{print $2}' | tr '\n' ' ') zoom $zoom"
     "$TOOL" --wide $dir/wide.jpg --ultra $dir/ultra.jpg --zoom $zoom --json $dir/fit.json | sed 's/^/   /' | tee $dir/fit.txt
     grep -q "^   coefficients" $dir/fit.txt && good=$((good + 1))

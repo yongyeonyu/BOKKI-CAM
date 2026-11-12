@@ -240,24 +240,23 @@ extension CameraCaptureController {
     /// work) uses this one top-centre pill: it shows for 2 seconds, then fades out.
     func publishDiagnosticsStatus(_ message: String) {
         diagnosticsExportStatus = message
-        statusToken &+= 1
-        let token = statusToken
+        let token = userNotices.nextStatusToken()
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
-            guard let self, statusToken == token else { return }
+            guard let self, userNotices.isCurrentStatusToken(token) else { return }
             diagnosticsExportStatus = nil
         }
     }
 
     /// Notices raised from outside the controller (the background processor, services) arrive here.
     func startUserNoticeObserver() {
-        guard userNoticeObserver == nil else { return }
-        userNoticeObserver = NotificationCenter.default.addObserver(
+        guard !userNotices.isObservingExternalNotices else { return }
+        userNotices.keepExternalNoticeObserver(NotificationCenter.default.addObserver(
             forName: .cameraUserNotice, object: nil, queue: .main
         ) { [weak self] note in
             guard let message = note.object as? String else { return }
             Task { @MainActor [weak self] in self?.publishDiagnosticsStatus(message) }
-        }
+        })
     }
 
     func monitorDiagnosticsUpload(at url: URL) {
@@ -712,9 +711,7 @@ extension CameraCaptureController {
         } else {
             warningState = nil
         }
-        if health.thermalState != lastThermalNoticeState {
-            let previous = lastThermalNoticeState
-            lastThermalNoticeState = health.thermalState
+        if let previous = userNotices.recordThermalState(health.thermalState) {
             switch health.thermalState {
             case "serious": publishDiagnosticsStatus("Device is hot. Performance may be reduced.")
             case "nominal" where previous == "serious" || previous == "critical":
