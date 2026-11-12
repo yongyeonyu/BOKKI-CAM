@@ -715,11 +715,29 @@ final class CameraCaptureController {
             && !CameraLUTPresets.isPhotoOnly(item.id)
     }
 
+    /// VIDSTYLE1112 (user, 11/12: the painted looks in video, graded after the take): a style that smooths or draws
+    /// cannot run per pixel while recording, so a plain Video take with one is recorded as shot and graded once it
+    /// stops, the same picture as the photo. This is the one exception to VIDLIVE1112's "live or not at all"; the save
+    /// takes as long as the grade. Not a photo-only look (Naples' print is fixed to the frame), not Time-lapse.
+    func lookGradesAfterTake(_ item: CameraLUTItem, settings: ShotGuideCaptureSettings) -> Bool {
+        guard !item.hasNoEffect, item.cube.descriptor.dimension == .threeD, !CameraLUTPresets.isPhotoOnly(item.id),
+              let style = CameraLUTFinish.finish(forIdentifier: item.id)?.stylize, !style.gradesLive else { return false }
+        return settings.timeLapseIntervalSeconds <= 0 && settings.videoCodec != .proRes422
+    }
+
+    /// The picker's video mark: the look can be in a video, live or after the take.
+    func lookWorksInVideo(_ item: CameraLUTItem) -> Bool {
+        lookCanGradeLive(item) || lookGradesAfterTake(item, settings: settings)
+    }
+
     /// VIDLIVE1112 (user: a LUT video is saved with the look, graded live, with no question and no encode after Stop):
     /// in a mode that records video, a look applies only where it is graded while recording. Anywhere else it is no
     /// look, on the viewfinder and in the take.
     private func videoLookApplies(_ item: CameraLUTItem, settings: ShotGuideCaptureSettings) -> Bool {
-        if singleCameraLiveMode(settings) { return lookGradesLive(item, intensity: lutIntensity, settings: settings) }
+        if singleCameraLiveMode(settings) {
+            return lookGradesLive(item, intensity: lutIntensity, settings: settings)
+                || (settings.mode == .video && lookGradesAfterTake(item, settings: settings))
+        }
         switch settings.mode {
         case .dualCapture, .creator:
             // MULTILUT1103: both sensor files and the composite are graded on the GPU, where the phone composes live.

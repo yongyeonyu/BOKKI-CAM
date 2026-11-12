@@ -2787,7 +2787,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                                 onImport: camera.importLUT,
                                 onDone: closeSettingsPanels,
                                 isUsable: camera.lookAppliesInCurrentMode,   // VIDLIVE1112
-                                isVideoCapable: camera.lookCanGradeLive
+                                isVideoCapable: camera.lookWorksInVideo   // VIDSTYLE1112
                             )
                         }
                     }
