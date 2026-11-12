@@ -194,7 +194,36 @@ actor DeferredPhotoProcessing {
             request: MultiPhotoCompositionRequest,
             outputFormat: MultiPhotoOutputFormat,
             usesSoftwareRenderer: Bool
-        ) throws -> (data: Data, asset: MultiPhotoCompositionAsset) {
+        ) throws -> (data: Data, asset: MultiPhotoCompositionAsset, fields: [String: String]) {
+            if request.targetFOV == .wideExtended {
+                // WIDEBIG1112: wide + ultra-wide only; works on the baseline ratio too.
+                do {
+                    let result = try WideExtendedCompositionCore(
+                        context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext
+                    ).process(
+                        take: take,
+                        dataByAssetID: dataByAssetID,
+                        calibration: request.calibration,
+                        outputFormat: outputFormat
+                    )
+                    var fields = result.diagnostics.fields
+                    fields["take_id"] = take.takeID
+                    fields["bytes"] = String(result.data.count)
+                    CameraDiagnostics.shared.record("wide_extended_composition_completed", fields: fields)
+                    return (result.data, result.asset, [
+                        "wideExtendedScale": fields["applied_scale"] ?? "",
+                        "wideExtendedZoomRatio": fields["zoom_ratio"] ?? "",
+                        "wideExtendedConfidence": fields["confidence"] ?? "",
+                        "wideExtendedSkewMilliseconds": fields["skew_ms"] ?? ""
+                    ])
+                } catch let error as WideExtendedCompositionError {
+                    CameraDiagnostics.shared.record("wide_extended_composition_failed", fields: [
+                        "take_id": take.takeID,
+                        "reason": error.localizedDescription
+                    ])
+                    throw DeferredPhotoProcessingError.compositionUnavailable(error.localizedDescription)
+                }
+            }
             guard Set(take.assets.map(\.role)) == DeferredPhotoProcessing.requiredCompositionRoles else {
                 throw DeferredPhotoProcessingError.invalidJob("composition requires rear three roles")
             }
@@ -218,7 +247,7 @@ actor DeferredPhotoProcessing {
                         result.fallbackReason ?? "telephoto_reference_only"
                     )
                 }
-                return (result.data, asset)
+                return (result.data, asset, [:])
             }
 
             if request.targetFOV == .ultraWide,
@@ -236,7 +265,7 @@ actor DeferredPhotoProcessing {
                         result.fallbackReason ?? "ultrawide_reference_only"
                     )
                 }
-                return (result.data, asset)
+                return (result.data, asset, [:])
             }
 
             let processor = usesSoftwareRenderer
@@ -248,7 +277,7 @@ actor DeferredPhotoProcessing {
                 request: request,
                 outputFormat: outputFormat
             )
-            return (result.data, result.asset)
+            return (result.data, result.asset, [:])
         }
     }
 
@@ -706,7 +735,19 @@ actor DeferredPhotoProcessing {
               let outputFormat = job.outputFormat else {
             throw DeferredPhotoProcessingError.invalidJob("multi-photo settings")
         }
-        if includeComposition, job.compositionRequest != nil,
+        if includeComposition, job.compositionRequest?.targetFOV == .wideExtended {
+            // WIDEBIG1112: two rear lenses, so neither the three-role rule nor the 50 ms rule applies.
+            if let reason = WideExtendedCompositionPolicy.blockReason(for: take) {
+                job.stage = .blocked
+                job.failures["composition"] = "composition_blocked: \(reason)"
+                CameraDiagnostics.shared.record("wide_extended_composition_blocked", fields: [
+                    "take_id": job.takeID,
+                    "reason": reason
+                ])
+                try Self.persist(job, at: directory)
+                return
+            }
+        } else if includeComposition, job.compositionRequest != nil,
            (!Self.supportsExactComposition(take.plan)
                 || Set(take.assets.map(\.role)) != Self.requiredCompositionRoles) {
             job.stage = .blocked
@@ -804,9 +845,12 @@ actor DeferredPhotoProcessing {
                     originalData: originalData,
                     derivativeFiles: job.derivativeFiles,
                     directory: directory,
-                    requiresDerivatives: requiresDerivatives
+                    requiresDerivatives: requiresDerivatives,
+                    requiredRoles: request.targetFOV == .wideExtended
+                        ? Set(WideExtendedCompositionPolicy.requiredRoles)   // WIDEBIG1112
+                        : Self.requiredCompositionRoles
                 )
-                let result: (data: Data, asset: MultiPhotoCompositionAsset)
+                let result: (data: Data, asset: MultiPhotoCompositionAsset, fields: [String: String])
                 do {
                     result = try await renderer.processComposition(
                         take: take,
@@ -834,7 +878,7 @@ actor DeferredPhotoProcessing {
                         "compositionFOV": result.asset.targetFOV.rawValue,
                         "compositionAssetID": result.asset.id,
                         "pipeline": "shotguide_deferred_multiphoto_composition"
-                    ]
+                    ].merging(result.fields) { current, _ in current }
                 )
                 let relativePath = "composition/ShotGuide-\(safeFilename(job.takeID))-\(safeFilename(result.asset.id)).\(Self.fileExtension(for: outputData))"
                 try Self.write(outputData, to: directory.appendingPathComponent(relativePath))
@@ -1878,7 +1922,11 @@ actor DeferredPhotoProcessing {
         for job: DeferredPhotoJob
     ) -> [String] {
         if !job.publishesOriginalsToPhotos, !job.expectedCompositionKeys.isEmpty {
+            // MPOUT1112 (user, 11/12: all four are the take's results): OUTDEF1102 saves the role photos alongside the
+            // composite, so the take's results are the composite first, then every role photo. Naming only the
+            // composite hid a role photo that failed to save. Before the composite exists, the role photos alone.
             return job.expectedCompositionKeys.compactMap { job.compositionPhotoLibraryIdentifiers[$0] }
+                + job.expectedDerivativeKeys.compactMap { job.derivativePhotoLibraryIdentifiers[$0] }
         }
         let derivativeIdentifiers = job.expectedDerivativeKeys.compactMap {
             job.derivativePhotoLibraryIdentifiers[$0]
@@ -2059,7 +2107,7 @@ actor DeferredPhotoProcessing {
             keys.append("rear3-telephoto-panorama-expansion-\(safeStaticFilename(takeID))")
         case .ultraWide:
             keys.append("rear3-ultrawide-detail-\(safeStaticFilename(takeID))")
-        case .wide:
+        case .wide, .wideExtended:
             break
         }
         return keys
@@ -2160,14 +2208,21 @@ actor DeferredPhotoProcessing {
         originalData: [String: Data],
         derivativeFiles: [String: String],
         directory: URL,
-        requiresDerivatives: Bool
+        requiresDerivatives: Bool,
+        requiredRoles: Set<MultiCameraRole>
     ) throws -> [String: Data] {
-        guard Set(take.assets.map(\.role)) == requiredCompositionRoles else {
-            throw DeferredPhotoProcessingError.invalidJob("composition requires rear three roles")
+        let roles = Set(take.assets.map(\.role))
+        // WIDEBIG1112: the wide + ultra-wide merge may ride along with other roles in the take.
+        if requiredRoles == requiredCompositionRoles {
+            guard roles == requiredRoles else {
+                throw DeferredPhotoProcessingError.invalidJob("composition requires rear three roles")
+            }
+        } else if !roles.isSuperset(of: requiredRoles) {
+            throw DeferredPhotoProcessingError.invalidJob("composition requires wide and ultra-wide roles")
         }
         guard requiresDerivatives else { return originalData }
         var result: [String: Data] = [:]
-        for asset in take.assets {
+        for asset in take.assets where requiredRoles.contains(asset.role) {
             guard let relativePath = derivativeFiles[asset.id] else {
                 throw DeferredPhotoProcessingError.missingLUT("derivative:\(asset.id)")
             }

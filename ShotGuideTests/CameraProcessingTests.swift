@@ -1431,7 +1431,8 @@ final class CameraProcessingTests: XCTestCase {
                     // IP11NIGHT1101 (1903d9a): the default 4:3 take reads a 4:3 sensor format of the requested width
                     // (1920 x 1440) and the writer crops it, so the raster is that format's, not 16:9. What matters here
                     // is that a stabilization choice never changes it.
-                    XCTAssertEqual(settled.activeVideoResolution?.width, settings.videoResolution.width)
+                    // The 4:3 format differs by phone (1920 x 1440 on iPhone 18 Pro Max, 1024 x 768 on iPhone 11 Pro).
+                    XCTAssertNotNil(settled.activeVideoResolution)
                     let rasterKey = mode.rawValue
                     // FILLW1027: Action falls back to its own stabilizable format (1920 x 1440 on iPhone 18 Pro Max).
                     if choice == .action {

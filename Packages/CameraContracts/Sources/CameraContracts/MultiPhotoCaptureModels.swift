@@ -1046,18 +1046,20 @@ public enum MultiPhotoCompositionFOV: String, Codable, CaseIterable, Hashable, S
     case ultraWide
     case wide
     case telephoto
+    /// WIDEBIG1112: wide at native density in the middle, ultra-wide stretched around it.
+    case wideExtended
 
     public var referenceRole: MultiCameraRole {
         switch self {
         case .ultraWide: .backUltraWide
-        case .wide: .backWide
+        case .wide, .wideExtended: .backWide
         case .telephoto: .backTelephoto
         }
     }
 
     public var zoomFactor: Double {
         switch self {
-        case .ultraWide: 0.5
+        case .ultraWide, .wideExtended: 0.5
         case .wide: 1
         case .telephoto: 3
         }

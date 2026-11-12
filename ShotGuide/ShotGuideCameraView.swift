@@ -4137,6 +4137,23 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                     }
                     .cameraTopPopoverSurface()
                 }
+                // WIDEBIG1112: one big photo from the wide and ultra-wide shots.
+                CameraTopSelectionMenu(
+                    title: "Merge",
+                    selected: camera.multiPhotoMergeMode,
+                    options: MultiPhotoMergeMode.allCases,
+                    optionTitle: { $0 == .wideExtended ? "Wide + Ultra Wide (big)" : "Off" },
+                    onSelect: camera.setMultiPhotoMergeMode,
+                    optionIdentifier: { "shotguide.camera.multiPhotoMerge.\($0.rawValue)" }
+                ) {
+                    Label("Merge", systemImage: "square.on.square")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: CameraSettingsUIStyle.rowMinimumHeight)
+                        .foregroundStyle(camera.multiPhotoMergeMode == .off ? .white : .yellow)
+                }
+                .accessibilityIdentifier("shotguide.camera.multiPhotoMerge")
             }
             // SUBDRG1031 / ROTWID1031: like the other sub widgets, drag to move and turn with the device.
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { recordSubWidgetFrame($0) }

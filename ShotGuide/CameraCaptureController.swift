@@ -957,6 +957,16 @@ final class CameraCaptureController {
             )
         }
     }
+    // WIDEBIG1112: Multi Photo "Merge" choice; Off by default.
+    var multiPhotoMergeMode: MultiPhotoMergeMode =
+        MultiPhotoMergeMode(
+            rawValue: UserDefaults.standard.string(forKey: "camera.multiPhoto.mergeMode") ?? ""
+        ) ?? .off {
+        didSet {
+            guard Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
+            UserDefaults.standard.set(multiPhotoMergeMode.rawValue, forKey: "camera.multiPhoto.mergeMode")
+        }
+    }
     private(set) var multiPhotoPlan: MultiPhotoCapturePlan?
     private(set) var multiPhotoPreviewPlan: MultiPhotoPreviewPlan?
     private(set) var multiPhotoPreparedResolutions: [MultiCameraRole: CGSize] = [:]
@@ -1496,6 +1506,17 @@ final class CameraCaptureController {
     }
 
     private var multiPhotoCompositionRequest: MultiPhotoCompositionRequest? {
+        // WIDEBIG1112: the wide + ultra-wide merge needs neither the per-device flag nor a measured
+        // calibration, so it is decided before the three-lens rules below.
+        let wideResolution = multiPhotoResolution(for: .backWide)
+        if let merge = WideExtendedCompositionPolicy.request(
+            mode: multiPhotoMergeMode,
+            selectedRoles: multiPhotoCaptureRoles,
+            wideDimensions: MultiPhotoDimensions(width: wideResolution.width, height: wideResolution.height),
+            calibration: multiPhotoCalibrationProfile
+        ) {
+            return merge
+        }
         // MPCOMP1106: no merge where the three shots can never land within 50 ms.
         guard LiveLUTPolicy.composesMultiPhoto, let calibration = multiPhotoCalibrationProfile else { return nil }
         let resolution = multiPhotoResolution(for: multiPhotoCompositionFOV.referenceRole)
@@ -10415,7 +10436,10 @@ final class CameraCaptureController {
                     "processed",
                     nil
                 ))
-            } else if !requiresLUT, !compositionRequested, let originalData = result.dataByAssetID[asset.id] {
+            } else if !requiresLUT,
+                      // WIDEBIG1112: the big merge is saved in addition to the role photos.
+                      !compositionRequested || compositionAsset?.targetFOV == .wideExtended,
+                      let originalData = result.dataByAssetID[asset.id] {
                 outputs.append((asset.id, originalData, asset.role, "processed", nil))
             } else if !requiresLUT, compositionRequested, compositionItem == nil,
                       let originalData = result.dataByAssetID[asset.id] {

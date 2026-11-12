@@ -61,6 +61,16 @@ import UIKit
 
 // RFTOP1019A: static settings persistence moved out of CameraCaptureController.swift unchanged.
 extension CameraCaptureController {
+    /// WIDEBIG1112: "Merge" menu in the Multi Photo top row.
+    func setMultiPhotoMergeMode(_ mode: MultiPhotoMergeMode) {
+        guard !isBusy, mode != multiPhotoMergeMode else { return }
+        multiPhotoMergeMode = mode
+        CameraDiagnostics.shared.record("wide_extended_composition_mode_changed", fields: [
+            "merge": mode.rawValue,
+            "selected_roles": multiPhotoCaptureRoles.map(\.rawValue).joined(separator: ",")
+        ])
+    }
+
     static func loadSettings(defaults: UserDefaults = .standard) -> ShotGuideCaptureSettings {
         var settings = ShotGuideCaptureSettings.default
         settings.creatorSingleSensor = defaults.object(forKey: "camera.creator.singleSensor") == nil

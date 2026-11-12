@@ -1674,6 +1674,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         progress: (@Sendable (MultiPhotoProcessingProgress) -> Void)? = nil
     ) async -> MultiPhotoMemoryResult {
         let maximumBytes = maxInMemoryBytes
+        // WIDEBIG1112: the detached work has no instance; it reports through this.
+        let emitEvent: @Sendable (String, [String: String]) -> Void = { [weak self] event, fields in
+            self?.emit(event, fields)
+        }
         return await Task.detached(priority: .userInitiated) {
             let derivativeResult = Self.processDerivatives(
                 assets: staged.take.assets,
@@ -1696,7 +1700,25 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             var dataByCompositionAssetID: [String: Data] = [:]
             var fusionProvenance: RearUltraWideFusionProvenance?
             var compositionProvenance: MultiPhotoFusionProvenance?
-            if let compositionRequest {
+            if let compositionRequest, compositionRequest.targetFOV == .wideExtended {
+                // WIDEBIG1112: wide + ultra-wide merge; no three-role or 50 ms rule.
+                let outcome = Self.processWideExtendedComposition(
+                    staged: staged,
+                    request: compositionRequest,
+                    requiresLUTInputs: lutConfiguration.identifier?.isEmpty == false,
+                    derivativeResult: derivativeResult,
+                    inputDataByAssetID: compositionInputDataByAssetID,
+                    outputFormat: outputFormat,
+                    maximumBytes: maximumBytes
+                )
+                emitEvent(outcome.event, outcome.fields)
+                if let asset = outcome.asset, let data = outcome.data {
+                    compositionAssets.append(asset)
+                    dataByCompositionAssetID[asset.id] = data
+                }
+                if let error = outcome.error { errors.append(error) }
+                compositionProvenance = outcome.provenance
+            } else if let compositionRequest {
                 let requiredRoleOrder = MultiPhotoProductionResultPolicy.allowedRoles
                 let requiredRoles = Set(requiredRoleOrder)
                 let capturedRoles = staged.take.assets.map(\.role)
@@ -1951,6 +1973,96 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let derivedAssets: [MultiPhotoDerivedAsset]
         let errors: [MultiPhotoManifestError]
         let dataByDerivedAssetID: [String: Data]
+    }
+
+    private struct WideExtendedOutcome {
+        var asset: MultiPhotoCompositionAsset?
+        var data: Data?
+        var error: MultiPhotoManifestError?
+        var provenance: MultiPhotoFusionProvenance?
+        var event = "wide_extended_composition_failed"
+        var fields: [String: String] = [:]
+    }
+
+    /// WIDEBIG1112: the same merge the deferred queue runs, for takes processed in memory.
+    private static func processWideExtendedComposition(
+        staged: MultiPhotoStagedResult,
+        request: MultiPhotoCompositionRequest,
+        requiresLUTInputs: Bool,
+        derivativeResult: DerivativeResult,
+        inputDataByAssetID: [String: Data],
+        outputFormat: MultiPhotoOutputFormat,
+        maximumBytes: Int
+    ) -> WideExtendedOutcome {
+        var outcome = WideExtendedOutcome(fields: ["take_id": staged.take.takeID])
+        func fail(_ message: String) -> WideExtendedOutcome {
+            outcome.error = MultiPhotoManifestError(
+                assetID: staged.take.takeID, role: .backWide, stage: "composition", message: message
+            )
+            outcome.fields["reason"] = message
+            return outcome
+        }
+        if let reason = WideExtendedCompositionPolicy.blockReason(for: staged.take) {
+            outcome.event = "wide_extended_composition_blocked"
+            return fail(reason)
+        }
+        if requiresLUTInputs, !hasCompleteCompositionLUTInputs(
+            assets: staged.take.assets,
+            derivedAssets: derivativeResult.derivedAssets,
+            derivatives: derivativeResult.dataByDerivedAssetID,
+            requiredRoles: Set(WideExtendedCompositionPolicy.requiredRoles)
+        ) {
+            return fail("The LUT-processed version was missing, so compositing was skipped instead of mixing with the original.")
+        }
+        do {
+            let result = try WideExtendedCompositionCore().process(
+                take: staged.take,
+                dataByAssetID: inputDataByAssetID,
+                calibration: request.calibration,
+                outputFormat: outputFormat
+            )
+            let retainedBytes = staged.dataByAssetID.values.reduce(0) { $0 + $1.count }
+                + derivativeResult.dataByDerivedAssetID.values.reduce(0) { $0 + $1.count }
+            guard retainedBytes <= maximumBytes, result.data.count <= maximumBytes - retainedBytes else {
+                throw MultiPhotoCompositionError.memoryLimitExceeded
+            }
+            let diagnostics = result.diagnostics
+            outcome.asset = result.asset
+            outcome.data = result.data
+            outcome.event = "wide_extended_composition_completed"
+            outcome.fields.merge(diagnostics.fields) { current, _ in current }
+            outcome.fields["bytes"] = String(result.data.count)
+            outcome.provenance = MultiPhotoFusionProvenance(
+                algorithmVersion: WideExtendedCompositionCore.algorithmVersion,
+                appliedOutcome: diagnostics.usedRegistration ? "merged" : "merged_unregistered",
+                targetFOV: .wideExtended,
+                referenceRole: .backWide,
+                sourceAssetIDs: result.asset.sourceAssetIDs,
+                transferredRoles: [.backUltraWide],
+                rejectedRoles: [],
+                transfers: [MultiPhotoFusionTransferProvenance(
+                    role: .backUltraWide,
+                    sourceAssetID: result.asset.sourceAssetIDs.last,
+                    disposition: "transferred",
+                    confidence: diagnostics.confidence,
+                    transferWeight: 0.78,
+                    sourceRegion: "surround",
+                    registrationOffsetX: diagnostics.shiftX / Double(max(diagnostics.canvasWidth, 1)),
+                    registrationOffsetY: diagnostics.shiftY / Double(max(diagnostics.canvasHeight, 1))
+                )],
+                calibrationVersion: result.asset.calibrationVersion,
+                referenceDimensions: MultiPhotoDimensions(
+                    width: diagnostics.wideWidth, height: diagnostics.wideHeight
+                ),
+                outputDimensions: result.asset.dimensions,
+                outputScale: diagnostics.appliedScale,
+                originalAssetsPreserved: true,
+                sourceMaskPolicy: "wide:native-centre;ultraWide:stretched-surround;feather=\(Int(diagnostics.featherPixels))px"
+            )
+            return outcome
+        } catch {
+            return fail(error.localizedDescription)
+        }
     }
 
     /// Processes one original at a time. Originals remain in

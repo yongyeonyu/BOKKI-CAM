@@ -18,7 +18,7 @@ BOKKI CAM(ShotGuide, iOS 카메라 앱) 작업을 이어받아 주세요. 작업
 - 최신 TestFlight: 1.0.3(126), VALID, BOKKI CAM Internal 그룹. 실기기 설치 확인은 아직.
 - 126에 들어간 것: REVIEW1111 수정 19건, 그리드 메뉴 2단계·화면 안 메뉴(GRIDHIER1111·GRIDINVIEW1112), 구도 그리드(COMPGRID1112), 그리드를 미리보기 위에 그림(GRIDPLACE1112), 커스텀 그리드 편집(OVLSEG1111·OVLTAP1111), 고성능 LUT(LUTSTEP1111: Athens·Edinburgh·London·Seville·Marseille, iPhone 18 Pro만), Jeju·Sapporo·Nice·Naples(사진 전용)·Tromso, 영상 LUT는 실시간만(VIDLIVE1112), 보정 차트 검증(CALIBVERIFY1102).
 - 손 확인 [손]이 필요한 항목이 많이 남았습니다(backlog 4절 아래쪽: 그리드·편집기·LUT 목록·필터 눈 확인).
-- 사용자 확인 전인 이름: London·Seville·Marseille, Nice, Naples, Tromso.
+- LUT 이름 London·Seville·Marseille, Nice, Naples, Tromso는 11/12 사용자 확정.
 
 ## 지켜야 할 것
 - 기기: iPhone 18 Pro Max `00008160-000E195A1140000A`, iPhone 11 Pro `00008030-001628201AD2802E`, 번들 `com.taption.shotguide`.
@@ -40,6 +40,5 @@ BOKKI CAM(ShotGuide, iOS 카메라 앱) 작업을 이어받아 주세요. 작업
 
 ## 다음에 할 만한 것 (사용자 지시를 먼저 따름)
 - TestFlight 126 실기기 설치·동작 확인.
-- 사용자에게 새 LUT 이름 확인 받기.
 - iPhone 11에서 `ShotGuideTests` look 목록 테스트(47개) 실행, 그리드 위치 수정 확인.
 - 황금 나선 모양 개선(오목한 호가 뾰족하게 만남).

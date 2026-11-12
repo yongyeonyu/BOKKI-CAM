@@ -1319,7 +1319,8 @@ final class RVWAP1015AFinalOnlyCompositionPhotosTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let priorityIdentifiers = try await processing.processPriority(takeID: takeID)
-        XCTAssertTrue(priorityIdentifiers.isEmpty)
+        // MPOUT1112: the role photos already saved are the take's results until the composite joins them.
+        XCTAssertEqual(Set(priorityIdentifiers), Set(["composition-final-1", "composition-final-2", "composition-final-3"]))
         // OUTDEF1102 (1903d9a): "saved alongside any composition, in every setting" — Processed means the same in every
         // mode, so the three role derivatives go to Photos in the priority pass, before the composition exists.
         let derivativeCalls = [["derivative:rear-tele"], ["derivative:rear-ultra"], ["derivative:rear-wide"]]
@@ -1357,7 +1358,8 @@ final class RVWAP1015AFinalOnlyCompositionPhotosTests: XCTestCase {
         XCTAssertEqual(calls.createdKeys, derivativeCalls + [["composition:ultraWide"], ["composition:ultraWide"]])
 
         let finalIdentifiers = try await processing.processPriority(takeID: takeID)
-        XCTAssertEqual(finalIdentifiers, ["composition-final-4"])
+        XCTAssertEqual(finalIdentifiers.first, "composition-final-4", "the composite leads the take's results")
+        XCTAssertEqual(Set(finalIdentifiers), Set((1...4).map { "composition-final-\($0)" }))
         XCTAssertEqual(calls.savedIdentifiers, [["composition-final-1"], ["composition-final-2"], ["composition-final-3"],
                                                 ["composition-final-4"]])
     }

@@ -2072,7 +2072,12 @@ final class DualAspectPreviewView: UIView {
                 gridLayers,
                 in: picture.size
             ).cgPath
-            gridLayer.isHidden = gridLayers.isEmpty
+            // A pane with no picture yet (a lens not chosen, the first frame not in) shows no grid on its black.
+            stateLock.lock()
+            let hasPicture = latestImage != nil
+            stateLock.unlock()
+            gridLayer.isHidden = gridLayers.isEmpty || !hasPicture
+            overlayLayer.opacity = hasPicture ? 1 : 0
             if let gridStyle = gridLayers.first?.displayStrokeStyle {
                 applyGridStrokeStyle(gridLayer, style: gridStyle)
             }
@@ -2171,7 +2176,7 @@ final class DualAspectPreviewView: UIView {
             }
             onSourceSizeChanged?(image.extent.size)
             // GRIDNIGHT1112: the picture's place follows the frame size and turn; move the grid with it.
-            if visiblePictureFrame != laidOutPictureFrame { setNeedsLayout() }
+            if visiblePictureFrame != laidOutPictureFrame || gridLayer.isHidden != gridLayers.isEmpty { setNeedsLayout() }
             guard renderer.render(
                       image,
                       colorPlan: colorPlan,
