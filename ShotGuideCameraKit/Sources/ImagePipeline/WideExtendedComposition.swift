@@ -1,5 +1,6 @@
 import CameraContracts
 import CameraMediaProcessing
+import CameraQualityRender
 import CoreImage
 import Foundation
 import ImageIO
@@ -64,6 +65,14 @@ public struct WideExtendedCompositionDiagnostics: Codable, Equatable, Sendable {
     public let gainGreen: Double
     public let gainBlue: Double
     public var captureSkewMilliseconds: Double?
+    /// DISTTABLE1112: where the ultra-wide's distortion values came from; `nil` when none were applied.
+    public var distortionSource: String?
+    public var ultraWideDistortionCoefficients: [Double]?
+    public var wideDistortionCoefficients: [Double]?
+    /// Distance between the fitted curve and the reported one, in reference pixels.
+    public var distortionFitResidualPixels: Double?
+    /// Why each lens did or did not get distortion values ("backWide:no_entry,…").
+    public var distortionStatus: String?
 
     public var fields: [String: String] {
         func number(_ value: Double, _ digits: Int = 3) -> String {
@@ -85,8 +94,45 @@ public struct WideExtendedCompositionDiagnostics: Codable, Equatable, Sendable {
         if let captureSkewMilliseconds {
             result["skew_ms"] = number(captureSkewMilliseconds, 1)
         }
+        result["distortion_source"] = distortionSource ?? "none"
+        if let ultraWideDistortionCoefficients {
+            result["distortion_ultra_wide"] = ultraWideDistortionCoefficients.map { number($0, 6) }.joined(separator: ",")
+        }
+        if let wideDistortionCoefficients {
+            result["distortion_wide"] = wideDistortionCoefficients.map { number($0, 6) }.joined(separator: ",")
+        }
+        if let distortionFitResidualPixels {
+            result["distortion_fit_residual_px"] = number(distortionFitResidualPixels)
+        }
+        if let distortionStatus {
+            result["distortion_status"] = distortionStatus
+        }
         return result
     }
+}
+
+/// DISTTABLE1112: lens distortion to remove from each shot before they are registered and blended.
+/// A lens left `nil` is used as it is.
+public struct WideExtendedDistortionInput: Equatable, Sendable {
+    public var wide: ResolvedLensDistortion?
+    public var ultraWide: ResolvedLensDistortion?
+    /// EXIF orientation each picture was turned upright from (the table is in sensor orientation).
+    public var wideOrientation: Int
+    public var ultraWideOrientation: Int
+
+    public init(
+        wide: ResolvedLensDistortion? = nil,
+        ultraWide: ResolvedLensDistortion? = nil,
+        wideOrientation: Int = 1,
+        ultraWideOrientation: Int = 1
+    ) {
+        self.wide = wide
+        self.ultraWide = ultraWide
+        self.wideOrientation = wideOrientation
+        self.ultraWideOrientation = ultraWideOrientation
+    }
+
+    public var isEmpty: Bool { wide == nil && ultraWide == nil }
 }
 
 public struct WideExtendedComposite {
@@ -163,13 +209,30 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         guard let ultraWide = CIImage(data: ultraWideData, options: [.applyOrientationProperty: true]) else {
             throw WideExtendedCompositionError.invalidImageData(.backUltraWide)
         }
+        // DISTTABLE1112: only a lens with a table entry is straightened; without one this is `nil`
+        // and the merge runs exactly as before.
+        var distortion: WideExtendedDistortionInput?
+        if calibration?.lensDistortion?.isEmpty == false {
+            let input = WideExtendedDistortionInput(
+                wide: calibration?.lensDistortion(for: .backWide),
+                ultraWide: calibration?.lensDistortion(for: .backUltraWide),
+                wideOrientation: Self.exifOrientation(of: wideData),
+                ultraWideOrientation: Self.exifOrientation(of: ultraWideData)
+            )
+            distortion = input.isEmpty ? nil : input
+        }
         let composite = try compose(
             wide: wide,
             ultraWide: ultraWide,
             zoomRatio: WideExtendedCompositionPolicy.zoomRatio(calibration: calibration),
-            options: options
+            options: options,
+            distortion: distortion
         )
         var diagnostics = composite.diagnostics
+        diagnostics.distortionStatus = calibration?.lensDistortionStatus?
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key):\($0.value)" }
+            .joined(separator: ",")
         diagnostics.captureSkewMilliseconds = WideExtendedCompositionPolicy
             .captureSkewNanoseconds(in: take)
             .map { Double($0) / 1_000_000 }
@@ -204,10 +267,31 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         wide: CIImage,
         ultraWide: CIImage,
         zoomRatio: Double,
-        options: WideExtendedCompositionOptions = .default
+        options: WideExtendedCompositionOptions = .default,
+        distortion: WideExtendedDistortionInput? = nil
     ) throws -> WideExtendedComposite {
-        let wideSource = normalized(wide)
-        let ultraSource = normalized(ultraWide)
+        var wideSource = normalized(wide)
+        var ultraSource = normalized(ultraWide)
+        // DISTTABLE1112: straighten each lens that has table values, before anything is measured.
+        // The picture keeps its size; `valid` is the part that still holds real pixels.
+        var wideValid: CGRect?
+        var ultraValid: CGRect?
+        var appliedWide: ResolvedLensDistortion?
+        var appliedUltraWide: ResolvedLensDistortion?
+        if let distortion {
+            if let entry = distortion.wide,
+               let corrected = undistorted(wideSource, entry, orientation: distortion.wideOrientation) {
+                wideSource = corrected.image
+                wideValid = corrected.valid
+                appliedWide = entry
+            }
+            if let entry = distortion.ultraWide,
+               let corrected = undistorted(ultraSource, entry, orientation: distortion.ultraWideOrientation) {
+                ultraSource = corrected.image
+                ultraValid = corrected.valid
+                appliedUltraWide = entry
+            }
+        }
         let wideSize = wideSource.extent.size
         let ultraSize = ultraSource.extent.size
         guard wideSize.width >= 16, wideSize.height >= 16,
@@ -228,6 +312,18 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         let placedWidth = CGFloat(canvas.wideDimensions.width)
         let placedHeight = CGFloat(canvas.wideDimensions.height)
         let wideRect = CGRect(x: 0, y: 0, width: placedWidth, height: placedHeight)
+        // Part of the wide that is blended in: all of it unless straightening emptied its edge.
+        var blendRect = wideRect
+        if let wideValid, wideValid != wideSource.extent {
+            let scaleX = placedWidth / wideSize.width, scaleY = placedHeight / wideSize.height
+            let minX = (wideValid.minX * scaleX).rounded(.up), minY = (wideValid.minY * scaleY).rounded(.up)
+            let scaled = CGRect(
+                x: minX, y: minY,
+                width: (wideValid.maxX * scaleX).rounded(.down) - minX,
+                height: (wideValid.maxY * scaleY).rounded(.down) - minY
+            ).intersection(wideRect)
+            if !scaled.isNull, scaled.width >= 16, scaled.height >= 16 { blendRect = scaled }
+        }
 
         // (1) The wide keeps its own pixels unless the pixel cap applies.
         let placedWide = canvas.appliedScale < 1
@@ -246,14 +342,14 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         var usedRegistration = registration.confidence >= options.minimumConfidence
         var placement = ultraWidePlacement(
             ultraSize: ultraSize, wideRect: wideRect, ratio: ratio,
-            registration: usedRegistration ? registration : .identity
+            registration: usedRegistration ? registration : .identity, valid: ultraValid
         )
         var outputRect = nominalCanvas.intersection(placement.coverage)
         if usedRegistration, !outputRect.contains(wideRect) {
             // A placement that cannot even surround the wide is not a registration.
             usedRegistration = false
             placement = ultraWidePlacement(
-                ultraSize: ultraSize, wideRect: wideRect, ratio: ratio, registration: .identity
+                ultraSize: ultraSize, wideRect: wideRect, ratio: ratio, registration: .identity, valid: ultraValid
             )
             outputRect = nominalCanvas.intersection(placement.coverage)
         }
@@ -261,7 +357,7 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             throw WideExtendedCompositionError.invalidDimensions
         }
         let nominal = ultraWidePlacement(
-            ultraSize: ultraSize, wideRect: wideRect, ratio: ratio, registration: .identity
+            ultraSize: ultraSize, wideRect: wideRect, ratio: ratio, registration: .identity, valid: ultraValid
         )
 
         // (2) Ultra-wide stretched to the canvas (Lanczos), then moved by whole pixels.
@@ -277,12 +373,12 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         // could not close the gap. The gain is now a smooth map: wide over ultra-wide where they overlap, both
         // blurred so detail and parallax do not print through, held at its edge value outside the overlap. The
         // two pictures then meet at the same brightness all along the seam.
-        stretched = Self.locallyMatched(stretched, to: placedWide, overlap: wideRect, fallback: gains)
+        stretched = Self.locallyMatched(stretched, to: placedWide, overlap: blendRect, fallback: gains)
 
         // (5)/(6) Feathered edge inside the wide; wider when the registration is not trusted.
         let fraction = usedRegistration ? options.featherFraction : options.lowConfidenceFeatherFraction
         let feather = max(2, min(placedWidth, placedHeight) * CGFloat(fraction))
-        let mask = featherMask(wideRect: wideRect, feather: feather, canvas: outputRect)
+        let mask = featherMask(wideRect: blendRect, feather: feather, canvas: outputRect)
         guard let blend = CIFilter(name: "CIBlendWithMask") else {
             throw WideExtendedCompositionError.renderFailed
         }
@@ -296,7 +392,7 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             .cropped(to: outputRect)
             .transformed(by: CGAffineTransform(translationX: -outputRect.minX, y: -outputRect.minY))
 
-        let diagnostics = WideExtendedCompositionDiagnostics(
+        var diagnostics = WideExtendedCompositionDiagnostics(
             canvasWidth: Int(outputRect.width),
             canvasHeight: Int(outputRect.height),
             wideOriginX: Int(-outputRect.minX),
@@ -315,6 +411,15 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             gainGreen: gains.green,
             gainBlue: gains.blue
         )
+        if appliedWide != nil || appliedUltraWide != nil {
+            func coefficients(_ entry: ResolvedLensDistortion?) -> [Double]? {
+                entry.map { [$0.kernelCoefficients.0, $0.kernelCoefficients.1, $0.kernelCoefficients.2] }
+            }
+            diagnostics.distortionSource = (appliedUltraWide ?? appliedWide)?.source.rawValue
+            diagnostics.ultraWideDistortionCoefficients = coefficients(appliedUltraWide)
+            diagnostics.wideDistortionCoefficients = coefficients(appliedWide)
+            diagnostics.distortionFitResidualPixels = (appliedUltraWide ?? appliedWide)?.fitResidualPixels
+        }
         return WideExtendedComposite(
             image: output,
             colorSpace: outputColorSpace(for: wide),
@@ -336,7 +441,8 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         ultraSize: CGSize,
         wideRect: CGRect,
         ratio: Double,
-        registration: Registration
+        registration: Registration,
+        valid: CGRect? = nil
     ) -> Placement {
         // Footprint of the wide inside the ultra-wide, in ultra-wide pixels.
         let footprintWidth = ultraSize.width * CGFloat(registration.scale / ratio)
@@ -350,12 +456,21 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             x: (-footprintMinX * scaleX).rounded(),
             y: (-footprintMinY * scaleY).rounded()
         )
-        let extent = CGRect(
+        var extent = CGRect(
             x: translation.x,
             y: translation.y,
             width: ultraSize.width * scaleX,
             height: ultraSize.height * scaleY
         )
+        if let valid {
+            // DISTTABLE1112: only the part of the straightened ultra-wide that holds real pixels.
+            extent = CGRect(
+                x: translation.x + valid.minX * scaleX,
+                y: translation.y + valid.minY * scaleY,
+                width: valid.width * scaleX,
+                height: valid.height * scaleY
+            )
+        }
         let minX = extent.minX.rounded(.up), minY = extent.minY.rounded(.up)
         let coverage = CGRect(
             x: minX,
@@ -364,6 +479,53 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             height: max(0, (extent.maxY + 0.001).rounded(.down) - minY)
         )
         return Placement(scaleX: scaleX, scaleY: scaleY, translation: translation, coverage: coverage)
+    }
+
+    /// DISTTABLE1112: the same radial kernel and convention the three-lens renderers use
+    /// (`CameraMetalImageKernels.radialUndistortion`, radius = long side). `image` starts at (0, 0).
+    private func undistorted(
+        _ image: CIImage,
+        _ distortion: ResolvedLensDistortion,
+        orientation: Int
+    ) -> (image: CIImage, valid: CGRect)? {
+        let extent = image.extent
+        guard !distortion.isIdentity,
+              let placement = LensDistortionGeometry.placement(
+                  distortion, imageWidth: Double(extent.width), imageHeight: Double(extent.height),
+                  exifOrientation: orientation
+              ) else { return nil }
+        let coefficients = distortion.kernelCoefficients
+        // The table's centre is measured from the top-left; this maps it to working space.
+        let center = CameraMetalImageKernels.workingSpaceCenter(
+            legacySamplerCenter: CGPoint(x: placement.centerX, y: placement.centerY),
+            extent: extent
+        )
+        guard let corrected = CameraMetalImageKernels.radialUndistortion(
+            image,
+            center: center,
+            radius: CGFloat(placement.radius),
+            coefficients: (CGFloat(coefficients.0), CGFloat(coefficients.1), CGFloat(coefficients.2))
+        ) else { return nil }
+        let valid = LensDistortionGeometry.validRect(
+            imageWidth: Double(extent.width), imageHeight: Double(extent.height),
+            placement: placement, coefficients: [coefficients.0, coefficients.1, coefficients.2]
+        )
+        return (
+            corrected.cropped(to: extent),
+            CGRect(
+                x: extent.minX + valid.minX, y: extent.maxY - valid.maxY,
+                width: valid.width, height: valid.height
+            )
+        )
+    }
+
+    static func exifOrientation(of data: Data) -> Int {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let value = properties[kCGImagePropertyOrientation] as? Int, (1...8).contains(value) else {
+            return 1
+        }
+        return value
     }
 
     private func normalized(_ image: CIImage) -> CIImage {

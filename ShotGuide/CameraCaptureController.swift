@@ -839,7 +839,8 @@ final class CameraCaptureController {
             mode: multiPhotoMergeMode,
             selectedRoles: multiPhotoCaptureRoles,
             wideDimensions: MultiPhotoDimensions(width: wideResolution.width, height: wideResolution.height),
-            calibration: multiPhotoCalibrationProfile
+            // DISTTABLE1112: lens values the device delivered since the profile was built.
+            calibration: multiPhotoCalibrationProfile.map(multiPhotoCaptureService.applyingLiveLensDistortion(to:))
         ) {
             return merge
         }
@@ -1191,7 +1192,8 @@ final class CameraCaptureController {
         let rearRoles = Set(MultiPhotoProductionResultPolicy.allowedRoles)
         let restoredRoles = Set(storedRoles).intersection(rearRoles)
         selectedMultiPhotoRoles = restoredRoles.isEmpty ? rearRoles : restoredRoles
-        if LaunchArguments.contains(launchArguments, .selectAllMultiPhotoRoles) {
+        if LaunchArguments.contains(launchArguments, .selectAllMultiPhotoRoles)
+            || LaunchArguments.contains(launchArguments, .uiTestDistortionProbe) {
             selectedMultiPhotoRoles = rearRoles
         }
         // Existing preferences seed the first JSON profile.

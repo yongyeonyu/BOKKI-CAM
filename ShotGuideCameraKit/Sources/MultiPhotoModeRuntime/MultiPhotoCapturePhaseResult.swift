@@ -15,6 +15,8 @@ struct CapturedPhoto: Sendable {
     let hostTimestamp: CaptureClock
     let hasNativeCaptureTimestamp: Bool
     let orientationResolution: CameraOrientationResolution
+    /// DISTTABLE1112: lens values delivered with the shot, when the request could ask for them.
+    var calibrationSample: LensCalibrationSample?
 }
 
 final class CapturePhaseCoordinator: @unchecked Sendable {
@@ -87,6 +89,7 @@ final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     private var timestamp: CaptureClock?
     private var hostTimestamp: CaptureClock?
     private var processingError: Error?
+    private var calibrationSample: LensCalibrationSample?
     private var didComplete = false
 
     init(
@@ -118,6 +121,7 @@ final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
         self.data = data
+        calibrationSample = photo.cameraCalibrationData.map(LensCalibrationSample.init)
         let seconds = photo.timestamp.seconds
         if photo.timestamp.isValid, seconds.isFinite, seconds >= 0 {
             timestamp = CaptureClock(seconds: seconds)
@@ -144,7 +148,8 @@ final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
                 presentationTimestamp: timestamp ?? fallbackTimestamp,
                 hostTimestamp: hostTimestamp ?? fallbackTimestamp,
                 hasNativeCaptureTimestamp: timestamp != nil,
-                orientationResolution: orientationResolution
+                orientationResolution: orientationResolution,
+                calibrationSample: calibrationSample
             ))
         } else {
             result = .failure(MultiPhotoCaptureError.captureFailed("There is no photo data."))

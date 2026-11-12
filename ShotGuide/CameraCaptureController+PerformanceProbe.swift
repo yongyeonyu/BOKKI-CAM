@@ -15,6 +15,8 @@ import CameraHardwareKit
 import CameraInteractionKit
 import CameraMediaProcessing
 import CameraSessionRuntime
+import enum MultiPhotoModeRuntime.LensDistortionDeviceModel
+import class MultiPhotoModeRuntime.LensDistortionProbeSession
 import enum CameraCore.CameraMode
 import enum CameraCore.HorizonLockMode
 import enum CameraCore.CameraPhysicalOrientation
@@ -302,6 +304,10 @@ extension CameraCaptureController {
         }
         if LaunchArguments.has(.uiTestTorchProbe) {
             performanceTask = Task { @MainActor [weak self] in await self?.runTorchProbe() }
+            return
+        }
+        if LaunchArguments.has(.uiTestDistortionProbe) {
+            performanceTask = Task { @MainActor [weak self] in await self?.runDistortionProbe() }
             return
         }
         if LaunchArguments.has(.uiTestRecipeBench) {
@@ -2023,6 +2029,58 @@ extension CameraCaptureController {
         try? await Task.sleep(for: .seconds(2))
         poller.cancel()
         recordDualAspectTorchStep("done")
+    }
+
+    /// DISTTABLE1112: the lens values the device reports for each rear lens, written to
+    /// `Documents/DISTTABLE1112/distortion.json`. First what Multi Photo's own graph can deliver (no capture),
+    /// then one measuring capture on the rear virtual camera with the app's camera stopped. No photo is saved.
+    func runDistortionProbe() async {
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("DISTTABLE1112", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        func save(_ report: LensDistortionProbeReport) {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try? encoder.encode(report).write(to: directory.appendingPathComponent("distortion.json"), options: .atomic)
+        }
+        var report = LensDistortionProbeReport(state: "waiting_for_camera", deviceModel: LensDistortionDeviceModel.current)
+        save(report)
+        for _ in 0..<100 where !hasActiveCaptureSession { try? await Task.sleep(for: .milliseconds(100)) }
+        if settings.mode != .multiPhoto { setMode(.multiPhoto) }
+        try? await Task.sleep(for: .seconds(6))
+        let facts = await multiPhotoCaptureService.lensCalibrationFacts()
+        report.state = "measuring"
+        report.notes = ["mode=\(settings.mode.rawValue)", "graph=\(activeCaptureGraph.rawValue)"]
+        report.lenses = facts
+        save(report)
+        // stop() cancels this probe's task, so the measuring capture must not inherit that cancellation.
+        stop()
+        var measured = await Task.detached { () -> LensDistortionProbeReport in
+            try? await Task.sleep(for: .seconds(2))
+            return await LensDistortionProbeSession().measure()
+        }.value
+        measured.notes = report.notes + measured.notes
+        for fact in facts {
+            if let index = measured.lenses.firstIndex(where: { $0.role == fact.role }) {
+                measured.lenses[index].multiPhotoDeliverySupported = fact.multiPhotoDeliverySupported
+                measured.lenses[index].multiPhotoDeliveryEnabled = fact.multiPhotoDeliveryEnabled
+                measured.lenses[index].multiPhotoGeometricCorrectionSupported = fact.multiPhotoGeometricCorrectionSupported
+                measured.lenses[index].multiPhotoGeometricCorrectionEnabled = fact.multiPhotoGeometricCorrectionEnabled
+                measured.lenses[index].missing = fact.missing + measured.lenses[index].missing
+            } else {
+                var unmeasured = fact
+                unmeasured.missing.append("lens_not_in_measuring_capture")
+                measured.lenses.append(unmeasured)
+            }
+        }
+        save(measured)
+        CameraDiagnostics.shared.record("distortion_probe_finished", fields: [
+            "state": measured.state,
+            "device_model": measured.deviceModel,
+            "lenses": measured.lenses.map { "\($0.role):\($0.delivered)" }.joined(separator: ","),
+            "notes": measured.notes.joined(separator: ";")
+        ])
+        start()
     }
 
     func runTorchProbe() async {

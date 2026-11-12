@@ -858,6 +858,9 @@ extension CameraCaptureController {
         // GRIDNIGHT1112: in camera-restricted mode (MDMUIX1001, hosted tests) this app runs no session of its own, so
         // there is nothing to protect; a test's own capture service must not be stopped as stray. Debug builds only.
         guard !LaunchArguments.has(.uiTestCameraRestricted) else { return }
+        // DISTTABLE1112: the distortion probe reads the lenses through a session of its own; stopped as stray, its
+        // capture failed with "Cannot Record" (iPhone 11 Pro, 11/12).
+        guard !LaunchArguments.has(.uiTestDistortionProbe) else { return }
         guard let session = object as? AVCaptureSession,
               sessionName(for: session) == "unknown",
               activeCaptureGraph != .dualAspect else { return }

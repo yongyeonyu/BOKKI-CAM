@@ -97,6 +97,7 @@ enum LaunchFlag {
     case uiTestPhysicalOrientation
     case uiTestMultiCameraLayout
     case uiTestMenuProbe
+    case uiTestDistortionProbe
     case uiTestPurgeCaptureStaging
     case uiTestRecordingAspect
     case uiTestRecordingBackResolution
@@ -248,6 +249,8 @@ enum LaunchFlag {
         case .uiTestPhysicalOrientation: "-ShotGuideUITestPhysicalOrientation"
         case .uiTestMultiCameraLayout: "-ShotGuideUITestMultiCameraLayout"
         case .uiTestMenuProbe: "-ShotGuideUITestMenuProbe"
+        // DISTTABLE1112: lens distortion values per rear lens → Documents/DISTTABLE1112/distortion.json.
+        case .uiTestDistortionProbe: "-ShotGuideUITestDistortionProbe"
         case .uiTestPurgeCaptureStaging: "-ShotGuideUITestPurgeCaptureStaging"
         case .uiTestRecordingAspect: "-ShotGuideUITestRecordingAspect"
         case .uiTestRecordingBackResolution: "-ShotGuideUITestRecordingBackResolution"

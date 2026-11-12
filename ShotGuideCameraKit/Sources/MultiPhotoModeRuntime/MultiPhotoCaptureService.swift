@@ -145,6 +145,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private var previewCycleTransitionActive = false
     private let captureOperation = MultiPhotoCaptureOperationState()
     private let eventLock = NSLock()
+    /// DISTTABLE1112: lens values delivered in this run and each lens's correction state.
+    private let lensDistortionStore = LensDistortionLiveStore()
     private var sessionNotificationObservers: [NSObjectProtocol] = []
     private var storedEventHandler: (@Sendable (String, [String: String]) -> Void)?
     /// FIX26-1028 (#13): depth frames from the LiDAR device standing in for the back wide role.
@@ -462,11 +464,49 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 zoomFactor: min(max(zoomFactor, 0.1), 8)
             )
         }
-        return MultiPhotoCalibrationProfile(
+        // DISTTABLE1112: distortion per lens, when the table or the device has values for it.
+        lensDistortionStore.setImageStates(devicesByRole.mapValues(LensDistortionImageState.init(device:)))
+        return lensDistortionStore.applying(to: MultiPhotoCalibrationProfile(
             version: "avfoundation-fov-v1",
             modelIdentifier: wide.modelID,
             lenses: calibrations
-        )
+        ))
+    }
+
+    /// DISTTABLE1112: `profile` with the lens values delivered since it was built.
+    public func applyingLiveLensDistortion(to profile: MultiPhotoCalibrationProfile) -> MultiPhotoCalibrationProfile {
+        lensDistortionStore.applying(to: profile)
+    }
+
+    /// DISTTABLE1112 probe: what Multi Photo's own graph can say about each rear lens, without a capture.
+    public func lensCalibrationFacts() async -> [LensDistortionProbeLens] {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let model = LensDistortionDeviceModel.current
+                let outputs = self.configuredOutputs
+                var facts: [LensDistortionProbeLens] = []
+                for device in self.makeDiscoverySession().devices where device.constituentDevices.isEmpty {
+                    guard let role = self.role(for: device), role != .front else { continue }
+                    var lens = LensDistortionProbeLens(
+                        deviceModel: model, role: role.rawValue, deviceType: device.deviceType.rawValue
+                    )
+                    lens.multiPhotoGeometricCorrectionSupported = device.isGeometricDistortionCorrectionSupported
+                    lens.multiPhotoGeometricCorrectionEnabled = device.isGeometricDistortionCorrectionEnabled
+                    if let configured = outputs.first(where: { $0.role == role }) {
+                        let supported = configured.output.isCameraCalibrationDataDeliverySupported
+                        lens.multiPhotoDeliverySupported = supported
+                        // One physical lens per output: there are no constituent devices to select.
+                        lens.multiPhotoDeliveryEnabled = LensCalibrationDeliveryPolicy.decision(
+                            outputSupportsDelivery: supported, constituentDeviceCount: 0
+                        ).isEnabled
+                    } else {
+                        lens.missing.append("multi_photo_photo_output_not_configured")
+                    }
+                    facts.append(lens)
+                }
+                continuation.resume(returning: facts)
+            }
+        }
     }
 
     public func plan(for roles: [MultiCameraRole], preferredCaptureRole: MultiCameraRole? = nil) -> MultiPhotoCapturePlan {
@@ -4989,6 +5029,21 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                                 self.activeDelegates.removeValue(forKey: delegateID)
                                 switch result {
                                 case .success(let photo):
+                                    if let sample = photo.calibrationSample {
+                                        // DISTTABLE1112: values the device sent with this shot.
+                                        switch self.lensDistortionStore.record(role: photo.role, sample: sample) {
+                                        case .success(let entry):
+                                            self.emit("lens_distortion_delivered", [
+                                                "role": photo.role.rawValue,
+                                                "coefficients": entry.coefficients.map { String($0) }.joined(separator: ","),
+                                                "fit_residual_px": String(entry.fitResidualPixels ?? 0)
+                                            ])
+                                        case .failure(let error):
+                                            self.emit("lens_distortion_delivered", [
+                                                "role": photo.role.rawValue, "fit_error": String(describing: error)
+                                            ])
+                                        }
+                                    }
                                     self.emit("photo_delegate_complete", [
                                         "operation_id": operation.id.uuidString,
                                         "role": photo.role.rawValue,
@@ -5017,6 +5072,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             to: settings,
                             output: configured.output
                         )
+                        // DISTTABLE1112: ask for the lens values only where AVFoundation allows it. Nothing
+                        // about the capture is changed to make it allowed; the answer is recorded.
+                        let calibrationSupported = configured.output.isCameraCalibrationDataDeliverySupported
+                        let calibrationDelivery = LensCalibrationDeliveryPolicy.decision(
+                            outputSupportsDelivery: calibrationSupported,
+                            constituentDeviceCount: settings.virtualDeviceConstituentPhotoDeliveryEnabledDevices.count
+                        )
+                        if calibrationDelivery.isEnabled {
+                            settings.isCameraCalibrationDataDeliveryEnabled = true
+                        }
                         let requestFields = [
                             "operation_id": operation.id.uuidString,
                             "role": configured.role.rawValue,
@@ -5031,7 +5096,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             "zero_shutter_lag": String(configured.output.isZeroShutterLagEnabled),
                             "responsive_capture": String(configured.output.isResponsiveCaptureEnabled),
                             "fast_capture": String(configured.output.isFastCapturePrioritizationEnabled),
-                            "preferred_capture_role": preferredCaptureRole?.rawValue ?? "none"
+                            "preferred_capture_role": preferredCaptureRole?.rawValue ?? "none",
+                            "calibration_delivery_supported": String(calibrationSupported),
+                            "calibration_delivery": calibrationDelivery.reason
                         ].merging(MultiPhotoCaptureFocusReadiness.diagnosticFields(for: configured.device)) { _, value in value }
                             .merging(shutterSound.diagnosticFields) { _, value in value }
                         requests.append((configured.output, settings, delegate, delegateID, requestFields))

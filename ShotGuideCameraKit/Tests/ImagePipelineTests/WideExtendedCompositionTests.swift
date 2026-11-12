@@ -250,6 +250,189 @@ final class WideExtendedCompositionTests: XCTestCase {
         }
     }
 
+    // MARK: DISTTABLE1112 lens distortion
+
+    private func ultraWideDistortion(_ coefficients: [Double]) -> ResolvedLensDistortion {
+        ResolvedLensDistortion(
+            role: .backUltraWide, source: .device, coefficients: coefficients,
+            referenceWidth: wideWidth, referenceHeight: wideHeight, fitResidualPixels: 0.125
+        )
+    }
+
+    func testBarrelDistortedUltraWideMeetsTheWideBetterWithItsTableEntry() throws {
+        let coefficients = [-0.15, 0.02, 0.0]
+        let wide = CIImage(cgImage: try makeWide())
+        let ultraWide = CIImage(cgImage: try makeUltraWide(distortion: coefficients))
+        let core = WideExtendedCompositionCore(context: context)
+        let plain = try core.compose(wide: wide, ultraWide: ultraWide, zoomRatio: 2)
+        let corrected = try core.compose(
+            wide: wide, ultraWide: ultraWide, zoomRatio: 2,
+            distortion: WideExtendedDistortionInput(ultraWide: ultraWideDistortion(coefficients))
+        )
+        XCTAssertNil(plain.diagnostics.distortionSource)
+        XCTAssertEqual(plain.diagnostics.fields["distortion_source"], "none")
+        XCTAssertNil(plain.diagnostics.fields["distortion_ultra_wide"])
+        XCTAssertEqual(corrected.diagnostics.distortionSource, "device")
+        XCTAssertEqual(corrected.diagnostics.fields["distortion_source"], "device")
+        XCTAssertEqual(corrected.diagnostics.fields["distortion_ultra_wide"], "-0.150000,0.020000,0.000000")
+        XCTAssertEqual(corrected.diagnostics.fields["distortion_fit_residual_px"], "0.125")
+        XCTAssertNil(corrected.diagnostics.fields["distortion_wide"])
+        // A barrel lens keeps every corrected pixel inside the shot, so the canvas stays whole.
+        XCTAssertEqual(corrected.diagnostics.canvasWidth, 480)
+        XCTAssertEqual(corrected.diagnostics.canvasHeight, 360)
+        XCTAssertTrue(corrected.diagnostics.usedRegistration, "confidence \(corrected.diagnostics.confidence)")
+        XCTAssertEqual(corrected.diagnostics.registrationScale, 1, accuracy: 0.006)
+        XCTAssertGreaterThanOrEqual(corrected.diagnostics.confidence, plain.diagnostics.confidence)
+
+        let plainPixels = try pixels(plain), correctedPixels = try pixels(corrected)
+        // The band just outside the wide is where the two lenses meet.
+        let plainSeam = try seamDifferenceFromScene(plainPixels, diagnostics: plain.diagnostics)
+        let correctedSeam = try seamDifferenceFromScene(correctedPixels, diagnostics: corrected.diagnostics)
+        XCTAssertLessThan(correctedSeam, plainSeam * 0.6, "seam \(correctedSeam) vs \(plainSeam)")
+        let plainWhole = try meanDifferenceFromScene(plainPixels, diagnostics: plain.diagnostics, shiftX: 0, shiftY: 0)
+        let correctedWhole = try meanDifferenceFromScene(
+            correctedPixels, diagnostics: corrected.diagnostics, shiftX: 0, shiftY: 0
+        )
+        XCTAssertLessThan(correctedWhole, plainWhole * 0.6, "whole \(correctedWhole) vs \(plainWhole)")
+        XCTAssertLessThan(correctedWhole, 3.5)
+    }
+
+    func testNoTableEntryLeavesTheMergeUnchanged() throws {
+        let wide = CIImage(cgImage: try makeWide(shiftX: 6, shiftY: -4))
+        let ultraWide = CIImage(cgImage: try makeUltraWide(distortion: [-0.1, 0, 0]))
+        let core = WideExtendedCompositionCore(context: context)
+        let before = try core.compose(wide: wide, ultraWide: ultraWide, zoomRatio: 2)
+        for input in [
+            nil,
+            WideExtendedDistortionInput(),
+            // All-zero coefficients are no correction either.
+            WideExtendedDistortionInput(ultraWide: ultraWideDistortion([0, 0, 0]))
+        ] {
+            let after = try core.compose(wide: wide, ultraWide: ultraWide, zoomRatio: 2, distortion: input)
+            XCTAssertEqual(after.diagnostics, before.diagnostics)
+            XCTAssertEqual(try pixels(after).bytes, try pixels(before).bytes)
+        }
+        // The encoded path: a profile without entries gives the same bytes as no profile at all.
+        let take = makeTake(skewMilliseconds: 0)
+        let data = [
+            "take-wide": try jpeg(try makeWide()),
+            "take-ultra": try jpeg(try makeUltraWide(distortion: [-0.1, 0, 0]))
+        ]
+        let withoutProfile = try core.process(take: take, dataByAssetID: data, calibration: nil, outputFormat: .jpeg)
+        let withEmptyProfile = try core.process(
+            take: take, dataByAssetID: data, calibration: .baseline, outputFormat: .jpeg
+        )
+        XCTAssertEqual(withEmptyProfile.data, withoutProfile.data)
+        XCTAssertEqual(withEmptyProfile.diagnostics.fields, withoutProfile.diagnostics.fields)
+        XCTAssertEqual(withoutProfile.diagnostics.fields["distortion_source"], "none")
+    }
+
+    func testProcessTakesTheEntryFromTheProfileAndRecordsIt() throws {
+        let coefficients = [-0.15, 0.02, 0.0]
+        let take = makeTake(skewMilliseconds: 0)
+        let data = [
+            "take-wide": try jpeg(try makeWide()),
+            "take-ultra": try jpeg(try makeUltraWide(distortion: coefficients))
+        ]
+        let profile = MultiPhotoCalibrationProfile.baseline.withLensDistortion(
+            [ultraWideDistortion(coefficients)],
+            status: ["backUltraWide": "applied", "backWide": "no_entry"]
+        )
+        let core = WideExtendedCompositionCore(context: context)
+        let plain = try core.process(take: take, dataByAssetID: data, calibration: .baseline, outputFormat: .jpeg)
+        let corrected = try core.process(take: take, dataByAssetID: data, calibration: profile, outputFormat: .jpeg)
+        XCTAssertEqual(corrected.diagnostics.fields["distortion_source"], "device")
+        XCTAssertEqual(corrected.diagnostics.fields["distortion_ultra_wide"], "-0.150000,0.020000,0.000000")
+        XCTAssertEqual(corrected.diagnostics.fields["distortion_status"], "backUltraWide:applied,backWide:no_entry")
+        XCTAssertEqual(corrected.asset.dimensions, MultiPhotoDimensions(width: 480, height: 360))
+        func decoded(_ data: Data) throws -> Pixels {
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+            return try pixels(try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)))
+        }
+        XCTAssertLessThan(
+            try meanDifferenceFromScene(try decoded(corrected.data), diagnostics: corrected.diagnostics, shiftX: 0, shiftY: 0),
+            try meanDifferenceFromScene(try decoded(plain.data), diagnostics: plain.diagnostics, shiftX: 0, shiftY: 0) * 0.7
+        )
+    }
+
+    func testPincushionCorrectionCutsTheEdgeThatHoldsNoRealPixels() throws {
+        // Corners pushed out: straightening reads past the shot's edge, so that band is cropped away.
+        let coefficients = [0.12, 0.0, 0.0]
+        let wide = CIImage(cgImage: try makeWide())
+        let ultraWide = CIImage(cgImage: try makeUltraWide(distortion: coefficients))
+        let composite = try WideExtendedCompositionCore(context: context).compose(
+            wide: wide, ultraWide: ultraWide, zoomRatio: 2,
+            distortion: WideExtendedDistortionInput(ultraWide: ultraWideDistortion(coefficients))
+        )
+        let diagnostics = composite.diagnostics
+        XCTAssertLessThan(diagnostics.canvasWidth, 480)
+        XCTAssertLessThan(diagnostics.canvasHeight, 360)
+        XCTAssertGreaterThan(diagnostics.canvasWidth, 440)
+        XCTAssertGreaterThan(diagnostics.canvasHeight, 330)
+        XCTAssertEqual(diagnostics.wideWidth, wideWidth)
+        let output = try pixels(composite)
+        XCTAssertEqual(output.width, diagnostics.canvasWidth)
+        // Every kept pixel, the outermost included, is the scene.
+        XCTAssertLessThan(try meanDifferenceFromScene(output, diagnostics: diagnostics, shiftX: 0, shiftY: 0), 3.5)
+        XCTAssertLessThan(try seamDifferenceFromScene(output, diagnostics: diagnostics, inner: -1, outer: 1_000), 4)
+    }
+
+    func testWideEntryIsAppliedAndRecorded() throws {
+        let coefficients = [-0.06, 0.0, 0.0]
+        let wideImage = try render(
+            width: wideWidth, height: wideHeight,
+            originX: (worldWidth - Double(wideWidth)) / 2, originY: (worldHeight - Double(wideHeight)) / 2,
+            unitsPerPixel: 1, distortion: coefficients
+        )
+        let ultraWide = CIImage(cgImage: try makeUltraWide())
+        let entry = ResolvedLensDistortion(
+            role: .backWide, source: .chart, coefficients: coefficients,
+            referenceWidth: wideWidth, referenceHeight: wideHeight
+        )
+        let core = WideExtendedCompositionCore(context: context)
+        let plain = try core.compose(wide: CIImage(cgImage: wideImage), ultraWide: ultraWide, zoomRatio: 2)
+        let corrected = try core.compose(
+            wide: CIImage(cgImage: wideImage), ultraWide: ultraWide, zoomRatio: 2,
+            distortion: WideExtendedDistortionInput(wide: entry)
+        )
+        XCTAssertEqual(corrected.diagnostics.fields["distortion_source"], "chart")
+        XCTAssertEqual(corrected.diagnostics.fields["distortion_wide"], "-0.060000,0.000000,0.000000")
+        XCTAssertNil(corrected.diagnostics.fields["distortion_ultra_wide"])
+        XCTAssertLessThan(
+            try meanDifferenceFromScene(try pixels(corrected), diagnostics: corrected.diagnostics, shiftX: 0, shiftY: 0),
+            try meanDifferenceFromScene(try pixels(plain), diagnostics: plain.diagnostics, shiftX: 0, shiftY: 0)
+        )
+    }
+
+    /// Mean absolute error against the scene in the band `inner`...`outer` pixels outside the wide.
+    private func seamDifferenceFromScene(
+        _ output: Pixels,
+        diagnostics: WideExtendedCompositionDiagnostics,
+        inner: Int = 1,
+        outer: Int = 24
+    ) throws -> Double {
+        let originX = (worldWidth - Double(wideWidth)) / 2 - Double(diagnostics.wideOriginX)
+        let originY = (worldHeight - Double(wideHeight)) / 2 - Double(diagnostics.wideOriginY)
+        let minX = diagnostics.wideOriginX, maxX = minX + diagnostics.wideWidth
+        let minY = diagnostics.wideOriginY, maxY = minY + diagnostics.wideHeight
+        var total = 0.0
+        var count = 0.0
+        for y in 0..<output.height {
+            for x in 0..<output.width {
+                let distance = max(minX - x, x - (maxX - 1), minY - y, y - (maxY - 1))
+                guard distance >= inner, distance <= outer else { continue }
+                let expected = scene(originX + Double(x) + 0.5, originY + Double(y) + 0.5)
+                let index = (y * output.width + x) * 4
+                total += abs(Double(output.bytes[index]) - expected.0 * 255)
+                total += abs(Double(output.bytes[index + 1]) - expected.1 * 255)
+                total += abs(Double(output.bytes[index + 2]) - expected.2 * 255)
+                count += 3
+            }
+        }
+        let samples = try XCTUnwrap(count > 0 ? count : nil)
+        return total / samples
+    }
+
     // MARK: Fixtures
 
     private struct Pixels {
@@ -317,17 +500,36 @@ final class WideExtendedCompositionTests: XCTestCase {
         height: Int,
         originX: Double,
         originY: Double,
-        unitsPerPixel: Double
+        unitsPerPixel: Double,
+        distortion: [Double]? = nil
     ) throws -> CGImage {
+        // DISTTABLE1112: what a lens with these kernel coefficients would capture. The corrected picture's
+        // point `u` reads the captured picture at `c + (u - c) f(|u - c|^2 / R^2)`, so the captured pixel
+        // shows the scene at the `u` that lands on it.
+        let centreX = Double(width) / 2, centreY = Double(height) / 2
+        let kernelRadius = Double(max(width, height))
+        func undistorted(_ x: Double, _ y: Double) -> (Double, Double) {
+            guard let distortion else { return (x, y) }
+            let dx = x - centreX, dy = y - centreY
+            let captured = (dx * dx + dy * dy).squareRoot()
+            guard captured > 0 else { return (x, y) }
+            var radius = captured
+            for _ in 0..<40 {
+                let s = radius * radius / (kernelRadius * kernelRadius)
+                radius = captured / LensDistortionGeometry.factor(distortion, s: s)
+            }
+            return (centreX + dx * radius / captured, centreY + dy * radius / captured)
+        }
         var bytes = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
             for x in 0..<width {
                 // 2x2 supersampling stands in for the sensor's pixel area.
                 var sum = (0.0, 0.0, 0.0)
                 for (subX, subY) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                    let point = undistorted(Double(x) + subX, Double(y) + subY)
                     let value = scene(
-                        originX + (Double(x) + subX) * unitsPerPixel,
-                        originY + (Double(y) + subY) * unitsPerPixel
+                        originX + point.0 * unitsPerPixel,
+                        originY + point.1 * unitsPerPixel
                     )
                     sum = (sum.0 + value.0, sum.1 + value.1, sum.2 + value.2)
                 }
@@ -349,12 +551,13 @@ final class WideExtendedCompositionTests: XCTestCase {
         )
     }
 
-    private func makeUltraWide(ratio: Double = 2) throws -> CGImage {
+    private func makeUltraWide(ratio: Double = 2, distortion: [Double]? = nil) throws -> CGImage {
         try render(
             width: wideWidth, height: wideHeight,
             originX: worldWidth / 2 - Double(wideWidth) * ratio / 2,
             originY: worldHeight / 2 - Double(wideHeight) * ratio / 2,
-            unitsPerPixel: ratio
+            unitsPerPixel: ratio,
+            distortion: distortion
         )
     }
 

@@ -1180,15 +1180,40 @@ public struct MultiPhotoCalibrationProfile: Codable, Equatable, Sendable {
     public let version: String
     public let modelIdentifier: String?
     public let lenses: [MultiCameraRole: MultiPhotoLensCalibration]
+    /// DISTTABLE1112: lens distortion to remove before the wide + ultra-wide merge. `nil` (and absent
+    /// from stored requests) when no lens has a table entry; kept apart from `lenses` so the
+    /// three-lens renderers, which read `intrinsic.distortionCoefficients`, are not affected.
+    public let lensDistortion: [ResolvedLensDistortion]?
+    /// Why each lens did or did not get an entry, keyed by role.
+    public let lensDistortionStatus: [String: String]?
 
     public init(
         version: String,
         modelIdentifier: String? = nil,
-        lenses: [MultiCameraRole: MultiPhotoLensCalibration]
+        lenses: [MultiCameraRole: MultiPhotoLensCalibration],
+        lensDistortion: [ResolvedLensDistortion]? = nil,
+        lensDistortionStatus: [String: String]? = nil
     ) {
         self.version = version
         self.modelIdentifier = modelIdentifier
         self.lenses = lenses
+        self.lensDistortion = lensDistortion
+        self.lensDistortionStatus = lensDistortionStatus
+    }
+
+    public func lensDistortion(for role: MultiCameraRole) -> ResolvedLensDistortion? {
+        lensDistortion?.first { $0.role == role }
+    }
+
+    public func withLensDistortion(
+        _ distortion: [ResolvedLensDistortion],
+        status: [String: String]
+    ) -> MultiPhotoCalibrationProfile {
+        MultiPhotoCalibrationProfile(
+            version: version, modelIdentifier: modelIdentifier, lenses: lenses,
+            lensDistortion: distortion.isEmpty ? nil : distortion,
+            lensDistortionStatus: status.isEmpty ? nil : status
+        )
     }
 
     public func calibration(for role: MultiCameraRole) -> MultiPhotoLensCalibration? {
