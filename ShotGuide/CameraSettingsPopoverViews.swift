@@ -281,6 +281,8 @@ struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
     var optionIcon: ((Option, Bool) -> AnyView)? = nil
     /// Extra rows under the choices, e.g. the Voice Clear switch under Microphone.
     var footer: AnyView? = nil
+    /// MERGEADJ1113: extra rows that close the menu themselves, e.g. Adjust under Merge.
+    var dismissingFooter: ((@escaping () -> Void) -> AnyView)? = nil
     @ViewBuilder let label: () -> LabelContent
     @State private var isPresented = false
 
@@ -318,6 +320,7 @@ struct CameraTopSelectionMenu<Option: Hashable, LabelContent: View>: View {
                         .accessibilityIdentifier(optionIdentifier(option))
                     }
                     if let footer { footer }
+                    if let dismissingFooter { dismissingFooter { isPresented = false } }
                 }
                 .cameraTopPopoverSurface()
             }

@@ -4463,7 +4463,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             let sustainableFormat = try preferredSustainableFormat(
                 for: device,
                 preferLowestCost: false,
-                requested: effectiveRequested
+                requested: effectiveRequested,
+                fewLenses: phase.roles.count <= 2
             )
             let selectedPhotoDimensions = Self.selectPhotoDimensions(
                 sustainableFormat.supportedMaxPhotoDimensions,
@@ -4642,6 +4643,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             inputConfiguration.sustainableFormat,
                             on: device
                         )
+                        // MERGESYNC1113: which sensor format each lens shoots from. iPhone 11 Pro, 11/13: the wide's
+                        // shutter comes about 0.7 s after its request even when it is the only lens; the
+                        // ultra-wide's does not. The format is the first suspect.
+                        self.emit("capture_format_applied", Self.formatDiagnostics(
+                            device.activeFormat, role: role, candidates: self.sustainableFormats(for: device)
+                        ))
                         // MP4FOC1009: retain the selected AF point and restore
                         // continuous AF after a format change. An explicit
                         // user AE/AF lock must survive this graph transition.
@@ -5068,6 +5075,12 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         let settings = AVCapturePhotoSettings()
                         settings.maxPhotoDimensions = configured.output.maxPhotoDimensions
                         settings.photoQualityPrioritization = configured.output.maxPhotoQualityPrioritization
+                        // MERGESYNC1113 (probe): `-camera.multiPhoto.captureQuality speed` asks for the fastest
+                        // shutter. iPhone 11 Pro, 11/13: with `balanced` the three requests leave within 3 ms but
+                        // the wide's shutter comes 0.74 s after its request (ultra-wide and telephoto: under 0.1 s).
+                        if UserDefaults.standard.string(forKey: "camera.multiPhoto.captureQuality") == "speed" {
+                            settings.photoQualityPrioritization = .speed
+                        }
                         let shutterSound = PhotoShutterSoundConfiguration.apply(
                             to: settings,
                             output: configured.output
@@ -5089,6 +5102,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                             "width": String(settings.maxPhotoDimensions.width),
                             "height": String(settings.maxPhotoDimensions.height),
                             "quality": String(settings.photoQualityPrioritization.rawValue),
+                            "exposure_ms": String(format: "%.2f", configured.device.exposureDuration.seconds * 1000),
                             "readiness": String(configured.output.captureReadiness.rawValue),
                             "capture_rotation": String(orientationResolution.captureRotationDegrees),
                             "orientation_epoch": String(orientationResolution.orientationEpoch),
@@ -5342,6 +5356,32 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
+    private static func formatLabel(_ format: AVCaptureDevice.Format) -> String {
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        let photo = format.supportedMaxPhotoDimensions.map { "\($0.width)x\($0.height)" }.joined(separator: "/")
+        return "\(dimensions.width)x\(dimensions.height)"
+            + (format.isVideoBinned ? "b" : "")
+            + String(format: "@%.0f", Double(format.videoFieldOfView))
+            + (format.isHighestPhotoQualitySupported ? "H" : "")
+            + "[\(photo)]"
+    }
+
+    private static func formatDiagnostics(
+        _ format: AVCaptureDevice.Format,
+        role: MultiCameraRole,
+        candidates: [AVCaptureDevice.Format]
+    ) -> [String: String] {
+        [
+            "role": role.rawValue,
+            "format": formatLabel(format),
+            "binned": String(format.isVideoBinned),
+            "highest_photo_quality": String(format.isHighestPhotoQualitySupported),
+            "choice": UserDefaults.standard.string(forKey: "camera.multiPhoto.captureFormat") ?? "default",
+            // width x height, b = binned, @ field of view, H = highest photo quality, [photo sizes]
+            "candidates": candidates.map(formatLabel).joined(separator: " ")
+        ]
+    }
+
     private func applySustainableFormat(
         _ target: AVCaptureDevice.Format,
         on device: AVCaptureDevice
@@ -5358,7 +5398,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
     private func preferredSustainableFormat(
         for device: AVCaptureDevice,
         preferLowestCost: Bool,
-        requested: MultiPhotoDimensions?
+        requested: MultiPhotoDimensions?,
+        fewLenses: Bool = false
     ) throws -> AVCaptureDevice.Format {
         let candidates = sustainableFormats(for: device)
         guard !candidates.isEmpty else {
@@ -5375,12 +5416,33 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         } ?? []
         let eligibleCandidates = requestMatchingCandidates.isEmpty ? candidates : requestMatchingCandidates
         let target: AVCaptureDevice.Format
-        if preferLowestCost {
+        // MERGESYNC1113: the lenses shoot from a format of up to 1920x1440 (was 1920x1080). With a 4:3 photo the
+        // 1080p limit left only 640x480 (no 4:3 format lies between), and from that format the iPhone 11 Pro
+        // takes some photos long after the request: the wide 0.65-0.84 s late, alone or in a group, and in one
+        // three-lens take the telephoto 0.98 s late. From 1920x1440 every lens takes a frame already in hand
+        // (11/13): wide and ultra-wide shutters 0.19 s apart instead of 0.70-0.87 s (graph cost 0.45), all
+        // three within 0.22 s (cost 0.59, was 0.53). A graph over budget still falls back as before.
+        // Probe: `-camera.multiPhoto.captureFormat small|largest|unbinned|fourThirds`.
+        _ = fewLenses
+        let pixelLimit: Int64 = UserDefaults.standard.string(forKey: "camera.multiPhoto.captureFormat") != "small"
+            ? 1_920 * 1_440 : 1_920 * 1_080
+        let probe = UserDefaults.standard.string(forKey: "camera.multiPhoto.captureFormat")
+        func isFourThirds(_ format: AVCaptureDevice.Format) -> Bool {
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return abs(Double(dimensions.width) / Double(max(1, dimensions.height)) - 4.0 / 3.0) < 0.02
+        }
+        if !preferLowestCost, probe == "largest", let format = eligibleCandidates.last {
+            target = format
+        } else if !preferLowestCost, probe == "unbinned", let format = eligibleCandidates.last(where: { !$0.isVideoBinned }) {
+            target = format
+        } else if !preferLowestCost, probe == "fourThirds", let format = eligibleCandidates.last(where: isFourThirds) {
+            target = format
+        } else if preferLowestCost {
             target = eligibleCandidates[0]
         } else {
             target = eligibleCandidates.last(where: {
                 let dimensions = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
-                return Int64(dimensions.width) * Int64(dimensions.height) <= 1_920 * 1_080
+                return Int64(dimensions.width) * Int64(dimensions.height) <= pixelLimit
             }) ?? eligibleCandidates[0]
         }
         return target

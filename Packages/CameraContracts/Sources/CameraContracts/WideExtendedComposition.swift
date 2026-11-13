@@ -65,6 +65,16 @@ public enum WideExtendedCompositionPolicy {
         calibration: MultiPhotoCalibrationProfile?,
         deviceModel: String = currentDeviceModel
     ) -> Double {
+        let ratio = unadjustedZoomRatio(calibration: calibration, deviceModel: deviceModel)
+        // MERGEADJ1113: the user's size correction, kept inside the range the merge accepts.
+        guard let scale = calibration?.mergeAdjustment?.scale, scale != 1 else { return ratio }
+        return min(max(ratio * scale, zoomRatioRange.lowerBound), zoomRatioRange.upperBound)
+    }
+
+    private static func unadjustedZoomRatio(
+        calibration: MultiPhotoCalibrationProfile?,
+        deviceModel: String
+    ) -> Double {
         // ZOOMMEAS1113: a ratio measured from this model's own photos beats the one worked out from the
         // formats' fields of view.
         if let measured = measuredZoomRatios[deviceModel], zoomRatioRange.contains(measured) { return measured }
@@ -116,11 +126,14 @@ public enum WideExtendedCompositionPolicy {
         )
     }
 
-    /// Host-clock distance between the wide and ultra-wide shutters.
+    /// Distance between the wide and ultra-wide shutters.
+    /// MERGESYNC1113: read from the photos' own capture times. It used the time each photo finished
+    /// processing, which only happened to be close (iPhone 11 Pro, 11/13: shutters 763 ms apart, 662 ms
+    /// reported) and would hide a real improvement or a real delay.
     public static func captureSkewNanoseconds(in take: MultiPhotoTake) -> Int64? {
         guard let wide = take.assets.first(where: { $0.role == .backWide }),
               let ultraWide = take.assets.first(where: { $0.role == .backUltraWide }) else { return nil }
-        return abs(wide.hostTimestamp.offset(to: ultraWide.hostTimestamp))
+        return abs(wide.captureTimestamp.offset(to: ultraWide.captureTimestamp))
     }
 
     /// `nil` when the take can be merged.

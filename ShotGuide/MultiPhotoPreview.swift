@@ -3,6 +3,7 @@ import CameraCore
 import CameraPreviewKit
 import CameraUI
 import CoreImage
+import ImagePipeline
 import MultiPhotoModeRuntime
 import LUTKit
 import MetalKit
@@ -42,6 +43,20 @@ struct MultiPhotoPreview: View {
     let roles: [MultiCameraRole]
     @Binding var roleOrder: [MultiCameraRole]
     let layout: MultiPhotoPreviewLayout
+    /// MERGEPV1113: wide / ultra-wide size ratio while "Merge" is on, `nil` otherwise. With a value the
+    /// preview is the ultra-wide feed with the wide feed on top; `layout` is ignored but not changed.
+    let mergeZoomRatio: Double?
+    /// MERGEADJ1113: the user's lens alignment, drawn into the merge preview.
+    let mergeAdjustment: MultiPhotoMergeAdjustment
+    /// What the ultra-wide feed is straightened with while Merge is on; `nil` = as it comes.
+    let mergeUltraWideDistortion: ResolvedLensDistortion?
+    /// The adjust panel is open.
+    let isMergeAdjusting: Bool
+    /// How far the controls are turned for a phone held sideways (clockwise).
+    let contentRotationDegrees: Double
+    let onMergeAdjust: (MultiPhotoMergeAdjustment.Field, Int) -> Void
+    let onMergeAdjustReset: () -> Void
+    let onMergeAdjustDone: () -> Void
     let thumbnails: [MultiCameraRole: UIImage]
     let compositionPreviewImage: UIImage?
     let compositionPreviewState: String
@@ -75,6 +90,11 @@ struct MultiPhotoPreview: View {
 
     @State private var previewInstanceID = UUID()
     @State private var repositioningRole: MultiCameraRole?
+    /// MERGEZOOM1113: zoom of the merge preview while the adjust panel is open; `nil` = not touched yet.
+    @State private var mergeViewport: MultiPhotoMergePreviewViewport?
+    /// The picture point a pinch or drag took hold of, and the scale it started at.
+    @State private var mergeZoomGrip: (point: CGPoint, scale: Double)?
+    @State private var mergeZoomLogTask: Task<Void, Never>?
 
     init(
         service: MultiPhotoCaptureService,
@@ -83,6 +103,14 @@ struct MultiPhotoPreview: View {
         roles: [MultiCameraRole] = MultiCameraRole.allCases,
         roleOrder: Binding<[MultiCameraRole]>,
         layout: MultiPhotoPreviewLayout = .rearThree,
+        mergeZoomRatio: Double? = nil,
+        mergeAdjustment: MultiPhotoMergeAdjustment = .identity,
+        mergeUltraWideDistortion: ResolvedLensDistortion? = nil,
+        isMergeAdjusting: Bool = false,
+        contentRotationDegrees: Double = 0,
+        onMergeAdjust: @escaping (MultiPhotoMergeAdjustment.Field, Int) -> Void = { _, _ in },
+        onMergeAdjustReset: @escaping () -> Void = {},
+        onMergeAdjustDone: @escaping () -> Void = {},
         thumbnails: [MultiCameraRole: UIImage] = [:],
         compositionPreviewImage: UIImage? = nil,
         compositionPreviewState: String = "disabled",
@@ -115,6 +143,14 @@ struct MultiPhotoPreview: View {
         }
         self._roleOrder = roleOrder
         self.layout = layout
+        self.mergeZoomRatio = mergeZoomRatio
+        self.mergeAdjustment = mergeAdjustment
+        self.mergeUltraWideDistortion = mergeUltraWideDistortion
+        self.isMergeAdjusting = isMergeAdjusting
+        self.contentRotationDegrees = contentRotationDegrees
+        self.onMergeAdjust = onMergeAdjust
+        self.onMergeAdjustReset = onMergeAdjustReset
+        self.onMergeAdjustDone = onMergeAdjustDone
         self.thumbnails = thumbnails
         self.compositionPreviewImage = compositionPreviewImage
         self.compositionPreviewState = compositionPreviewState
@@ -171,8 +207,10 @@ struct MultiPhotoPreview: View {
             Button("Cancel", role: .cancel) { repositioningRole = nil }
         }
         .onChange(of: roles) { _, _ in
-            roleOrder = displayedRoles
             repositioningRole = nil
+            // MERGEPV1113: Merge hides a lens for a while; the user's tile order must outlive it.
+            guard activeMergeZoomRatio == nil else { return }
+            roleOrder = displayedRoles
         }
         .onChange(of: layout) { oldLayout, newLayout in
             recordPreviewEvent("multi_photo_ui_layout_changed", fields: [
@@ -191,6 +229,16 @@ struct MultiPhotoPreview: View {
         }
         .onChange(of: lutIntensity) { _, newIntensity in
             surfaces.setLUT(item: lutItem, intensity: newIntensity)
+        }
+        // MERGEADJ1113: the ultra-wide feed is straightened only while the merge preview shows it.
+        .onChange(of: activeMergeUltraWideDistortion) { _, newDistortion in
+            surfaces.setMergeUltraWideDistortion(newDistortion)
+        }
+        // MERGEZOOM1113: Done, Merge off and anything else that closes the panel end the zoom.
+        .onChange(of: isMergeAdjusting) { _, adjusting in
+            guard !adjusting else { return }
+            mergeViewport = nil
+            mergeZoomGrip = nil
         }
         .onChange(of: selectedRoles) { oldRoles, newRoles in
             recordPreviewEvent("multi_photo_ui_selection_changed", fields: [
@@ -212,7 +260,10 @@ struct MultiPhotoPreview: View {
 
     private var lifecyclePreview: some View {
         Group {
-            if customization.enabled.contains("photo") {
+            if let activeMergeZoomRatio {
+                // MERGEPV1113: Merge wins over the stored layout and the Custom preview while it is on.
+                mergePreview(zoomRatio: activeMergeZoomRatio)
+            } else if customization.enabled.contains("photo") {
                 customPreview
             } else {
             switch layout {
@@ -236,6 +287,7 @@ struct MultiPhotoPreview: View {
             previewInstanceID = UUID()
             recordPreviewEvent("multi_photo_ui_preview_appeared")
             surfaces.connect(to: service, lutItem: lutItem, intensity: lutIntensity)
+            surfaces.setMergeUltraWideDistortion(activeMergeUltraWideDistortion)
             surfaces.setDisplayActive(scenePhase == .active)
         }
         .onDisappear {
@@ -302,6 +354,373 @@ struct MultiPhotoPreview: View {
         .overlay {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .stroke(.white.opacity(0.08), lineWidth: 1)
+        }
+    }
+
+    /// MERGEPV1113: the merge layout needs both of its lenses in the session.
+    private var activeMergeZoomRatio: Double? {
+        guard let mergeZoomRatio,
+              roles.contains(.backUltraWide), roles.contains(.backWide) else { return nil }
+        return mergeZoomRatio
+    }
+
+    /// MERGEADJ1113: nothing is straightened outside the merge preview.
+    private var activeMergeUltraWideDistortion: ResolvedLensDistortion? {
+        activeMergeZoomRatio == nil ? nil : mergeUltraWideDistortion
+    }
+
+    /// MERGEADJ1113: how the ultra-wide feed is drawn, as the EXIF orientation that turns the sensor
+    /// picture the same way. The feed arrives unturned and is drawn turned clockwise by the preview
+    /// rotation, the same turn tap-to-focus maps back through.
+    private var mergePreviewOrientation: Int {
+        MultiPhotoMergeAdjustment.exifOrientation(clockwiseDegrees: mergePreviewRotationDegrees)
+    }
+
+    private var mergePreviewRotationDegrees: Double {
+        surfaces.orientationResolutions[.backUltraWide]?.previewRotationDegrees ?? Double(videoRotationAngle)
+    }
+
+    /// The same picture as the person holding the phone sees it: the controls are turned clockwise by
+    /// `contentRotationDegrees` to face them, so their "right" is that much further round.
+    private var mergeViewerOrientation: Int {
+        MultiPhotoMergeAdjustment.exifOrientation(
+            clockwiseDegrees: mergePreviewRotationDegrees - contentRotationDegrees
+        )
+    }
+
+    private func mergeAdjustValues(zoomRatio: Double) -> [MultiPhotoMergeAdjustPanel.Row: String] {
+        let offset = mergeAdjustment.uprightOffset(exifOrientation: mergeViewerOrientation)
+        let ratio = min(
+            max(zoomRatio * mergeAdjustment.scale, WideExtendedCompositionPolicy.zoomRatioRange.lowerBound),
+            WideExtendedCompositionPolicy.zoomRatioRange.upperBound
+        )
+        return [
+            .horizontal: MultiPhotoMergeAdjustment.pixelLabel(forOffset: offset.x),
+            .vertical: MultiPhotoMergeAdjustment.pixelLabel(forOffset: offset.y),
+            .size: String(format: "%.3f", ratio),
+            .distortion: String(format: "%.3f", mergeUltraWideDistortion?.kernelCoefficients.0 ?? 0)
+        ]
+    }
+
+    /// One press of a panel button as one step of a stored value. Left / Right and Up / Down are the
+    /// viewer's directions; which sensor axis that is depends on how the phone is held.
+    private func stepMergeAdjustment(_ row: MultiPhotoMergeAdjustPanel.Row, direction: Int) {
+        switch row {
+        case .horizontal, .vertical:
+            let sensor = MultiPhotoMergeAdjustment.sensorVector(
+                fromUprightX: row == .horizontal ? Double(direction) : 0,
+                y: row == .vertical ? Double(direction) : 0,
+                exifOrientation: mergeViewerOrientation
+            )
+            if sensor.x != 0 {
+                onMergeAdjust(.offsetX, Int(sensor.x.rounded()))
+            } else if sensor.y != 0 {
+                onMergeAdjust(.offsetY, Int(sensor.y.rounded()))
+            }
+        case .size:
+            onMergeAdjust(.scale, direction)
+        case .distortion:
+            onMergeAdjust(.ultraWideK1Delta, direction)
+        }
+    }
+
+    /// The adjust panel in the band under the wide box, turned to face a phone held sideways and made
+    /// a little smaller when the band is short.
+    private func mergeAdjustPanel(zoomRatio: Double, wideRect: CGRect, in size: CGSize) -> some View {
+        let sideways = Int((contentRotationDegrees / 90).rounded()) % 2 != 0
+        let arrangement: MultiPhotoMergeAdjustPanel.Arrangement = sideways ? .tall : .wide
+        let panel = MultiPhotoMergeAdjustPanel.size(for: arrangement)
+        let footprint = sideways ? CGSize(width: panel.height, height: panel.width) : panel
+        let margin = BokkiSpacing.sm
+        let scale = min(1, max(0.8, min(
+            (size.height - wideRect.maxY - margin * 2) / footprint.height,
+            (size.width - margin * 2) / footprint.width
+        )))
+        return MultiPhotoMergeAdjustPanel(
+            arrangement: arrangement,
+            values: mergeAdjustValues(zoomRatio: zoomRatio),
+            canReset: !mergeAdjustment.isIdentity,
+            onStep: stepMergeAdjustment,
+            onReset: onMergeAdjustReset,
+            onDone: onMergeAdjustDone
+        )
+        .scaleEffect(scale)
+        .rotationEffect(.degrees(contentRotationDegrees))
+        .position(x: size.width / 2, y: size.height - margin - footprint.height * scale / 2)
+        .animation(.easeInOut(duration: BokkiMotion.standard), value: contentRotationDegrees)
+    }
+
+    // MARK: MERGEZOOM1113 zoom while adjusting
+
+    /// `-ShotGuideUITestMergeAdjustZoom <scale>` and `-ShotGuideUITestMergeAdjustZoomCenter <x,y>`: the zoom
+    /// a probe run opens the panel with, for a device screenshot without a finger.
+    private static let mergeLaunchZoom: (scale: Double, center: CGPoint?)? = {
+        guard let scale = LaunchArguments.value(after: .uiTestMergeAdjustZoom).flatMap(Double.init),
+              scale.isFinite else { return nil }
+        return (
+            scale,
+            MultiPhotoMergePreviewViewport.contentPoint(
+                fromArgument: LaunchArguments.value(after: .uiTestMergeAdjustZoomCenter)
+            )
+        )
+    }()
+
+    /// The zoom the merge preview is drawn with: 1x unless the adjust panel is open.
+    private func activeMergeViewport(content: CGRect, wideRect: CGRect) -> MultiPhotoMergePreviewViewport {
+        guard isMergeAdjusting else { return .identity }
+        if let mergeViewport { return mergeViewport }
+        guard let launch = Self.mergeLaunchZoom, content.width > 0, content.height > 0 else { return .identity }
+        // Without a centre: the wide box's top-right corner, so a corner of the seam is in view.
+        let center = launch.center ?? CGPoint(
+            x: (wideRect.maxX - content.minX) / content.width,
+            y: (wideRect.minY - content.minY) / content.height
+        )
+        return MultiPhotoMergePreviewViewport(scale: launch.scale, centerX: center.x, centerY: center.y)
+    }
+
+    private func handleMergeZoomGesture(
+        _ phase: MultiPhotoMergeZoomGestureView.Phase,
+        location: CGPoint,
+        magnification: CGFloat,
+        current: MultiPhotoMergePreviewViewport,
+        content: CGRect
+    ) {
+        switch phase {
+        case .began:
+            mergeZoomGrip = (current.contentPoint(forScreenPoint: location, content: content), current.scale)
+        case .changed:
+            guard let grip = mergeZoomGrip else { return }
+            mergeViewport = .placing(
+                contentPoint: grip.point, atScreenPoint: location,
+                scale: grip.scale * Double(magnification), content: content
+            )
+        case .ended:
+            mergeZoomGrip = nil
+        }
+    }
+
+    /// One log line once the zoom has rested for half a second.
+    private func scheduleMergeZoomLog(_ viewport: MultiPhotoMergePreviewViewport) {
+        mergeZoomLogTask?.cancel()
+        mergeZoomLogTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            recordPreviewEvent("multi_photo_merge_preview_zoom", fields: [
+                "scale": String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), viewport.scale),
+                "center_x": String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), viewport.centerX),
+                "center_y": String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), viewport.centerY)
+            ])
+        }
+    }
+
+    /// MERGEPV1113: the ultra-wide feed at full size with the wide feed on top of it, where the wide
+    /// sits in the merged photo. MERGEADJ1113: the place and size start at the sensor centre and the
+    /// device's ratio and follow the user's adjustment; the measured shift of a take is not known here.
+    private func mergePreview(zoomRatio: Double) -> some View {
+        let ultraWide = MultiCameraRole.backUltraWide
+        let wide = MultiCameraRole.backWide
+        let ultraWideSourceAspectRatio = surfaces.sourceAspectRatios[ultraWide]
+        let ultraWideTargetAspectRatio = photoAspectRatio(
+            for: ultraWide,
+            orientation: surfaces.orientationResolutions[ultraWide]
+        )
+        let hasUltraWideSurface = surfaces.availableRoles.contains(ultraWide)
+        let hasWideSurface = surfaces.availableRoles.contains(wide)
+        return GeometryReader { proxy in
+            let bounds = CGRect(origin: .zero, size: proxy.size)
+            // Same rectangle the single tile uses, so letterboxing and rotation behave as they do there.
+            let content = multiPhotoContentRect(
+                sourceAspectRatio: ultraWideSourceAspectRatio,
+                targetAspectRatio: ultraWideTargetAspectRatio,
+                in: bounds
+            )
+            let wideRect = MultiPhotoMergePreviewPolicy.wideRect(
+                ultraWideContent: content,
+                zoomRatio: zoomRatio,
+                wideAspectRatio: surfaces.sourceAspectRatios[wide],
+                adjustment: mergeAdjustment,
+                exifOrientation: mergePreviewOrientation
+            )
+            // MERGEZOOM1113: while the adjust panel is open the picture can be zoomed. The ultra-wide
+            // view then draws both feeds itself, zoomed from the camera frames (`MergeDrawViewport`);
+            // the outline and the grid are placed through the same viewport. At 1x nothing moves.
+            let viewport = activeMergeViewport(content: content, wideRect: wideRect)
+            let zoomedContent = viewport.screenRect(forUnzoomedRect: content, content: content)
+            let zoomedWideRect = viewport.screenRect(forUnzoomedRect: wideRect, content: content)
+            let visibleContent = zoomedContent.intersection(bounds)
+            let drawViewport: MultiPhotoPreviewSurfaceCoordinator.MergeDrawViewport? =
+                isMergeAdjusting && bounds.width > 0 && bounds.height > 0
+                    ? .init(
+                        region: viewport.visibleUnitRect(ofView: bounds, content: content),
+                        wideRect: wideRect.width > 1 && wideRect.height > 1
+                            ? CGRect(
+                                x: wideRect.minX / bounds.width, y: wideRect.minY / bounds.height,
+                                width: wideRect.width / bounds.width, height: wideRect.height / bounds.height
+                            )
+                            : nil
+                    )
+                    : nil
+            ZStack {
+                ZStack {
+                    MultiPhotoTextureView(
+                        role: ultraWide,
+                        coordinator: surfaces,
+                        targetAspectRatio: ultraWideTargetAspectRatio
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity(hasUltraWideSurface ? 1 : 0)
+
+                    fallbackContent(for: ultraWide, availability: previewAvailability(for: ultraWide))
+                        .opacity(hasUltraWideSurface ? 0 : 1)
+                        .allowsHitTesting(false)
+
+                    if isMergeAdjusting {
+                        // The wide feed is drawn by the ultra-wide view; only its outline is laid out here,
+                        // at a constant line width whatever the zoom.
+                        if wideRect.width > 1, wideRect.height > 1 {
+                            Rectangle()
+                                .stroke(BokkiColors.guide.color, lineWidth: BokkiStroke.medium)
+                                .frame(width: zoomedWideRect.width, height: zoomedWideRect.height)
+                                .position(x: zoomedWideRect.midX, y: zoomedWideRect.midY)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    } else if wideRect.width > 1, wideRect.height > 1 {
+                        // The target shape is the rectangle's own, so the wide picture fills it exactly.
+                        MultiPhotoTextureView(
+                            role: wide,
+                            coordinator: surfaces,
+                            targetAspectRatio: wideRect.width / wideRect.height
+                        )
+                        .frame(width: wideRect.width, height: wideRect.height)
+                        .opacity(hasWideSurface ? 1 : 0)
+                        .overlay {
+                            Rectangle().stroke(Color.white.opacity(0.6), lineWidth: BokkiStroke.thin)
+                        }
+                        .position(x: wideRect.midX, y: wideRect.midY)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+
+                    if isMergeAdjusting {
+                        // MERGEZOOM1113: pinch, drag and double tap. Tap to focus and the long-press lock are
+                        // off while the panel is open, so the end of a drag can never move the focus.
+                        MultiPhotoMergeZoomGestureView(
+                            onTransform: { phase, location, magnification in
+                                handleMergeZoomGesture(
+                                    phase, location: location, magnification: magnification,
+                                    current: viewport, content: content
+                                )
+                            },
+                            onDoubleTap: {
+                                mergeZoomGrip = nil
+                                mergeViewport = .identity
+                            }
+                        )
+                    } else {
+                    MultiPhotoInteractionView(
+                        sourceAspectRatio: ultraWideSourceAspectRatio,
+                        targetAspectRatio: ultraWideTargetAspectRatio,
+                        onTap: { point in
+                            recordRoleInteraction("focus_tap", role: ultraWide, point: point)
+                            onFocus(ultraWide, point)
+                            // The wide lens draws the middle of the merged photo, so it focuses on the same spot.
+                            if let widePoint = MultiPhotoMergePreviewPolicy.widePoint(
+                                forUltraWidePoint: point, ultraWideContent: content, wideRect: wideRect
+                            ) {
+                                onFocus(wide, widePoint)
+                            }
+                        },
+                        onLongPress: { point in
+                            recordRoleInteraction("focus_lock_long_press", role: ultraWide, point: point)
+                            // The capture service holds one locked lens at a time.
+                            onToggleFocusExposureLock(ultraWide, point)
+                        }
+                    )
+                    }
+
+                    // One mark per tap: the ultra-wide's, which covers the whole picture. It is laid out
+                    // for 1x, so it is left out while the panel (and its zoom) is open.
+                    if !isMergeAdjusting, let focusState = focusStates[ultraWide], focusState.phase != .idle {
+                        MultiPhotoFocusReticleOverlay(
+                            state: focusState,
+                            sourceAspectRatio: ultraWideSourceAspectRatio,
+                            targetAspectRatio: ultraWideTargetAspectRatio
+                        )
+                        .allowsHitTesting(false)
+                    }
+                }
+                // Both feeds turn together, so the wide stays on its part of the ultra-wide.
+                .modifier(PhotoHorizonPreviewLevel(
+                    monitor: levelMonitor.previewRoll,
+                    active: horizonLockEnabled,
+                    fixedCropRadians: horizonFixedCropRadians
+                ))
+                .mask {
+                    Rectangle()
+                        .frame(
+                            width: visibleContent.isNull ? 0 : visibleContent.width,
+                            height: visibleContent.isNull ? 0 : visibleContent.height
+                        )
+                        .position(
+                            x: visibleContent.isNull ? content.midX : visibleContent.midX,
+                            y: visibleContent.isNull ? content.midY : visibleContent.midY
+                        )
+                }
+
+                // The grid is laid out at its 1x size and enlarged with the picture, so its lines stay
+                // on the same picture points (they get thicker; the box outline above does not).
+                CameraFramingOverlay(
+                    gridLayers: gridLayers,
+                    overlayDocument: overlayDocument,
+                    overlayPhoto: overlayPhoto,
+                    levelEnabled: false
+                )
+                .keepingOverlayProportions()
+                .frame(width: content.width, height: content.height)
+                .scaleEffect(CGFloat(viewport.scale))
+                .position(x: zoomedContent.midX, y: zoomedContent.midY)
+                // MERGEZOOM1113 (iPhone 11 Pro, 11/13): at 4x the enlarged grid lines were thick enough to
+                // cover the seam the zoom is there to show. The grid comes back at 1x.
+                .opacity(viewport.scale > 1.001 ? 0 : 1)
+                .allowsHitTesting(false)
+
+                if isMergeAdjusting {
+                    // The panel is not part of the picture: it stays where it is at every zoom.
+                    mergeAdjustPanel(zoomRatio: zoomRatio, wideRect: wideRect, in: proxy.size)
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
+            .onChange(of: drawViewport, initial: true) { _, newViewport in
+                surfaces.setMergeDrawViewport(newViewport)
+            }
+            .onChange(of: viewport, initial: true) { oldViewport, newViewport in
+                guard isMergeAdjusting, !(oldViewport == newViewport && newViewport.isIdentity) else { return }
+                scheduleMergeZoomLog(newViewport)
+            }
+            .onDisappear {
+                surfaces.setMergeDrawViewport(nil)
+                mergeZoomLogTask?.cancel()
+            }
+        }
+        .background(Color(white: 0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.multi-photo.merge-preview")
+        .accessibilityValue(String(
+            format: "zoomRatio=%.3f;offsetX=%.4f;offsetY=%.4f;scale=%.3f;k1Delta=%.3f;adjusting=%@",
+            zoomRatio, mergeAdjustment.offsetX, mergeAdjustment.offsetY, mergeAdjustment.scale,
+            mergeAdjustment.ultraWideK1Delta, String(isMergeAdjusting)
+        ))
+        .onAppear {
+            recordPreviewEvent("multi_photo_ui_merge_layout_shown", fields: [
+                "zoom_ratio": String(format: "%.4f", zoomRatio),
+                "merge_roles": [ultraWide, wide].map(\.rawValue).joined(separator: ","),
+                // MERGEADJ1113: what the preview is drawn with.
+                "preview_rotation": String(format: "%.1f", mergePreviewRotationDegrees),
+                "k1_total": String(format: "%.3f", mergeUltraWideDistortion?.kernelCoefficients.0 ?? 0)
+            ].merging(mergeAdjustment.diagnosticFields) { current, _ in current })
         }
     }
 
@@ -1109,6 +1528,17 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
     private var lutItem: CameraLUTItem?
     private var lutIntensity = 0.0
     private var preparedLUTCubeData: CameraPreparedLUTCube?
+    /// MERGEADJ1113: straightens the ultra-wide feed while the merge preview shows it; `nil` = off.
+    private var mergeUltraWideDistortion: ResolvedLensDistortion?
+    /// MERGEZOOM1113: what the ultra-wide view draws while the adjust panel is open. Both rectangles are
+    /// unit rectangles of that view as it is laid out at 1x, top-left origin.
+    struct MergeDrawViewport: Equatable {
+        /// The part of the 1x view drawn across the whole view (the unit square at 1x).
+        var region: CGRect
+        /// Where the wide feed sits; it is drawn by the ultra-wide view so both zoom as one picture.
+        var wideRect: CGRect?
+    }
+    private var mergeDrawViewport: MergeDrawViewport?
 
     override init() {
         // HWPATH-H3: shared device, realtime context and texture cache; own command queue.
@@ -1170,6 +1600,29 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
         }
     }
 
+    /// MERGEADJ1113: `nil` or values that change nothing cost nothing in `draw`.
+    func setMergeUltraWideDistortion(_ distortion: ResolvedLensDistortion?) {
+        let effective = distortion.flatMap { $0.isIdentity ? nil : $0 }
+        stateLock.withLock {
+            guard mergeUltraWideDistortion != effective else { return }
+            mergeUltraWideDistortion = effective
+            guard var slot = slots[.backUltraWide], slot.front != nil else { return }
+            slot.needsDraw = true
+            slots[.backUltraWide] = slot
+        }
+    }
+
+    /// MERGEZOOM1113: `nil` = the ultra-wide view draws only its own feed, as always.
+    func setMergeDrawViewport(_ viewport: MergeDrawViewport?) {
+        stateLock.withLock {
+            guard mergeDrawViewport != viewport else { return }
+            mergeDrawViewport = viewport
+            guard var slot = slots[.backUltraWide], slot.front != nil else { return }
+            slot.needsDraw = true
+            slots[.backUltraWide] = slot
+        }
+    }
+
     func disconnect(from service: MultiPhotoCaptureService?) {
         guard self.service != nil else { return }
         if service === self.service {
@@ -1184,6 +1637,8 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
         lutItem = nil
         lutIntensity = 0
         preparedLUTCubeData = nil
+        mergeUltraWideDistortion = nil
+        mergeDrawViewport = nil
         stateLock.unlock()
         availableRoles.removeAll(keepingCapacity: false)
         sourceAspectRatios.removeAll(keepingCapacity: false)
@@ -1459,6 +1914,10 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             }
             slots[role] = slot
         }
+        // MERGEZOOM1113: the ultra-wide view draws the wide feed too while the adjust panel is open.
+        if mergeDrawViewport?.wideRect != nil, rolesToDraw.contains(.backWide) {
+            rolesToDraw.insert(.backUltraWide)
+        }
         views = views.filter { $0.value.view != nil }
         viewsToDraw = views.values.compactMap { reference in
             rolesToDraw.contains(reference.role) ? reference.view : nil
@@ -1608,18 +2067,23 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
     }
 
     func draw(in view: MTKView) {
-        let renderState: (SurfaceFrame, CameraLUTItem?, CameraPreparedLUTCube?, Double, CGFloat?)? = stateLock.withLock {
+        let renderState: (
+            frame: SurfaceFrame, lutItem: CameraLUTItem?, lutCube: CameraPreparedLUTCube?, lutIntensity: Double,
+            targetAspectRatio: CGFloat?, distortion: ResolvedLensDistortion?,
+            viewport: MergeDrawViewport?, wideFrame: SurfaceFrame?
+        )? = stateLock.withLock {
             guard let metalView = views[ObjectIdentifier(view)],
                   let frame = slots[metalView.role]?.front else { return nil }
-            return (frame, lutItem, preparedLUTCubeData, lutIntensity, metalView.targetAspectRatio)
+            let isUltraWide = metalView.role == .backUltraWide
+            let viewport = isUltraWide ? mergeDrawViewport : nil
+            return (
+                frame, lutItem, preparedLUTCubeData, lutIntensity, metalView.targetAspectRatio,
+                isUltraWide ? mergeUltraWideDistortion : nil,
+                viewport, viewport?.wideRect == nil ? nil : slots[.backWide]?.front
+            )
         }
         guard let renderState else { return }
-        let frame = renderState.0
-        let colorPlan = CameraPreviewDisplayColorPlan.resolve(
-            profile: frame.colorProfile, usesVideoColorProfile: false,
-            supportsExtendedDynamicRangeContent: false
-        )
-        let colorContract = colorPlan.colorContract
+        let frame = renderState.frame
         guard let imageContext,
               let commandQueue,
               let commandBuffer = commandQueue.makeCommandBuffer(),
@@ -1635,47 +2099,90 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             }
             return
         }
-        let textureImage = CameraPreviewDisplayColorPlan.previewImage(
-            from: frame.pixelBuffer,
-            profile: frame.colorProfile,
-            toneMapHDRInput: colorPlan.toneMapHDRInput
-        )
-        // Core Image imports the pixel buffer in canonical image coordinates;
-        // only the immutable role-specific display transform remains.
-        let oriented = Self.orientedImage(
-            textureImage,
-            transform: frame.orientationResolution.previewTransform
-        )
-        let source = renderState.1.flatMap { item in
-            guard !item.isIdentity, renderState.3 > 0 else { return oriented }
-            return CameraLUTRenderer.filteredImage(
-                oriented,
-                item: item,
-                intensity: renderState.3,
-                colorContract: colorContract,
-                preparedCubeData: renderState.2,
-                recipeTable: .whenReady   // LITE1103
-            ) ?? oriented
-        } ?? oriented
+        /// One feed as it is shown: colour, straightening (ultra-wide in the merge preview only), turn, look.
+        func displayImage(_ frame: SurfaceFrame, distortion: ResolvedLensDistortion?) -> CIImage {
+            let colorPlan = CameraPreviewDisplayColorPlan.resolve(
+                profile: frame.colorProfile, usesVideoColorProfile: false,
+                supportsExtendedDynamicRangeContent: false
+            )
+            var textureImage = CameraPreviewDisplayColorPlan.previewImage(
+                from: frame.pixelBuffer,
+                profile: frame.colorProfile,
+                toneMapHDRInput: colorPlan.toneMapHDRInput
+            )
+            // MERGEADJ1113: the merge preview shows the ultra-wide as the merge will straighten it, with the
+            // same kernel and placement. The feed is the sensor picture unturned (a buffer that arrives
+            // already turned a quarter is told apart by its shape), and its video crop is taken to be centred.
+            if let distortion, !textureImage.extent.isInfinite,
+               let corrected = LensDistortionImageCorrection.undistorted(
+                   textureImage, distortion,
+                   exifOrientation: textureImage.extent.width >= textureImage.extent.height ? 1 : 6
+               ) {
+                textureImage = corrected.image
+            }
+            // Core Image imports the pixel buffer in canonical image coordinates;
+            // only the immutable role-specific display transform remains.
+            let oriented = Self.orientedImage(
+                textureImage,
+                transform: frame.orientationResolution.previewTransform
+            )
+            return renderState.lutItem.flatMap { item in
+                guard !item.isIdentity, renderState.lutIntensity > 0 else { return oriented }
+                return CameraLUTRenderer.filteredImage(
+                    oriented,
+                    item: item,
+                    intensity: renderState.lutIntensity,
+                    colorContract: colorPlan.colorContract,
+                    preparedCubeData: renderState.lutCube,
+                    recipeTable: .whenReady   // LITE1103
+                ) ?? oriented
+            } ?? oriented
+        }
+        /// `image` scaled to fit inside `rect`, centred.
+        func fitted(_ image: CIImage, in rect: CGRect) -> CIImage {
+            let normalized = image.transformed(by: CGAffineTransform(
+                translationX: -image.extent.minX,
+                y: -image.extent.minY
+            ))
+            let scale = min(
+                rect.width / max(normalized.extent.width, 1),
+                rect.height / max(normalized.extent.height, 1)
+            )
+            let scaled = normalized.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            return scaled.transformed(by: CGAffineTransform(
+                translationX: rect.midX - scaled.extent.width / 2 - scaled.extent.minX,
+                y: rect.midY - scaled.extent.height / 2 - scaled.extent.minY
+            ))
+        }
         let destination = CGRect(origin: .zero, size: view.drawableSize)
-        let contentBounds = cameraPreviewWidthFitRect(
-            aspectRatio: renderState.4,
-            in: destination
+        // MERGEZOOM1113: the view as it is laid out at 1x, in drawable pixels. Zoomed, that layout is larger
+        // than the drawable and shifted, so Core Image scales the camera frames themselves to the zoom and
+        // only the part inside the drawable is rendered. Rows count from the top in `region`, from the
+        // bottom here.
+        var layout = destination
+        if let region = renderState.viewport?.region, region.width > 0, region.height > 0,
+           region != CGRect(x: 0, y: 0, width: 1, height: 1) {
+            let width = destination.width / region.width, height = destination.height / region.height
+            layout = CGRect(x: -region.minX * width, y: -(1 - region.maxY) * height, width: width, height: height)
+        }
+        var picture = fitted(
+            displayImage(frame, distortion: renderState.distortion),
+            in: cameraPreviewWidthFitRect(aspectRatio: renderState.targetAspectRatio, in: layout)
         )
-        let normalized = source.transformed(by: CGAffineTransform(
-            translationX: -source.extent.minX,
-            y: -source.extent.minY
-        ))
-        let scale = min(
-            contentBounds.width / max(normalized.extent.width, 1),
-            contentBounds.height / max(normalized.extent.height, 1)
-        )
-        let scaled = normalized.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let centered = scaled.transformed(by: CGAffineTransform(
-            translationX: contentBounds.midX - scaled.extent.width / 2 - scaled.extent.minX,
-            y: contentBounds.midY - scaled.extent.height / 2 - scaled.extent.minY
-        ))
-        let composed = centered.composited(
+        if let unit = renderState.viewport?.wideRect, let wideFrame = renderState.wideFrame {
+            // The wide feed on its part of the ultra-wide, as its own view draws it at 1x: fitted into
+            // the box over black.
+            let box = CGRect(
+                x: layout.minX + unit.minX * layout.width,
+                y: layout.minY + (1 - unit.maxY) * layout.height,
+                width: unit.width * layout.width,
+                height: unit.height * layout.height
+            )
+            picture = fitted(displayImage(wideFrame, distortion: nil), in: box)
+                .composited(over: CIImage(color: .black).cropped(to: box))
+                .composited(over: picture)
+        }
+        let composed = picture.composited(
             over: CIImage(color: .black).cropped(to: destination)
         )
         imageContext.render(

@@ -555,7 +555,10 @@ extension CameraCaptureController {
                 let availableMultiPhotoPlan = multiPhotoCaptureService.plan(for: multiPhotoRoles)
                 discovered.supportsMultiPhoto = availableMultiPhotoPlan.kind != .unavailable
                 multiPhotoPlan = availableMultiPhotoPlan
-                multiPhotoPreviewPlan = multiPhotoCaptureService.previewPlan(for: multiPhotoRoles)
+                // MERGEPV1113: `capability` is assigned below, so the lenses come from this discovery.
+                multiPhotoPreviewPlan = multiPhotoCaptureService.previewPlan(
+                    for: multiPhotoEffectiveRoles(in: discovered).previewRoles
+                )
                 refreshMultiPhotoSupportedResolutions()
                 multiPhotoCalibrationProfile = multiPhotoCaptureService.compositionCalibrationProfile()
                 if multiPhotoCalibrationProfile == nil {
@@ -593,7 +596,8 @@ extension CameraCaptureController {
                         generation: generation
                     )
                     let service = multiPhotoCaptureService
-                    let roles = multiPhotoRoles
+                    // MERGEPV1113: Merge runs wide + ultra-wide only.
+                    let roles = multiPhotoEffectiveRoles.previewRoles
                     let requestedDimensions = multiPhotoRequestedPhotoDimensions
                     let maximumPixelCount = multiPhotoMaximumPhotoPixelCount
                     await applyMultiPhotoResolutionOverrides()

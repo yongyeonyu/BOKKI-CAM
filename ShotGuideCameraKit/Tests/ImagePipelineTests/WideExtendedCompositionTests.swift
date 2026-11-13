@@ -404,6 +404,170 @@ final class WideExtendedCompositionTests: XCTestCase {
         )
     }
 
+    // MARK: MERGEADJ1113 user adjustment
+
+    func testAdjustmentOffsetLinesUpTheCompositeWhenRegistrationIsNotTrusted() throws {
+        // The wide looks 10 px right and 6 px down of the ultra-wide's centre: 5 and 3 ultra-wide pixels,
+        // as a fraction of the ultra-wide's long side (240). The photos carry no EXIF turn (orientation 1).
+        let wide = CIImage(cgImage: try makeWide(shiftX: 10, shiftY: 6))
+        let ultraWide = CIImage(cgImage: try makeUltraWide())
+        let adjustment = MultiPhotoMergeAdjustment(offsetX: 5.0 / 240, offsetY: 3.0 / 240)
+        let offset = adjustment.registrationOffset(ultraWideWidth: 240, ultraWideHeight: 180, exifOrientation: 1)
+        // Screen y is down, the merge's own offset is y up.
+        XCTAssertEqual(offset.x, 5.0 / 240, accuracy: 1e-12)
+        XCTAssertEqual(offset.y, -3.0 / 180, accuracy: 1e-12)
+        // No measured match is ever trusted here, so only the adjustment can place the wide.
+        let untrusting = WideExtendedCompositionOptions(minimumConfidence: 1)
+        let core = WideExtendedCompositionCore(context: context)
+        let plain = try core.compose(wide: wide, ultraWide: ultraWide, zoomRatio: 2, options: untrusting)
+        let adjusted = try core.compose(
+            wide: wide, ultraWide: ultraWide, zoomRatio: 2, options: untrusting,
+            nominalOffset: WideExtendedNominalOffset(x: offset.x, y: offset.y)
+        )
+        for composite in [plain, adjusted] {
+            XCTAssertFalse(composite.diagnostics.usedRegistration)
+            XCTAssertEqual(composite.diagnostics.shiftX, 0)
+            XCTAssertEqual(composite.diagnostics.shiftY, 0)
+        }
+        // The moved ultra-wide no longer covers the right and bottom strips, exactly as a measured shift.
+        XCTAssertEqual(Double(adjusted.diagnostics.canvasWidth), 470, accuracy: 1.01)
+        XCTAssertEqual(Double(adjusted.diagnostics.canvasHeight), 354, accuracy: 1.01)
+        let adjustedError = try meanDifferenceFromScene(
+            try pixels(adjusted), diagnostics: adjusted.diagnostics, shiftX: 10, shiftY: 6
+        )
+        let plainError = try meanDifferenceFromScene(
+            try pixels(plain), diagnostics: plain.diagnostics, shiftX: 10, shiftY: 6
+        )
+        XCTAssertLessThan(adjustedError, 3)
+        XCTAssertLessThan(adjustedError, plainError * 0.7)
+        // The opposite sign must be worse than doing nothing: the direction is not a coincidence.
+        let opposite = try core.compose(
+            wide: wide, ultraWide: ultraWide, zoomRatio: 2, options: untrusting,
+            nominalOffset: WideExtendedNominalOffset(x: -offset.x, y: -offset.y)
+        )
+        XCTAssertGreaterThan(
+            try meanDifferenceFromScene(try pixels(opposite), diagnostics: opposite.diagnostics, shiftX: 10, shiftY: 6),
+            plainError
+        )
+    }
+
+    func testRegistrationSearchIsCentredOnTheAdjustment() throws {
+        let wide = CIImage(cgImage: try makeWide(shiftX: 10, shiftY: 6))
+        let ultraWide = CIImage(cgImage: try makeUltraWide())
+        let composite = try WideExtendedCompositionCore(context: context).compose(
+            wide: wide, ultraWide: ultraWide, zoomRatio: 2,
+            nominalOffset: WideExtendedNominalOffset(x: 5.0 / 240, y: -3.0 / 180)
+        )
+        // The match agrees with the adjustment, so nothing is left to move.
+        XCTAssertTrue(composite.diagnostics.usedRegistration, "confidence \(composite.diagnostics.confidence)")
+        XCTAssertEqual(composite.diagnostics.shiftX, 0, accuracy: 1.01)
+        XCTAssertEqual(composite.diagnostics.shiftY, 0, accuracy: 1.01)
+        XCTAssertLessThan(
+            try meanDifferenceFromScene(try pixels(composite), diagnostics: composite.diagnostics, shiftX: 10, shiftY: 6),
+            3
+        )
+    }
+
+    func testIdentityAdjustmentLeavesTheMergeUnchanged() throws {
+        let wide = CIImage(cgImage: try makeWide(shiftX: 6, shiftY: -4))
+        let ultraWide = CIImage(cgImage: try makeUltraWide())
+        let core = WideExtendedCompositionCore(context: context)
+        let before = try core.compose(wide: wide, ultraWide: ultraWide, zoomRatio: 2)
+        let after = try core.compose(wide: wide, ultraWide: ultraWide, zoomRatio: 2, nominalOffset: .zero)
+        XCTAssertEqual(after.diagnostics, before.diagnostics)
+        XCTAssertEqual(try pixels(after).bytes, try pixels(before).bytes)
+
+        let take = makeTake(skewMilliseconds: 0)
+        let data = ["take-wide": try jpeg(try makeWide()), "take-ultra": try jpeg(try makeUltraWide())]
+        let plain = try core.process(take: take, dataByAssetID: data, calibration: .baseline, outputFormat: .jpeg)
+        let identity = try core.process(
+            take: take, dataByAssetID: data,
+            calibration: MultiPhotoCalibrationProfile.baseline.withMergeAdjustment(.identity), outputFormat: .jpeg
+        )
+        XCTAssertEqual(identity.data, plain.data)
+        XCTAssertEqual(identity.diagnostics.fields, plain.diagnostics.fields)
+        XCTAssertEqual(plain.diagnostics.fields["adjust_offset_x"], "0.0000")
+        XCTAssertEqual(plain.diagnostics.fields["adjust_offset_y"], "0.0000")
+        XCTAssertEqual(plain.diagnostics.fields["adjust_scale"], "1.000")
+        XCTAssertEqual(plain.diagnostics.fields["adjust_k1_delta"], "0.000")
+        XCTAssertEqual(plain.diagnostics.fields["distortion_source"], "none")
+    }
+
+    func testK1DeltaStraightensALensWithoutATableEntryAndIsReported() throws {
+        let take = makeTake(skewMilliseconds: 0)
+        let data = [
+            "take-wide": try jpeg(try makeWide()),
+            "take-ultra": try jpeg(try makeUltraWide(distortion: [-0.1, 0, 0]))
+        ]
+        let core = WideExtendedCompositionCore(context: context)
+        let plain = try core.process(take: take, dataByAssetID: data, calibration: .baseline, outputFormat: .jpeg)
+        let adjusted = try core.process(
+            take: take, dataByAssetID: data,
+            calibration: MultiPhotoCalibrationProfile.baseline.withMergeAdjustment(
+                MultiPhotoMergeAdjustment(ultraWideK1Delta: -0.1)
+            ),
+            outputFormat: .jpeg
+        )
+        XCTAssertEqual(adjusted.diagnostics.fields["distortion_source"], "user")
+        XCTAssertEqual(adjusted.diagnostics.fields["distortion_ultra_wide"], "-0.100000,0.000000,0.000000")
+        XCTAssertEqual(adjusted.diagnostics.fields["adjust_k1_delta"], "-0.100")
+        func decoded(_ data: Data) throws -> Pixels {
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+            return try pixels(try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)))
+        }
+        XCTAssertLessThan(
+            try meanDifferenceFromScene(try decoded(adjusted.data), diagnostics: adjusted.diagnostics, shiftX: 0, shiftY: 0),
+            try meanDifferenceFromScene(try decoded(plain.data), diagnostics: plain.diagnostics, shiftX: 0, shiftY: 0) * 0.7
+        )
+    }
+
+    func testK1DeltaIsAddedToTheTableEntry() throws {
+        let take = makeTake(skewMilliseconds: 0)
+        let data = [
+            "take-wide": try jpeg(try makeWide()),
+            "take-ultra": try jpeg(try makeUltraWide(distortion: [-0.1, 0.02, 0]))
+        ]
+        let profile = MultiPhotoCalibrationProfile.baseline
+            .withMergeAdjustment(MultiPhotoMergeAdjustment(ultraWideK1Delta: 0.05))
+            .withLensDistortion([ultraWideDistortion([-0.15, 0.02, 0])], status: ["backUltraWide": "applied"])
+        let result = try WideExtendedCompositionCore(context: context).process(
+            take: take, dataByAssetID: data, calibration: profile, outputFormat: .jpeg
+        )
+        XCTAssertEqual(result.diagnostics.fields["distortion_source"], "user")
+        XCTAssertEqual(result.diagnostics.fields["distortion_ultra_wide"], "-0.100000,0.020000,0.000000")
+        XCTAssertEqual(result.diagnostics.fields["adjust_k1_delta"], "0.050")
+        XCTAssertEqual(result.diagnostics.fields["distortion_status"], "backUltraWide:applied")
+    }
+
+    func testScaleAndOffsetReachTheEncodedMergeAndAreReported() throws {
+        // The ultra-wide really sees 3% more than the calibrated ratio, and the wide is aimed off-centre.
+        let take = makeTake(skewMilliseconds: 0)
+        let data = [
+            "take-wide": try jpeg(try makeWide(shiftX: 10, shiftY: 6)),
+            "take-ultra": try jpeg(try makeUltraWide(ratio: 2.06))
+        ]
+        let adjustment = MultiPhotoMergeAdjustment(offsetX: 5.0 / 240 / 1.03, offsetY: 3.0 / 240 / 1.03, scale: 1.03)
+        let result = try WideExtendedCompositionCore(context: context).process(
+            take: take, dataByAssetID: data,
+            calibration: MultiPhotoCalibrationProfile.baseline.withMergeAdjustment(adjustment),
+            options: WideExtendedCompositionOptions(minimumConfidence: 1),
+            outputFormat: .jpeg
+        )
+        XCTAssertEqual(result.diagnostics.fields["zoom_ratio"], "2.0600")
+        XCTAssertEqual(result.diagnostics.fields["adjust_scale"], "1.030")
+        XCTAssertEqual(result.diagnostics.fields["adjust_offset_x"], "0.0202")
+        XCTAssertEqual(result.diagnostics.fields["adjust_offset_y"], "0.0121")
+        XCTAssertEqual(result.diagnostics.fields["used_registration"], "false")
+        XCTAssertEqual(result.diagnostics.fields["shift_x"], "0.0")
+        // Without the adjustment the same untrusted merge sits at the centre with the baseline ratio.
+        let plain = try WideExtendedCompositionCore(context: context).process(
+            take: take, dataByAssetID: data, calibration: .baseline,
+            options: WideExtendedCompositionOptions(minimumConfidence: 1), outputFormat: .jpeg
+        )
+        XCTAssertEqual(plain.diagnostics.fields["zoom_ratio"], "2.0000")
+        XCTAssertNotEqual(plain.data, result.data)
+    }
+
     /// Mean absolute error against the scene in the band `inner`...`outer` pixels outside the wide.
     private func seamDifferenceFromScene(
         _ output: Pixels,

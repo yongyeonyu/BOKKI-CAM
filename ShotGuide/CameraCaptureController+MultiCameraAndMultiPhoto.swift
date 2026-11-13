@@ -359,6 +359,8 @@ extension CameraCaptureController {
     func toggleMultiPhotoRole(_ role: MultiCameraRole) {
         guard settings.mode == .multiPhoto, !isBusy else { return }
         guard multiPhotoRoles.contains(role) else { return }
+        // MERGEPV1113: Merge fixes the lenses to wide + ultra-wide; the stored selection is not edited meanwhile.
+        guard MultiPhotoMergePreviewPolicy.allowsSelectionToggle(in: multiPhotoEffectiveRoles) else { return }
         let availableRoles = Set(
             multiPhotoCaptureService.discoverCapability().devices.map(\.role)
         )

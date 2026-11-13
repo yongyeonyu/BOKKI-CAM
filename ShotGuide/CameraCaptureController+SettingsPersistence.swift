@@ -63,12 +63,120 @@ import UIKit
 extension CameraCaptureController {
     /// WIDEBIG1112: "Merge" menu in the Multi Photo top row.
     func setMultiPhotoMergeMode(_ mode: MultiPhotoMergeMode) {
-        guard !isBusy, mode != multiPhotoMergeMode else { return }
+        // MERGEPV1113: the choice changes the running lenses, so it waits for a take or a mode change to end.
+        guard !isBusy, !isModeTransitioning, !captureTaskCoordinator.hasTask,
+              multiPhotoPreviewRestoresInFlight == 0,
+              mode != multiPhotoMergeMode else { return }
+        let previousRoles = multiPhotoEffectiveRoles
         multiPhotoMergeMode = mode
+        let roles = multiPhotoEffectiveRoles
         CameraDiagnostics.shared.record("wide_extended_composition_mode_changed", fields: [
             "merge": mode.rawValue,
-            "selected_roles": multiPhotoCaptureRoles.map(\.rawValue).joined(separator: ",")
+            "selected_roles": multiPhotoCaptureRoles.map(\.rawValue).joined(separator: ","),
+            "effective_preview_roles": roles.previewRoles.map(\.rawValue).joined(separator: ","),
+            "effective_capture_roles": roles.captureRoles.map(\.rawValue).joined(separator: ","),
+            "locked_to_merge_pair": String(roles.lockedToMergePair),
+            "stored_selection": multiPhotoRoles.filter(selectedMultiPhotoRoles.contains)
+                .map(\.rawValue).joined(separator: ",")
         ])
+        // MERGEADJ1113: the adjust panel belongs to the merge preview.
+        if !roles.lockedToMergePair { setMultiPhotoMergeAdjusting(false) }
+        guard roles.previewRoles != previousRoles.previewRoles else { return }
+        rebuildMultiPhotoPreviewForEffectiveRoles()
+    }
+
+    /// MERGEADJ1113: the stored adjustment. A launch argument of the same name wins for that run; it is
+    /// JSON, and a value the argument parser already turned into a dictionary is read as well.
+    nonisolated static func loadMultiPhotoMergeAdjustment(defaults: UserDefaults = .standard) -> MultiPhotoMergeAdjustment {
+        let key = MultiPhotoMergeAdjustment.defaultsKey
+        if let adjustment = MultiPhotoMergeAdjustment(jsonString: defaults.string(forKey: key)) { return adjustment }
+        guard let dictionary = defaults.dictionary(forKey: key) else { return .identity }
+        func value(_ name: String, _ fallback: Double) -> Double {
+            (dictionary[name] as? NSNumber)?.doubleValue
+                ?? (dictionary[name] as? String).flatMap(Double.init)
+                ?? fallback
+        }
+        return MultiPhotoMergeAdjustment(
+            offsetX: value("offsetX", 0), offsetY: value("offsetY", 0),
+            scale: value("scale", 1), ultraWideK1Delta: value("ultraWideK1Delta", 0)
+        )
+    }
+
+    /// MERGEADJ1113: opens or closes the adjust panel. Only the merge preview has one.
+    func setMultiPhotoMergeAdjusting(_ adjusting: Bool) {
+        let open = adjusting && multiPhotoEffectiveRoles.lockedToMergePair
+        guard open != isMultiPhotoMergeAdjusting else { return }
+        isMultiPhotoMergeAdjusting = open
+        var fields = multiPhotoMergeAdjustment.diagnosticFields
+        fields["state"] = open ? "opened" : "closed"
+        CameraDiagnostics.shared.record("multi_photo_merge_adjust_panel_changed", fields: fields)
+    }
+
+    /// MERGEADJ1113: one value moved by whole steps. Only the preview's drawing and the next merge read it;
+    /// the capture session is not touched.
+    func adjustMultiPhotoMerge(_ field: MultiPhotoMergeAdjustment.Field, steps: Int) {
+        guard steps != 0 else { return }
+        let candidate = multiPhotoMergeAdjustment.stepped(field, by: steps)
+        guard candidate != multiPhotoMergeAdjustment else { return }
+        if field == .ultraWideK1Delta, candidate.ultraWideK1Delta != 0 {
+            // A value that would fold the picture is not applied by the merge, so the step is not taken.
+            let base = multiPhotoMergeUltraWideTableDistortion
+            let resolution = multiPhotoResolution(for: .backUltraWide)
+            let applied = candidate.ultraWideDistortion(
+                base: base, photoWidth: resolution.width, photoHeight: resolution.height
+            )?.kernelCoefficients.0
+            let wanted = (base?.kernelCoefficients.0 ?? 0) + candidate.ultraWideK1Delta
+            guard let applied, abs(applied - wanted) < 0.000_000_1 else { return }
+        }
+        multiPhotoMergeAdjustment = candidate
+        scheduleMultiPhotoMergeAdjustLog(reason: "step")
+    }
+
+    func resetMultiPhotoMergeAdjustment() {
+        guard !multiPhotoMergeAdjustment.isIdentity else { return }
+        multiPhotoMergeAdjustment = .identity
+        scheduleMultiPhotoMergeAdjustLog(reason: "reset")
+    }
+
+    /// One log line once the value has rested for half a second, so a held button does not log every step.
+    private func scheduleMultiPhotoMergeAdjustLog(reason: String) {
+        multiPhotoMergeAdjustLogTask?.cancel()
+        multiPhotoMergeAdjustLogTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self else { return }
+            var fields = multiPhotoMergeAdjustment.diagnosticFields
+            fields["reason"] = reason
+            fields["k1_total"] = String(
+                format: "%.3f", locale: Locale(identifier: "en_US_POSIX"),
+                multiPhotoMergePreviewUltraWideDistortion?.kernelCoefficients.0 ?? 0
+            )
+            fields["zoom_ratio"] = String(
+                format: "%.4f", locale: Locale(identifier: "en_US_POSIX"),
+                WideExtendedCompositionPolicy.zoomRatio(calibration: multiPhotoMergeCalibrationProfile)
+            )
+            CameraDiagnostics.shared.record("multi_photo_merge_adjust_changed", fields: fields)
+        }
+    }
+
+    /// MERGEPV1113: restarts the Multi Photo preview with the lenses in `multiPhotoEffectiveRoles`, through the
+    /// same path that brings the preview back after a take. Outside a running Multi Photo preview nothing is
+    /// done: the next start reads the roles itself.
+    private func rebuildMultiPhotoPreviewForEffectiveRoles() {
+        guard settings.mode == .multiPhoto,
+              isLifecycleActive,
+              hasActiveCaptureSession,
+              activeCaptureGraph == .multiPhoto,
+              startupTask == nil else { return }
+        let generation = lifecycleGeneration
+        // Shutter and further setting changes wait until the new lens set is running.
+        isModeTransitioning = true
+        Task { [weak self] in
+            guard let self else { return }
+            await restoreMultiPhotoPreviewIfNeeded(generation: generation)
+            // A successful restore clears the flag in `finishStartup`; this covers the failed and
+            // cancelled ones. A newer lifecycle generation owns the flag itself.
+            if lifecycleGeneration == generation { isModeTransitioning = false }
+        }
     }
 
     static func loadSettings(defaults: UserDefaults = .standard) -> ShotGuideCaptureSettings {

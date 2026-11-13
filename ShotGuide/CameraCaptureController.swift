@@ -461,6 +461,20 @@ final class CameraCaptureController {
             UserDefaults.standard.set(multiPhotoMergeMode.rawValue, forKey: "camera.multiPhoto.mergeMode")
         }
     }
+    // MERGEADJ1113: the user's own lens alignment for Merge (preview and saved photo). A JSON string under
+    // the same key as a launch argument sets it for a probe run.
+    var multiPhotoMergeAdjustment: MultiPhotoMergeAdjustment = loadMultiPhotoMergeAdjustment() {
+        didSet {
+            guard multiPhotoMergeAdjustment != oldValue,
+                  Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
+            UserDefaults.standard.set(
+                multiPhotoMergeAdjustment.jsonString, forKey: MultiPhotoMergeAdjustment.defaultsKey
+            )
+        }
+    }
+    /// MERGEADJ1113: the adjust panel is open over the merge preview.
+    var isMultiPhotoMergeAdjusting = LaunchArguments.has(.uiTestMergeAdjustPanel)
+    @ObservationIgnored var multiPhotoMergeAdjustLogTask: Task<Void, Never>?
     var multiPhotoPlan: MultiPhotoCapturePlan?
     var multiPhotoPreviewPlan: MultiPhotoPreviewPlan?
     var multiPhotoPreparedResolutions: [MultiCameraRole: CGSize] = [:]
@@ -470,6 +484,9 @@ final class CameraCaptureController {
     var multiPhotoCompositionPreviewState = "disabled"
     var multiPhotoAppliedPhotoDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:]
     var multiPhotoPreviewGeneration = 0
+    /// MERGEPV1113: preview restores running now; the Merge choice waits for them, because the capture
+    /// service refuses a second preview preparation while one is under way.
+    @ObservationIgnored var multiPhotoPreviewRestoresInFlight = 0
     var multiPhotoProgress: MultiPhotoWorkProgress?
     var selectedMultiPhotoRoles: Set<MultiCameraRole> = [
         .backUltraWide,
@@ -800,8 +817,64 @@ final class CameraCaptureController {
 
     var multiPhotoRoles: [MultiCameraRole] { MultiPhotoProductionResultPolicy.allowedRoles }
 
-    var multiPhotoCaptureRoles: [MultiCameraRole] {
-        multiPhotoRoles.filter(selectedMultiPhotoRoles.contains)
+    /// MERGEPV1113: the lenses Multi Photo runs right now. While "Merge" is on and the phone has both
+    /// lenses, that is wide + ultra-wide only; `selectedMultiPhotoRoles` is left as the user set it and
+    /// applies again when Merge is turned off.
+    var multiPhotoEffectiveRoles: MultiPhotoEffectiveRoles {
+        multiPhotoEffectiveRoles(in: capability)
+    }
+
+    func multiPhotoEffectiveRoles(in capability: CaptureCapability) -> MultiPhotoEffectiveRoles {
+        let availableRoles = Set(capability.lenses.compactMap { lens -> MultiCameraRole? in
+            guard !lens.isVirtualDevice, lens.position == .back else { return nil }
+            switch lens.kind {
+            case .ultraWide: return .backUltraWide
+            case .wide: return .backWide
+            case .telephoto: return .backTelephoto
+            default: return nil
+            }
+        })
+        return MultiPhotoMergePreviewPolicy.effectiveRoles(
+            mode: multiPhotoMergeMode,
+            allowedRoles: multiPhotoRoles,
+            selectedRoles: selectedMultiPhotoRoles,
+            availableRoles: availableRoles
+        )
+    }
+
+    var multiPhotoCaptureRoles: [MultiCameraRole] { multiPhotoEffectiveRoles.captureRoles }
+
+    /// MERGEPV1113: wide / ultra-wide size ratio for the merge preview; `nil` while the merge preview is off.
+    var multiPhotoMergePreviewZoomRatio: Double? {
+        guard multiPhotoEffectiveRoles.lockedToMergePair else { return nil }
+        return WideExtendedCompositionPolicy.zoomRatio(calibration: multiPhotoCalibrationProfile)
+    }
+
+    /// The profile the wide + ultra-wide merge runs with.
+    var multiPhotoMergeCalibrationProfile: MultiPhotoCalibrationProfile? {
+        // DISTTABLE1112: lens values the device delivered since the profile was built.
+        let profile = multiPhotoCalibrationProfile.map(multiPhotoCaptureService.applyingLiveLensDistortion(to:))
+        // MERGEADJ1113: the adjustment travels with the profile. A phone without the three-lens profile
+        // merges on the baseline one, so the adjustment is put on that; untouched, nothing changes.
+        guard !multiPhotoMergeAdjustment.isIdentity else { return profile }
+        return (profile ?? .baseline).withMergeAdjustment(multiPhotoMergeAdjustment)
+    }
+
+    /// MERGEADJ1113: what the merge preview straightens the ultra-wide feed with: the lens table's values
+    /// for this phone's ultra-wide as it is configured now, plus the user's k1 change. `nil` = nothing.
+    var multiPhotoMergePreviewUltraWideDistortion: ResolvedLensDistortion? {
+        guard multiPhotoEffectiveRoles.lockedToMergePair else { return nil }
+        return multiPhotoMergeAdjustment.ultraWideDistortion(
+            base: multiPhotoMergeUltraWideTableDistortion,
+            photoWidth: multiPhotoResolution(for: .backUltraWide).width,
+            photoHeight: multiPhotoResolution(for: .backUltraWide).height
+        )
+    }
+
+    var multiPhotoMergeUltraWideTableDistortion: ResolvedLensDistortion? {
+        multiPhotoCalibrationProfile
+            .map(multiPhotoCaptureService.applyingLiveLensDistortion(to:))?
+            .lensDistortion(for: .backUltraWide)
     }
 
     var preferredMultiPhotoCaptureRole: MultiCameraRole?
@@ -825,8 +898,7 @@ final class CameraCaptureController {
             mode: multiPhotoMergeMode,
             selectedRoles: multiPhotoCaptureRoles,
             wideDimensions: MultiPhotoDimensions(width: wideResolution.width, height: wideResolution.height),
-            // DISTTABLE1112: lens values the device delivered since the profile was built.
-            calibration: multiPhotoCalibrationProfile.map(multiPhotoCaptureService.applyingLiveLensDistortion(to:))
+            calibration: multiPhotoMergeCalibrationProfile
         ) {
             return merge
         }

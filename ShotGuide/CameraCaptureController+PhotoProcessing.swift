@@ -76,13 +76,16 @@ extension CameraCaptureController {
               lifecycleGeneration == generation,
               settings.mode == .multiPhoto,
               !Task.isCancelled else { return }
+        multiPhotoPreviewRestoresInFlight += 1
+        defer { multiPhotoPreviewRestoresInFlight -= 1 }
         do {
             let plan = try await prepareCaptureGraph(
                 for: settings,
                 generation: generation
             )
             let service = multiPhotoCaptureService
-            let roles = multiPhotoRoles
+            // MERGEPV1113: Merge runs wide + ultra-wide only.
+            let roles = multiPhotoEffectiveRoles.previewRoles
             let requestedDimensions = multiPhotoRequestedPhotoDimensions
             let maximumPixelCount = multiPhotoMaximumPhotoPixelCount
             await applyMultiPhotoResolutionOverrides()

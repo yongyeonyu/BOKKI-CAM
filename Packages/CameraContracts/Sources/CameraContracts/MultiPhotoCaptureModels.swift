@@ -1186,19 +1186,33 @@ public struct MultiPhotoCalibrationProfile: Codable, Equatable, Sendable {
     public let lensDistortion: [ResolvedLensDistortion]?
     /// Why each lens did or did not get an entry, keyed by role.
     public let lensDistortionStatus: [String: String]?
+    /// MERGEADJ1113: the user's own correction for the wide + ultra-wide merge. `nil` (and absent from
+    /// stored requests) when nothing was adjusted.
+    public let mergeAdjustment: MultiPhotoMergeAdjustment?
 
     public init(
         version: String,
         modelIdentifier: String? = nil,
         lenses: [MultiCameraRole: MultiPhotoLensCalibration],
         lensDistortion: [ResolvedLensDistortion]? = nil,
-        lensDistortionStatus: [String: String]? = nil
+        lensDistortionStatus: [String: String]? = nil,
+        mergeAdjustment: MultiPhotoMergeAdjustment? = nil
     ) {
         self.version = version
         self.modelIdentifier = modelIdentifier
         self.lenses = lenses
         self.lensDistortion = lensDistortion
         self.lensDistortionStatus = lensDistortionStatus
+        self.mergeAdjustment = mergeAdjustment
+    }
+
+    /// MERGEADJ1113: an untouched adjustment is stored as `nil`, so such a profile encodes as before.
+    public func withMergeAdjustment(_ adjustment: MultiPhotoMergeAdjustment?) -> MultiPhotoCalibrationProfile {
+        MultiPhotoCalibrationProfile(
+            version: version, modelIdentifier: modelIdentifier, lenses: lenses,
+            lensDistortion: lensDistortion, lensDistortionStatus: lensDistortionStatus,
+            mergeAdjustment: adjustment.flatMap { $0.isIdentity ? nil : $0 }
+        )
     }
 
     public func lensDistortion(for role: MultiCameraRole) -> ResolvedLensDistortion? {
@@ -1212,7 +1226,8 @@ public struct MultiPhotoCalibrationProfile: Codable, Equatable, Sendable {
         MultiPhotoCalibrationProfile(
             version: version, modelIdentifier: modelIdentifier, lenses: lenses,
             lensDistortion: distortion.isEmpty ? nil : distortion,
-            lensDistortionStatus: status.isEmpty ? nil : status
+            lensDistortionStatus: status.isEmpty ? nil : status,
+            mergeAdjustment: mergeAdjustment
         )
     }
 

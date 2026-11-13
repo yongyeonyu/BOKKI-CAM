@@ -73,6 +73,9 @@ public struct WideExtendedCompositionDiagnostics: Codable, Equatable, Sendable {
     public var distortionFitResidualPixels: Double?
     /// Why each lens did or did not get distortion values ("backWide:no_entry,…").
     public var distortionStatus: String?
+    /// MERGEADJ1113: the user's adjustment the merge ran with (sensor frame; 0, 0, 1, 0 = untouched).
+    /// `shiftX` / `shiftY` are measured from the adjusted position.
+    public var adjustment: MultiPhotoMergeAdjustment?
 
     public var fields: [String: String] {
         func number(_ value: Double, _ digits: Int = 3) -> String {
@@ -107,6 +110,9 @@ public struct WideExtendedCompositionDiagnostics: Codable, Equatable, Sendable {
         if let distortionStatus {
             result["distortion_status"] = distortionStatus
         }
+        if let adjustment {
+            result.merge(adjustment.diagnosticFields) { _, new in new }
+        }
         return result
     }
 }
@@ -133,6 +139,55 @@ public struct WideExtendedDistortionInput: Equatable, Sendable {
     }
 
     public var isEmpty: Bool { wide == nil && ultraWide == nil }
+}
+
+/// MERGEADJ1113: where the wide is taken to sit inside the ultra-wide before the two are matched, and
+/// where it stays when they cannot be: the wide's centre relative to the ultra-wide's centre, as a
+/// fraction of the ultra-wide's width (x right) and height (y UP), both pictures upright.
+public struct WideExtendedNominalOffset: Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double = 0, y: Double = 0) {
+        self.x = x.isFinite ? x : 0
+        self.y = y.isFinite ? y : 0
+    }
+
+    public static let zero = WideExtendedNominalOffset()
+}
+
+/// DISTTABLE1112 / MERGEADJ1113: one place that straightens a picture with a lens table entry, used by
+/// the merge and by the merge preview so both show the same geometry.
+public enum LensDistortionImageCorrection {
+    /// `image` straightened with the radial kernel (`CameraMetalImageKernels.radialUndistortion`, radius =
+    /// long side) and where the model sat on it. `exifOrientation` is the turn that made `image` upright
+    /// from the sensor picture; the picture is taken to be the table's reference frame scaled to fill
+    /// and cropped about the middle. `nil` when there is nothing to straighten.
+    public static func undistorted(
+        _ image: CIImage,
+        _ distortion: ResolvedLensDistortion,
+        exifOrientation: Int
+    ) -> (image: CIImage, placement: LensDistortionPlacement)? {
+        let extent = image.extent
+        guard !distortion.isIdentity,
+              let placement = LensDistortionGeometry.placement(
+                  distortion, imageWidth: Double(extent.width), imageHeight: Double(extent.height),
+                  exifOrientation: exifOrientation
+              ) else { return nil }
+        let coefficients = distortion.kernelCoefficients
+        // The table's centre is measured from the top-left; this maps it to working space.
+        let center = CameraMetalImageKernels.workingSpaceCenter(
+            legacySamplerCenter: CGPoint(x: placement.centerX, y: placement.centerY),
+            extent: extent
+        )
+        guard let corrected = CameraMetalImageKernels.radialUndistortion(
+            image,
+            center: center,
+            radius: CGFloat(placement.radius),
+            coefficients: (CGFloat(coefficients.0), CGFloat(coefficients.1), CGFloat(coefficients.2))
+        ) else { return nil }
+        return (corrected.cropped(to: extent), placement)
+    }
 }
 
 public struct WideExtendedComposite {
@@ -212,23 +267,43 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         // DISTTABLE1112: only a lens with a table entry is straightened; without one this is `nil`
         // and the merge runs exactly as before.
         var distortion: WideExtendedDistortionInput?
-        if calibration?.lensDistortion?.isEmpty == false {
+        // MERGEADJ1113: the user's adjustment. Its size change is already in `zoomRatio(calibration:)`;
+        // its k1 change is added to the ultra-wide's table values (or stands alone without an entry), and
+        // its offset, turned from the sensor frame to this photo's own orientation, is where the wide is
+        // taken to sit.
+        let adjustment = calibration?.mergeAdjustment ?? .identity
+        if calibration?.lensDistortion?.isEmpty == false || adjustment.ultraWideK1Delta != 0 {
             let input = WideExtendedDistortionInput(
                 wide: calibration?.lensDistortion(for: .backWide),
-                ultraWide: calibration?.lensDistortion(for: .backUltraWide),
+                ultraWide: adjustment.ultraWideDistortion(
+                    base: calibration?.lensDistortion(for: .backUltraWide),
+                    photoWidth: Int(ultraWide.extent.width),
+                    photoHeight: Int(ultraWide.extent.height)
+                ),
                 wideOrientation: Self.exifOrientation(of: wideData),
                 ultraWideOrientation: Self.exifOrientation(of: ultraWideData)
             )
             distortion = input.isEmpty ? nil : input
+        }
+        var nominalOffset = WideExtendedNominalOffset.zero
+        if adjustment.offsetX != 0 || adjustment.offsetY != 0 {
+            let offset = adjustment.registrationOffset(
+                ultraWideWidth: Double(ultraWide.extent.width),
+                ultraWideHeight: Double(ultraWide.extent.height),
+                exifOrientation: Self.exifOrientation(of: ultraWideData)
+            )
+            nominalOffset = WideExtendedNominalOffset(x: offset.x, y: offset.y)
         }
         let composite = try compose(
             wide: wide,
             ultraWide: ultraWide,
             zoomRatio: WideExtendedCompositionPolicy.zoomRatio(calibration: calibration),
             options: options,
-            distortion: distortion
+            distortion: distortion,
+            nominalOffset: nominalOffset
         )
         var diagnostics = composite.diagnostics
+        diagnostics.adjustment = adjustment
         diagnostics.distortionStatus = calibration?.lensDistortionStatus?
             .sorted { $0.key < $1.key }
             .map { "\($0.key):\($0.value)" }
@@ -268,7 +343,8 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         ultraWide: CIImage,
         zoomRatio: Double,
         options: WideExtendedCompositionOptions = .default,
-        distortion: WideExtendedDistortionInput? = nil
+        distortion: WideExtendedDistortionInput? = nil,
+        nominalOffset: WideExtendedNominalOffset = .zero
     ) throws -> WideExtendedComposite {
         var wideSource = normalized(wide)
         var ultraSource = normalized(ultraWide)
@@ -332,7 +408,14 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             : wideSource
 
         // (3) Where the wide sits inside the ultra-wide.
-        let registration = register(wide: wideSource, ultraWide: ultraSource, ratio: ratio, options: options)
+        // MERGEADJ1113: the search starts from the user's position, and that position is kept when the
+        // two pictures cannot be matched. With no adjustment this is the exact centre, as before.
+        let unmatched = Registration(
+            offsetX: nominalOffset.x, offsetY: nominalOffset.y, scale: 1, confidence: 0, gains: (1, 1, 1)
+        )
+        let registration = register(
+            wide: wideSource, ultraWide: ultraSource, ratio: ratio, options: options, center: nominalOffset
+        )
         let nominalCanvas = CGRect(
             x: -(CGFloat(canvas.dimensions.width) - placedWidth) / 2,
             y: -(CGFloat(canvas.dimensions.height) - placedHeight) / 2,
@@ -342,14 +425,14 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         var usedRegistration = registration.confidence >= options.minimumConfidence
         var placement = ultraWidePlacement(
             ultraSize: ultraSize, wideRect: wideRect, ratio: ratio,
-            registration: usedRegistration ? registration : .identity, valid: ultraValid
+            registration: usedRegistration ? registration : unmatched, valid: ultraValid
         )
         var outputRect = nominalCanvas.intersection(placement.coverage)
         if usedRegistration, !outputRect.contains(wideRect) {
             // A placement that cannot even surround the wide is not a registration.
             usedRegistration = false
             placement = ultraWidePlacement(
-                ultraSize: ultraSize, wideRect: wideRect, ratio: ratio, registration: .identity, valid: ultraValid
+                ultraSize: ultraSize, wideRect: wideRect, ratio: ratio, registration: unmatched, valid: ultraValid
             )
             outputRect = nominalCanvas.intersection(placement.coverage)
         }
@@ -357,7 +440,7 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             throw WideExtendedCompositionError.invalidDimensions
         }
         let nominal = ultraWidePlacement(
-            ultraSize: ultraSize, wideRect: wideRect, ratio: ratio, registration: .identity, valid: ultraValid
+            ultraSize: ultraSize, wideRect: wideRect, ratio: ratio, registration: unmatched, valid: ultraValid
         )
 
         // (2) Ultra-wide stretched to the canvas (Lanczos), then moved by whole pixels.
@@ -489,29 +572,16 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         orientation: Int
     ) -> (image: CIImage, valid: CGRect)? {
         let extent = image.extent
-        guard !distortion.isIdentity,
-              let placement = LensDistortionGeometry.placement(
-                  distortion, imageWidth: Double(extent.width), imageHeight: Double(extent.height),
-                  exifOrientation: orientation
-              ) else { return nil }
-        let coefficients = distortion.kernelCoefficients
-        // The table's centre is measured from the top-left; this maps it to working space.
-        let center = CameraMetalImageKernels.workingSpaceCenter(
-            legacySamplerCenter: CGPoint(x: placement.centerX, y: placement.centerY),
-            extent: extent
-        )
-        guard let corrected = CameraMetalImageKernels.radialUndistortion(
-            image,
-            center: center,
-            radius: CGFloat(placement.radius),
-            coefficients: (CGFloat(coefficients.0), CGFloat(coefficients.1), CGFloat(coefficients.2))
+        guard let corrected = LensDistortionImageCorrection.undistorted(
+            image, distortion, exifOrientation: orientation
         ) else { return nil }
+        let coefficients = distortion.kernelCoefficients
         let valid = LensDistortionGeometry.validRect(
             imageWidth: Double(extent.width), imageHeight: Double(extent.height),
-            placement: placement, coefficients: [coefficients.0, coefficients.1, coefficients.2]
+            placement: corrected.placement, coefficients: [coefficients.0, coefficients.1, coefficients.2]
         )
         return (
-            corrected.cropped(to: extent),
+            corrected.image,
             CGRect(
                 x: extent.minX + valid.minX, y: extent.maxY - valid.maxY,
                 width: valid.width, height: valid.height
@@ -623,7 +693,8 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         wide: CIImage,
         ultraWide: CIImage,
         ratio: Double,
-        options: WideExtendedCompositionOptions
+        options: WideExtendedCompositionOptions,
+        center: WideExtendedNominalOffset = .zero
     ) -> Registration {
         let wideSize = wide.extent.size
         let ultraSize = ultraWide.extent.size
@@ -640,6 +711,11 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             return (wideRaster, ultraRaster)
         }
         guard let coarse = rasters(longSide: Self.coarseLongSide) else { return .identity }
+        // MERGEADJ1113: the search is centred on `center`; in thumbnail pixels, row 0 at the top.
+        func base(_ raster: Raster) -> (x: Double, y: Double) {
+            (center.x * Double(raster.width), -center.y * Double(raster.height))
+        }
+        let coarseBase = base(coarse.ultraWide)
 
         // Coarse: every scale, every second pixel of shift.
         let deviation = options.maximumScaleDeviation
@@ -647,22 +723,26 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         let scales = (-scaleSteps...scaleSteps).map { 1 + Double($0) * 0.01 }
         let footprintWidth = Double(coarse.ultraWide.width) / ratio
         let radius = max(2, Int((footprintWidth * options.maximumShiftFraction).rounded(.up)))
-        let luminanceGain = Self.luminanceGain(wide: coarse.wide, ultraWide: coarse.ultraWide, ratio: ratio)
-        var best = Candidate(scale: 1, shiftX: 0, shiftY: 0, cost: .infinity)
+        let luminanceGain = Self.luminanceGain(
+            wide: coarse.wide, ultraWide: coarse.ultraWide, ratio: ratio,
+            shiftX: coarseBase.x, shiftY: coarseBase.y
+        )
+        var best = Candidate(scale: 1, shiftX: coarseBase.x, shiftY: coarseBase.y, cost: .infinity)
         var surface: [Double: [Double]] = [:]
         for scale in scales {
             var costs: [Double] = []
             for shiftY in stride(from: -radius, through: radius, by: 2) {
                 for shiftX in stride(from: -radius, through: radius, by: 2) {
+                    let candidateX = coarseBase.x + Double(shiftX), candidateY = coarseBase.y + Double(shiftY)
                     let cost = Self.cost(
                         wide: coarse.wide, ultraWide: coarse.ultraWide, ratio: ratio,
-                        scale: scale, shiftX: Double(shiftX), shiftY: Double(shiftY),
+                        scale: scale, shiftX: candidateX, shiftY: candidateY,
                         step: 2, gain: luminanceGain
                     )
                     guard cost.isFinite else { continue }
                     costs.append(cost)
                     if cost < best.cost {
-                        best = Candidate(scale: scale, shiftX: Double(shiftX), shiftY: Double(shiftY), cost: cost)
+                        best = Candidate(scale: scale, shiftX: candidateX, shiftY: candidateY, cost: cost)
                     }
                 }
             }
@@ -706,7 +786,8 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         let residual = min(max(1 - best.cost / 0.2, 0), 1)
         let texture = min(max(Self.contrast(coarse.wide) / 0.03, 0), 1)
         var confidence = distinct * residual * texture
-        if abs(coarseBest.shiftX) >= Double(radius) - 0.5 || abs(coarseBest.shiftY) >= Double(radius) - 0.5 {
+        if abs(coarseBest.shiftX - coarseBase.x) >= Double(radius) - 0.5
+            || abs(coarseBest.shiftY - coarseBase.y) >= Double(radius) - 0.5 {
             confidence *= 0.5   // the minimum sits on the search border
         }
 
@@ -714,7 +795,7 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             wide: finest.wide, ultraWide: finest.ultraWide, ratio: ratio,
             candidate: confidence >= options.minimumConfidence
                 ? best
-                : Candidate(scale: 1, shiftX: 0, shiftY: 0, cost: 0)
+                : Candidate(scale: 1, shiftX: base(finest.ultraWide).x, shiftY: base(finest.ultraWide).y, cost: 0)
         )
         return Registration(
             offsetX: best.shiftX / Double(finest.ultraWide.width),
@@ -912,14 +993,16 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         return result
     }
 
-    private static func luminanceGain(wide: Raster, ultraWide: Raster, ratio: Double) -> Float {
+    private static func luminanceGain(
+        wide: Raster, ultraWide: Raster, ratio: Double, shiftX: Double = 0, shiftY: Double = 0
+    ) -> Float {
         var wideSum: Float = 0
         var ultraSum: Float = 0
         let visited = wide.luminance.withUnsafeBufferPointer { widePointer in
             ultraWide.luminance.withUnsafeBufferPointer { ultraPointer in
                 forEachSample(
                     wide: wide, ultraWide: ultraWide, ratio: ratio,
-                    scale: 1, shiftX: 0, shiftY: 0, step: 1
+                    scale: 1, shiftX: shiftX, shiftY: shiftY, step: 1
                 ) { wideIndex, index, fractionX, fractionY in
                     wideSum += widePointer[wideIndex]
                     ultraSum += bilinear(

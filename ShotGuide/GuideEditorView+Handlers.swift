@@ -711,7 +711,17 @@ extension GuideEditorView {
                     options: MultiPhotoMergeMode.allCases,
                     optionTitle: { $0 == .wideExtended ? "Wide + Ultra Wide (big)" : "Off" },
                     onSelect: camera.setMultiPhotoMergeMode,
-                    optionIdentifier: { "shotguide.camera.multiPhotoMerge.\($0.rawValue)" }
+                    optionIdentifier: { "shotguide.camera.multiPhotoMerge.\($0.rawValue)" },
+                    // MERGEADJ1113: lens alignment, offered only while the merge preview is showing.
+                    dismissingFooter: camera.multiPhotoEffectiveRoles.lockedToMergePair ? { dismiss in
+                        AnyView(Button {
+                            camera.setMultiPhotoMergeAdjusting(true)
+                            dismiss()
+                        } label: {
+                            CameraTopPopoverChoice(title: "Adjust", selected: false)
+                        }
+                        .accessibilityIdentifier("shotguide.camera.multiPhotoMerge.adjust"))
+                    } : nil
                 ) {
                     Label("Merge", systemImage: "square.on.square")
                         .font(.caption.weight(.semibold))

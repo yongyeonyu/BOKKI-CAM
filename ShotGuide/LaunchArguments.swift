@@ -98,6 +98,9 @@ enum LaunchFlag {
     case uiTestMultiCameraLayout
     case uiTestMenuProbe
     case uiTestDistortionProbe
+    case uiTestMergeAdjustPanel
+    case uiTestMergeAdjustZoom
+    case uiTestMergeAdjustZoomCenter
     case uiTestPurgeCaptureStaging
     case uiTestRecordingAspect
     case uiTestRecordingBackResolution
@@ -251,6 +254,11 @@ enum LaunchFlag {
         case .uiTestMenuProbe: "-ShotGuideUITestMenuProbe"
         // DISTTABLE1112: lens distortion values per rear lens → Documents/DISTTABLE1112/distortion.json.
         case .uiTestDistortionProbe: "-ShotGuideUITestDistortionProbe"
+        // MERGEADJ1113: opens the merge adjust panel at launch, for screenshots without a tap.
+        case .uiTestMergeAdjustPanel: "-ShotGuideUITestMergeAdjustPanel"
+        // MERGEZOOM1113: `<scale>` and `<x,y>` (0…1 in the ultra-wide picture) for the merge preview zoom.
+        case .uiTestMergeAdjustZoom: "-ShotGuideUITestMergeAdjustZoom"
+        case .uiTestMergeAdjustZoomCenter: "-ShotGuideUITestMergeAdjustZoomCenter"
         case .uiTestPurgeCaptureStaging: "-ShotGuideUITestPurgeCaptureStaging"
         case .uiTestRecordingAspect: "-ShotGuideUITestRecordingAspect"
         case .uiTestRecordingBackResolution: "-ShotGuideUITestRecordingBackResolution"
