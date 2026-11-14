@@ -380,6 +380,51 @@ final class HorizonLockRecorderTests: XCTestCase {
         XCTAssertEqual(outputPTS[1].seconds, 1.0 / 30.0, accuracy: 0.003)
     }
 
+    /// FIRSTFRAME1114: the single-camera writer's movie starts on its first picture. The time recording was prepared
+    /// only keeps earlier frames out; audio that came before the first picture is left out, not written ahead of it.
+    func testFIRSTFRAME1114MovieStartsOnItsFirstPictureWhenTheFirstFrameIsLate() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("first-frame.mov")
+        let prepared = 10.0
+        let recorder = try HorizonLockRecorder(
+            outputURL: url,
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264],
+            metadata: [],
+            includeAudio: true,
+            sourceTimelineOriginProvider: { prepared },
+            startsOnFirstVideoFrame: true
+        )
+        let pixelBuffer = try makePixelBuffer(width: 160, height: 120)
+        // A frame from before recording was prepared is not part of the take.
+        recorder.appendVideo(try makeVideoSample(
+            pixelBuffer: pixelBuffer, presentationTimeStamp: CMTime(seconds: prepared - 1.0 / 30.0, preferredTimescale: 600)))
+        // Audio runs from the prepared time; the first picture comes three frames later.
+        for index in 0..<8 {
+            recorder.appendAudio(try makeStereoAudioSample(
+                presentationTimeStamp: CMTime(seconds: prepared + Double(index) * 0.02, preferredTimescale: 48_000),
+                frameCount: 960), routeID: "front")
+        }
+        let first = prepared + 0.1
+        for index in 0..<4 {
+            recorder.appendVideo(try makeVideoSample(
+                pixelBuffer: pixelBuffer, presentationTimeStamp: CMTime(seconds: first + Double(index) / 30.0, preferredTimescale: 600)))
+        }
+        _ = try await recorder.finish()
+
+        XCTAssertEqual(try XCTUnwrap(recorder.readback.videoTimelineOriginSeconds), first, accuracy: 0.000_01)
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let video = try XCTUnwrap(tracks.first)
+        let segments = try await video.load(.segments)
+        XCTAssertFalse(segments.contains { $0.isEmpty }, "no empty stretch at the head of the picture")
+        let range = try await video.load(.timeRange)
+        XCTAssertEqual(range.start.seconds, 0, accuracy: 0.002)
+        let outputPTS = try await readVideoTiming(from: url)
+        XCTAssertEqual(outputPTS.count, 4)
+        XCTAssertEqual(outputPTS[0].seconds, 0, accuracy: 0.002)
+    }
+
     func testMCHZN27001SharedTimelineOriginSkipsPrerollAndPreservesAVOffset() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

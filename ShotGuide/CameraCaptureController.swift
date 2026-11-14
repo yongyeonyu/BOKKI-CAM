@@ -966,6 +966,10 @@ final class CameraCaptureController {
         }
         // MPCOMP1106: no merge where the three shots can never land within 50 ms.
         guard LiveLUTPolicy.composesMultiPhoto, let calibration = multiPhotoCalibrationProfile else { return nil }
+        // ONELENS1114 (iPhone 18 Pro Max, only Wide selected): the composite is made from the three rear lenses.
+        // With fewer selected it was still asked for, the job stopped as blocked before its stills were finished,
+        // and stayed in the queue as "Retrying (0/3)". No composite is asked for then.
+        guard Set(multiPhotoCaptureRoles) == DeferredPhotoProcessing.requiredCompositionRoles else { return nil }
         let resolution = multiPhotoResolution(for: multiPhotoCompositionFOV.referenceRole)
         return MultiPhotoCompositionRequest(
             targetFOV: multiPhotoCompositionFOV,

@@ -24,6 +24,7 @@ public enum CameraLUTPresets {
         ("summer_platform", "Seoul"),
         ("jeju_camellia", "Jeju"),   // LUTJEJU1111: a formula with no cube file
         ("sapporo_cream", "Sapporo"),   // LUTSAPPORO1111: a formula with no cube file
+        ("otaru_snow", "Otaru"),   // LOOKMATCH1114: a formula with no cube file
         ("santorini_airy", "Santorini"),
         ("copenhagen_blossom", "Copenhagen"),
         ("night_glow", "Bangkok"),
@@ -84,7 +85,7 @@ public enum CameraLUTPresets {
     /// LUTFLAG1031: the flag shown for each city look.
     static let flags: [String: String] = [
         "maldives_vivid": "🇲🇻", "golden_years_film": "🇮🇹", "faded_memories": "🇨🇺", "night_glow": "🇹🇭",
-        "vienna_duotone": "🇦🇹", "summer_platform": "🇰🇷", "jeju_camellia": "🇰🇷", "sapporo_cream": "🇯🇵", "hong_kong_90s": "🇻🇳", "hong_kong_street": "🇯🇵",
+        "vienna_duotone": "🇦🇹", "summer_platform": "🇰🇷", "jeju_camellia": "🇰🇷", "sapporo_cream": "🇯🇵", "otaru_snow": "🇯🇵", "hong_kong_90s": "🇻🇳", "hong_kong_street": "🇯🇵",
         "hero_cinema": "🇺🇸", "pirate_gold": "🇫🇷", "oslo_fjord": "🇳🇴",
         "copenhagen_blossom": "🇩🇰", "berlin_gray": "🇩🇪", "prague_dusk": "🇨🇿", "singapore_neon": "🇸🇬",
         "helsinki_blue": "🇫🇮", "reykjavik_mono": "🇮🇸", "istanbul_sepia": "🇹🇷",
@@ -98,7 +99,7 @@ public enum CameraLUTPresets {
 
     /// LUTGROUP1101: the groups in order, as files; the short names the apps show.
     static let groups: [(name: String, files: [String])] = [
-        ("Clean", ["summer_platform", "jeju_camellia", "sapporo_cream", "santorini_airy", "copenhagen_blossom", "night_glow"]),
+        ("Clean", ["summer_platform", "jeju_camellia", "sapporo_cream", "otaru_snow", "santorini_airy", "copenhagen_blossom", "night_glow"]),
         ("Warm", ["golden_years_film", "pirate_gold", "faded_memories", "marrakech_desert"]),
         ("Cinematic", ["hero_cinema", "miami_neon", "prague_dusk", "hong_kong_street", "hong_kong_90s", "kyoto_film", "zurich_gold",
                        "barcelona_kodachrome", "budapest_bleach", "bali_infrared", "sydney_print"]),

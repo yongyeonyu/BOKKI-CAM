@@ -46,7 +46,7 @@ LATEAUDIO1114에서 남은 것: 소리가 늦게 시작되는 원인(녹화 시�
 | 3 | 위치 태그 | **수정**(끌 수 있음, 4-1절) |
 | 4 | HUD 지도 타일 선언 | **수정**(앱 안 선언). App Store Connect 입력은 남음 |
 | 5 | 지원 사이트·개인정보 처리방침 게시본이 옛 이름과 옛 내용 | 미착수 |
-| 6 | iPhone 18 Pro Max: 11/13 이후 수정 전부 미검증. 알려진 문제(4K Horizon 저장 해상도 1230×922, 낮은 비트레이트, 사진 크기 불일치) 미해결 | 미검증 |
+| 6 | iPhone 18 Pro Max | 4-3절: 영상 시작 0.1초 검은 화면, Multi Photo `missingJob` 두 건은 고침. 알려진 문제(4K Horizon 저장 해상도, 낮은 비트레이트)는 이번에 보지 않음 |
 | 7 | 손으로만 되는 확인: 마이크 거부 촬영(C3), 사진 권한 나중 허용(A3), 처리 중 강제 종료 2회(B1), Merge 메모리(B3) | 미실시 |
 
 ## 4. 높음
@@ -89,6 +89,27 @@ iPhone 11 Pro 확인(`build/validation/QAREL1114/two_lens_and_storage_alert.jpg`
 
 최종 재검증(모든 변경 포함): Release 빌드 성공(테스트용 인자 없음), Mac 패키지 ShotGuideCameraKit 1,050·CameraContracts 125·
 CameraQualityKit 185·CameraLUTKit 84 통과, iPhone 11 Pro 단위 테스트 863 통과·42 건너뜀·실패 0.
+
+## 4-3. iPhone 18 Pro Max (11/14 저녁, 커밋 `3d30233` + Otaru)
+
+| 검사 | 결과 |
+|---|---|
+| 단위 테스트 전체 | 905 실행, 851 통과, 36 건너뜀, **18 실패**. 실패한 묶음(지도·HUD 12, Multi Camera 회전 4, 카메라 2)만 다시 돌리니 79개 모두 통과 → 첫 실행의 일시적 요인(지도 타일·카메라 점유)으로 본다. 전체를 한 번에 통과한 기록은 아직 없다 |
+| Light 영상 렌더 시간 | 4K Glow 2.1ms, Starlight 8갈래 4.0ms (iPhone 11 Pro는 9.2ms, 14.5ms) |
+| 모드별 프로브 | Cinematic 2회·Multi Camera 2회·Dual Aspect 2회·Creator 2회 통과 |
+| Video, Creator 단일 렌즈 | **실패**: 저장된 영상의 영상 트랙이 0.093~0.1초(약 3프레임) 늦게 시작한다(오디오는 0.0초). 맨 앞이 검은 화면으로 디코드됨. 프로브 문구 "decoded and encoded output PTS do not match one-to-one". iPhone 11 Pro의 Creator 단일 렌즈도 같은 문구 |
+| Multi Photo | **실패**: 첫 촬영 합성 저장 단계에서 `missingJob`. 원인 미확인 |
+
+두 건 모두 원인을 찾아 고쳤다(11/14 밤, 미커밋).
+
+- 영상 시작 0.1초 검은 화면 (FIRSTFRAME1114): 직접 쓰는 writer가 영상 시간의 0점을 준비 시점으로 잡았고, 첫 프레임은 약 3프레임 뒤에 도착했다.
+  단일 카메라 writer는 이제 첫 영상 프레임을 0점으로 삼는다(`HorizonLockRecorder.startsOnFirstVideoFrame`). 확인: iPhone 18 Video 3회·Creator 단일 3회,
+  iPhone 11 Pro Video 3회·Creator 단일 3회 모두 첫 영상 PTS 0.0, 앞쪽 빈 구간 0, 검은 프레임 0, PTS 일치. 4절의 "Creator 단일 렌즈 PTS 불일치"도 같은 원인이었다.
+- Multi Photo `missingJob` (ONELENS1114): 이 폰에는 Multi Photo 렌즈가 광각 하나만 선택돼 있었다. 세 렌즈 합성은 렌즈가 셋일 때만 되는데 하나일 때도 요청돼,
+  작업이 "blocked"로 멈춘 채 대기열에 "Retrying (0/3)"로 남았고 실행 20초 뒤 정리 작업이 지우면서 프로브가 실패했다. 세 렌즈가 모두 선택됐을 때만
+  합성을 요청하도록 고쳤다(`multiPhotoCompositionRequest`). 확인: iPhone 18에서 렌즈 1개 선택 3장 저장 완료, 3개 선택 9장 저장 완료. 이 조건의 자동 테스트는 없다.
+
+Slow Motion·Time-lapse는 두 폰 모두 모드 목록에 없어 건너뜀.
 
 ## 5. 결정이 필요한 것
 

@@ -285,6 +285,14 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
             bands: [Band(hue: 120, full: 30, fade: 55, hueShift: -26, chroma: 0.42, lightness: 0.02)],
             baseChroma: 0.85, warmth: 0.004, contrast: -0.1, shadows: 0.12,
             skinProtection: 0.8, replacesCube: true),
+        // Otaru (LOOKMATCH1114, user: fitted to three before/after pairs of snow scenes the user supplied): a bright,
+        // clean winter day. Nearly an exposure change: the picture goes up 0.86 stops, the dark end is lifted, and the
+        // light end leans a little cool, so snow turns white-blue while blues and yellows keep their own hue. No colour
+        // is turned, which is what set it apart from Santorini (5.97 from the reference; this formula 1.71, mean OKLab
+        // distance x 100). Not checked on scenes without snow or on faces; a bright scene may clip.
+        "shotguide-otaru_snow": CameraLUTRecipe(
+            warmth: 0.002, shadowWarmth: 0.012, highlightWarmth: -0.029, contrast: 0.055, shadows: 0.253, highlights: -0.034,
+            highlightTint: 0.011, replacesCube: true, exposure: 0.862),
         // Maldives (FORMULA1102): every blue and green meets at one lagoon turquoise, over warm sand.
         "shotguide-maldives_vivid": CameraLUTRecipe(
             bands: [

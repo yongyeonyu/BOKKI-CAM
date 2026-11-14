@@ -62,6 +62,12 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     private let finalDisplayAspectRatio: CGFloat?
     private let forceLandscape: Bool
     private let sourceTimelineOriginProvider: (() -> Double?)?
+    /// FIRSTFRAME1114 (QA 11/14): the movie's zero is its first picture. The shared single-camera writer used the
+    /// moment recording was prepared as zero; the first frame arrived about 0.1 s later (three frames at 30 fps on
+    /// iPhone 18 Pro Max), so every take began with an empty stretch that plays as black. With this set, the
+    /// provider's time is only the earliest frame accepted, and audio waits for the first picture.
+    private let startsOnFirstVideoFrame: Bool
+    private var earliestSourceSeconds: Double?
     private let videoMediaTimeScale: CMTimeScale?
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
@@ -101,6 +107,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         finalDisplayAspectRatio: CGFloat? = nil,
         forceLandscape: Bool = false,
         sourceTimelineOriginProvider: (() -> Double?)? = nil,
+        startsOnFirstVideoFrame: Bool = false,
         maximumPendingVideoBytes: Int = 96 * 1_024 * 1_024
     ) throws {
         guard maximumPendingVideoBytes > 0 else { throw HorizonLockRecorderError.invalidSample }
@@ -117,6 +124,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         self.finalDisplayAspectRatio = finalDisplayAspectRatio
         self.forceLandscape = forceLandscape
         self.sourceTimelineOriginProvider = sourceTimelineOriginProvider
+        self.startsOnFirstVideoFrame = startsOnFirstVideoFrame
         self.maximumPendingVideoBytes = maximumPendingVideoBytes
     }
 
@@ -139,6 +147,17 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             return
         }
         receivedVideoFrames += 1
+        if originSourceSeconds == nil, startsOnFirstVideoFrame {
+            if earliestSourceSeconds == nil, let sourceTimelineOriginProvider {
+                guard let earliest = sourceTimelineOriginProvider(), earliest.isFinite else { return }
+                earliestSourceSeconds = earliest
+            }
+            if let earliestSourceSeconds, sourceSeconds < earliestSourceSeconds - 0.000_001 {
+                droppedVideoFrames += 1   // a frame from before recording was started
+                return
+            }
+            originSourceSeconds = sourceSeconds
+        }
         if originSourceSeconds == nil {
             if let sourceTimelineOriginProvider {
                 guard let commonOrigin = sourceTimelineOriginProvider(), commonOrigin.isFinite else {
@@ -399,8 +418,10 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         lock.withLock { finishedWithoutAudioValue }
     }
 
+    /// The source time of the movie's zero; before the first picture of a `startsOnFirstVideoFrame` take, the
+    /// earliest time a frame is accepted from.
     var videoTimelineOriginSeconds: Double? {
-        lock.withLock { originSourceSeconds }
+        lock.withLock { originSourceSeconds ?? earliestSourceSeconds }
     }
 
     // OISAU1014A: construct encoder inputs before attaching to live callbacks.
@@ -413,7 +434,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         }
         try startWriter(format: format, width: width, height: height)
         if let origin = sourceTimelineOriginProvider?(), origin.isFinite {
-            originSourceSeconds = origin
+            if startsOnFirstVideoFrame { earliestSourceSeconds = origin } else { originSourceSeconds = origin }
         }
     }
 

@@ -1436,7 +1436,8 @@ extension CameraCaptureService {
                     ? VideoFramingGeometry.landscapeRatio(requested.aspectRatio)
                     : Self.aspectCropRatio(for: requested.aspectRatio),
                 forceLandscape: requested.forcesLandscapeVideoOutput,
-                sourceTimelineOriginProvider: { CMClockGetTime(sourceClock).seconds })
+                sourceTimelineOriginProvider: { CMClockGetTime(sourceClock).seconds },
+                startsOnFirstVideoFrame: true)   // FIRSTFRAME1114
             // OISAU1014A: prepare the writer off the sensor callback queue;
             // cold encoder setup otherwise discards the first ~7 camera frames.
             let formatDeadline = ContinuousClock.now.advanced(by: .seconds(1))
