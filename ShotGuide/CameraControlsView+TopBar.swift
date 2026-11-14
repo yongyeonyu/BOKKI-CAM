@@ -763,6 +763,12 @@ extension CameraControlsView {
                     }
                     .disabled(isRecording)
                 }
+                // QAREL1114 (owner decision 11/14): location is added to captures by default and can be turned off.
+                panelSection("Location", enabled: true, reason: "") {
+                    compactToggle(title: "Location Tagging", symbol: "location", isOn: stampBinding(\.locationTaggingEnabled))
+                        .accessibilityIdentifier("shotguide.camera.location.tagging")
+                        .disabled(isRecording)
+                }
                 // CALIB1101 (user): measure this camera against BOKKI Chart; the result is applied
                 // before every look while "Use Calibration" is on.
                 panelSection("Calibration", enabled: true, reason: "") {
@@ -807,6 +813,8 @@ extension CameraControlsView {
                 }
                 .font(CameraSettingsUIStyle.rowFont)
                 .accessibilityIdentifier("shotguide.camera.about.version")
+
+                CameraAboutRow()
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)

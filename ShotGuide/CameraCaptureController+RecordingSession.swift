@@ -314,7 +314,7 @@ extension CameraCaptureController {
             "mode": settings.mode.rawValue, "free_bytes": String(freeBytes ?? -1),
             "elapsed_seconds": String(format: "%.1f", recordingDuration), "audit": "STORAGE1114"
         ])
-        CameraUserNotice.post(RecordingStoragePolicy.stoppedNotice)
+        lastError = RecordingStoragePolicy.stoppedNotice   // an alert with OK (owner decision 11/14)
         _ = stopRecording()
     }
 

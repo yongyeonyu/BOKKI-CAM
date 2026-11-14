@@ -36,7 +36,7 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>BOKKI CAM uses the microphone when you record video.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>BOKKI CAM uses your location for the live camera HUD and can add it to new captures when Location Tagging is enabled.</string>
+	<string>BOKKI CAM uses your location for the live camera HUD and adds it to new captures. You can turn Location Tagging off in the app&apos;s settings.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>BOKKI CAM uses motion sensors to keep the horizon level while recording video and display motion in the camera HUD.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

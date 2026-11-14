@@ -552,7 +552,8 @@ extension CameraCaptureController {
                 Self.saveSettings(settings)
                 discovered.supportsDualCapture = dualReport.isSupported
                 discovered.supportsCreator = dualReport.isSupported
-                let availableMultiPhotoPlan = multiPhotoCaptureService.plan(for: multiPhotoRoles)
+                // TWOLENS1114: the plan is asked for the lenses this phone has (`capability` is assigned below).
+                let availableMultiPhotoPlan = multiPhotoCaptureService.plan(for: multiPhotoRoles(in: discovered))
                 discovered.supportsMultiPhoto = availableMultiPhotoPlan.kind != .unavailable
                 multiPhotoPlan = availableMultiPhotoPlan
                 // MERGEPV1113: `capability` is assigned below, so the lenses come from this discovery.
@@ -575,7 +576,7 @@ extension CameraCaptureController {
                         accessState = .unavailable
                         publishError(CaptureError.unsupported(
                             availableMultiPhotoPlan.reason
-                                ?? "The three rear camera capture combination cannot be configured on this device."
+                                ?? "The rear camera capture combination cannot be configured on this device."
                         ))
                         return
                     }

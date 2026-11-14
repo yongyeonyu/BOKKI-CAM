@@ -78,8 +78,13 @@ public enum DeviceFeatureTable {
         (["iPhone19,4"], upTo30)
     ]
 
-    /// Every iPad, and any model not listed, stays off until one is measured.
+    /// UNLISTED1114 (owner decision 11/14): an iPhone that is not listed (a model newer than this table) grades live
+    /// up to 30 fps like iPhone 12 to 17, so video looks and the video Light effect do not vanish on a new phone
+    /// until an update. It does not compose Multi Camera while recording. Every iPad and anything else stays off.
+    static let unlistedPhone = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: false, evidence: .unmeasured)
+
     public static func features(machineIdentifier: String) -> DeviceFeatures {
-        rows.first { $0.models.contains(machineIdentifier) }?.features ?? .off
+        if let listed = rows.first(where: { $0.models.contains(machineIdentifier) }) { return listed.features }
+        return machineIdentifier.hasPrefix("iPhone") ? unlistedPhone : .off
     }
 }

@@ -42,16 +42,16 @@ LATEAUDIO1114에서 남은 것: 소리가 늦게 시작되는 원인(녹화 시�
 | # | 항목 | 상태 |
 |---|---|---|
 | 1 | D1 저장 공간 확인 | **수정(STORAGE1114)**. 남은 것: 실제로 가득 찬 폰, Multi Camera·타임랩스에서 정지 후 저장, 알림이 2초뿐인 점 |
-| 2 | D8 앱 안에 오픈소스 고지·개인정보 처리방침·지원 화면 없음 | 미착수 (화면 추가는 UIMIN1017A에 따라 결정 필요) |
-| 3 | 위치 태그가 실행할 때마다 켜짐, 권한 문구는 "켰을 때" (심사 5.1.1 위험) | 결정 필요 |
-| 4 | HUD 지도가 타일 좌표를 외부 서버(`tiles.openfreemap.org`)로 보냄, 개인정보 선언에 없음 | 결정 필요 |
+| 2 | D8 앱 안 고지 화면 | **수정**(About, 4-1절) |
+| 3 | 위치 태그 | **수정**(끌 수 있음, 4-1절) |
+| 4 | HUD 지도 타일 선언 | **수정**(앱 안 선언). App Store Connect 입력은 남음 |
 | 5 | 지원 사이트·개인정보 처리방침 게시본이 옛 이름과 옛 내용 | 미착수 |
 | 6 | iPhone 18 Pro Max: 11/13 이후 수정 전부 미검증. 알려진 문제(4K Horizon 저장 해상도 1230×922, 낮은 비트레이트, 사진 크기 불일치) 미해결 | 미검증 |
 | 7 | 손으로만 되는 확인: 마이크 거부 촬영(C3), 사진 권한 나중 허용(A3), 처리 중 강제 종료 2회(B1), Merge 메모리(B3) | 미실시 |
 
 ## 4. 높음
 
-- D2 망원 없는 기종에서 Multi Photo 전체가 숨겨짐. D3 동영상 LUT 제한이 기종별로 뒤집혀 있고 목록에 없는 기종은 꺼짐.
+- D2 망원 없는 기종의 Multi Photo: 2렌즈로 열림(4-2절, 실제 기종 미확인). D3: 목록 밖 기종은 30fps까지 허용으로 바뀜. LUT 선택 화면이 fps 제한을 보여 주지 않는 점은 그대로.
 - D6 시스템이 녹화를 끝냈는데 화면은 녹화 중. D7 사용자에게 보이는 내부 이름("ShotGuide-…" 파일명, 앨범 "ShotGuide MultiCam", "Diagnostic ID").
 - D9 패키지 안 `commitConfiguration()` 30곳에 예외 방어 없음.
 - 손상된 `deferred-processing.json` 하나가 백그라운드 처리를 계속 다시 예약함(`DeferredCaptureProcessing+Queue.swift:499`).
@@ -61,6 +61,34 @@ LATEAUDIO1114에서 남은 것: 소리가 늦게 시작되는 원인(녹화 시�
 - 디자인 토큰 점검 실패(릴리스 게이트 G2).
 - 확장 타깃(`ShotGuideCaptureExtension`, `ShotGuideControls`)에 개인정보 선언 파일이 없음.
 - 로컬 네트워크 권한 문구가 미출시 앱(BOKKI Chart)을 가리킴.
+
+## 4-1. 11/14 사용자 결정과 구현 (커밋 `db55bb3` 뒤)
+
+| 결정 | 구현 | 확인 |
+|---|---|---|
+| 위치 태그: 기본 켜짐, 끌 수 있게 | 설정 패널에 "Location" 구역과 `Location Tagging` 토글. 저장된 선택을 따르고(없으면 켜짐) 실행 때 강제로 켜지 않음. 권한 문구 변경 | iPhone 11 화면 캡처(`build/validation/QAREL1114/settings_location_about.jpg`). 끈 상태로 찍은 사진에 위치가 없는지는 **미확인** |
+| HUD 지도: 유지하고 선언 추가 | `PrivacyInfo.xcprivacy`에 대략적 위치(연결 안 됨·추적 아님·앱 기능) 선언. 처리방침 본문에는 이미 있음 | 파일 형식 검사만. **App Store Connect 개인정보 항목은 직접 입력 필요** |
+| 법적 고지: 설정 맨 아래 About 한 줄 | `CameraAboutRow` → 버전, 지원 메일, 개인정보 처리방침(앱 안 본문), 오픈소스 고지(`OpenSourceNotices.txt`) | iPhone 11 화면 캡처. 하위 두 화면과 메일 링크는 **미확인** |
+| Calibrate with BOKKI Chart: 그대로 둠 | 변경 없음 | 심사에서 지적될 수 있음(사용자 결정) |
+
+지원 사이트 게시본(`site/`, 공개 저장소)은 새 이름·새 메일·새 처리방침으로 고쳐 올렸다(`813249a`). 이 저장소가 실제 지원 URL로 쓰이는 페이지인지는 확인하지 못했다. 처리방침에 AirPods 녹음·화면 녹화 설명은 아직 없다(backlog).
+오픈소스 고지에 OpenCV·MapLibre·LUT 출처는 있다. 그 밖에 포함된 제3자 코드가 더 있는지는 점검하지 않았다.
+
+## 4-2. 11/14 두 번째 결정과 구현
+
+| 결정 | 구현 | 확인 |
+|---|---|---|
+| 망원 없는 기종: Multi Photo를 2렌즈로 열기 (TWOLENS1114) | Multi Photo의 렌즈 목록을 폰에 있는 후면 렌즈로 정한다(초광각+광각이면 그 둘). 세 렌즈 기종은 그대로 | 해당 기종이 없어 iPhone 11 Pro에서 `-ShotGuideUITestHideTelephoto`로 망원을 뺀 채 확인(아래). **실제 2렌즈 기종에서는 미확인** |
+| 목록에 없는 기종: 영상 LUT 30fps까지 (UNLISTED1114) | `DeviceFeatureTable`: 목록에 없는 iPhone은 30fps까지 실시간, 실시간 합성은 안 함. iPad 등은 꺼짐 | Mac 테스트 |
+| 용량 안내: 확인 버튼 있는 알림창 | 시작 거부·자동 정지 모두 기존 오류 알림창(OK)으로 표시 | 아래 |
+| 지원 사이트: 고치고 푸시 | 위 | 푸시 완료 |
+
+iPhone 11 Pro 확인(`build/validation/QAREL1114/two_lens_and_storage_alert.jpg`): 망원을 뺀 Multi Photo가 초광각·광각 두 칸으로 열리고
+3회 촬영에 6장 저장(`requested_roles=backUltraWide,backWide`). 광각 칸이 납작하게 잘려 보여 두 칸 배치는 손질이 필요하다.
+용량 부족 시작 거부는 OK 버튼이 있는 알림창으로 표시됨.
+
+최종 재검증(모든 변경 포함): Release 빌드 성공(테스트용 인자 없음), Mac 패키지 ShotGuideCameraKit 1,050·CameraContracts 125·
+CameraQualityKit 185·CameraLUTKit 84 통과, iPhone 11 Pro 단위 테스트 863 통과·42 건너뜀·실패 0.
 
 ## 5. 결정이 필요한 것
 

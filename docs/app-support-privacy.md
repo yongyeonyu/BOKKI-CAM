@@ -46,7 +46,7 @@ MAILFIX1024A (2026-10-24, 사용자 요청): 문의 메일 주소를 `builday365
 - **Diagnostics and purchases** — Diagnostic export saves a file to your iCloud Drive when available, or opens sharing. Review files before emailing them to support. Apple handles App Store billing and refund requests.
 - **Contact us** — Email support@bokkiyaw.com with your device model, iOS version, app version, and the steps that led to the issue. Please do not include passwords or sensitive photos.
 
-## 4. 개인정보처리방침 (한국어, 시행일 2026-09-27)
+## 4. 개인정보처리방침 (한국어, 시행일 2026-11-14)
 
 제목 태그 `BOKKI CAM — 개인정보처리방침 / Privacy Policy`, eyebrow `BOKKI CAM / PRIVACY`, 푸터 `BOKKI CAM · 고객지원 / Support`.
 
@@ -55,7 +55,7 @@ MAILFIX1024A (2026-10-24, 사용자 요청): 문의 메일 주소를 `builday365
 **1. 촬영과 기기 내 처리** — 앱은 카메라와 마이크 권한을 사용하여 사진·영상·오디오를 촬영하고, 사진 권한을 사용하여 보관함에 저장하거나 미디어를 표시합니다. 촬영 및 영상 처리는 기기에서 이루어집니다. 촬영물을 개발자 서버로 자동 전송하는 기능은 없습니다. 사진 보관함과 기기 백업의 동기화는 사용자의 Apple 및 iCloud 설정에 따라 이루어질 수 있습니다.
 
 **2. 선택 기능과 권한**
-- **위치:** 허용한 경우 촬영 화면의 위치·속도·지도 표시 등에 사용합니다. 위치 태그를 켜면 촬영물에 위치 정보가 포함될 수 있으며, 해당 파일을 공유하면 위치 정보도 함께 전달될 수 있습니다.
+- **위치:** 허용한 경우 촬영 화면의 위치·속도·지도 표시 등에 사용합니다. 위치 태그는 처음에 켜져 있으며 앱 설정에서 끌 수 있습니다. 켜져 있으면 촬영물에 위치 정보가 포함될 수 있으며, 해당 파일을 공유하면 위치 정보도 함께 전달될 수 있습니다.
 - **동작 센서:** 기울기, 수평 및 촬영 화면의 동작 표시를 위해 사용합니다.
 
 권한은 iOS 설정에서 변경할 수 있습니다. 권한을 거부하면 해당 권한이 필요한 기능이 제한될 수 있습니다.
@@ -70,12 +70,12 @@ MAILFIX1024A (2026-10-24, 사용자 요청): 문의 메일 주소를 `builday365
 
 **7. 제공·보호 및 변경** — 개인정보를 판매하거나 광고 프로파일링에 사용하지 않습니다. 사용자가 선택한 공유, 요청한 고객지원 처리, 서비스 제공에 필요한 처리 또는 법률상 요구되는 경우를 제외하고 개인정보를 제3자에게 제공하지 않습니다. 처리 방식이 바뀌면 이 페이지의 방침과 시행일을 갱신합니다. 문의 및 권리 행사: support@bokkiyaw.com.
 
-## 5. Privacy Policy (English, effective 2026-09-27)
+## 5. Privacy Policy (English, effective 2026-11-14)
 
 This policy covers the BOKKI CAM app and its support website. Contact the BOKKI CAM team at support@bokkiyaw.com about privacy.
 
 - **Capture and on-device processing** — Camera and microphone access enable capture. Photo-library access enables saving and browsing media. Capture and image processing take place on your device; the app does not automatically upload captures to a developer server. Apple Photos, iCloud and device backups may sync files according to your settings.
-- **Optional permissions** — Location may power the capture HUD, speed, maps and optional capture geotags. Shared geotagged files can reveal location. Motion sensors support orientation and horizon features. Manage permissions in iOS Settings; disabling a permission may limit the associated feature.
+- **Optional permissions** — Location may power the capture HUD, speed, maps and capture geotags. Location Tagging is on by default and can be turned off in the app's settings. Shared geotagged files can reveal location. Motion sensors support orientation and horizon features. Manage permissions in iOS Settings; disabling a permission may limit the associated feature.
 - **Maps and service providers** — Map features may request tiles from sources including OpenFreeMap. Tile requests can disclose the requested map area and ordinary connection information, including your IP address, to the provider. See the OpenFreeMap policy. Apple services are governed by Apple's privacy policy.
 - **Diagnostics** — The app stores local diagnostic logs such as device model, OS and app versions, capture settings, performance, errors and event times. Logs rotate based on size. When you choose diagnostic export, a file is saved to your iCloud Drive if available, or a system sharing interface opens. Exporting does not itself email the developer. Review files before sharing them.
 - **Support and this website** — Email support uses your sender address, message and any files you choose to attach to handle your request. Support mail is received at our official address (support@bokkiyaw.com) and processed by the email service provider. This website has no added advertising trackers or analytics scripts. Hosting and email providers may process connection and security information such as IP addresses, timestamps and message delivery data.

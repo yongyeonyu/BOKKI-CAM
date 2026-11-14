@@ -842,7 +842,34 @@ final class CameraCaptureController {
         isRecording || recordingStartTask != nil || recordingFinalizeTask != nil
     }
 
-    var multiPhotoRoles: [MultiCameraRole] { MultiPhotoProductionResultPolicy.allowedRoles }
+    /// TWOLENS1114 (owner decision 11/14, audit D2): the rear lenses Multi Photo offers on this phone. A phone with
+    /// ultra-wide and wide but no telephoto (iPhone 11, 12 to 17, Air, 16e) gets the two it has, so the mode and its
+    /// Merge are not hidden. Three lenses, or a list not read yet, give the full list as before.
+    var multiPhotoRoles: [MultiCameraRole] { multiPhotoRoles(in: capability) }
+
+    func multiPhotoRoles(in capability: CaptureCapability) -> [MultiCameraRole] {
+        let allowed = MultiPhotoProductionResultPolicy.allowedRoles
+        let present = allowed.filter(multiPhotoAvailableRoles(in: capability).contains)
+        return present.count >= 2 && present.count < allowed.count ? present : allowed
+    }
+
+    /// The rear lenses this phone has. `-ShotGuideUITestHideTelephoto` (acceptance builds only) leaves the telephoto
+    /// out, to run the two-lens path on a three-lens phone.
+    func multiPhotoAvailableRoles(in capability: CaptureCapability) -> Set<MultiCameraRole> {
+        var roles = Set(capability.lenses.compactMap { lens -> MultiCameraRole? in
+            guard !lens.isVirtualDevice, lens.position == .back else { return nil }
+            switch lens.kind {
+            case .ultraWide: return .backUltraWide
+            case .wide: return .backWide
+            case .telephoto: return .backTelephoto
+            default: return nil
+            }
+        })
+        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        if ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestHideTelephoto") { roles.remove(.backTelephoto) }
+        #endif
+        return roles
+    }
 
     /// MERGEPV1113: the lenses Multi Photo runs right now. While "Merge" is on and the phone has both
     /// lenses, that is wide + ultra-wide only; `selectedMultiPhotoRoles` is left as the user set it and
@@ -852,18 +879,10 @@ final class CameraCaptureController {
     }
 
     func multiPhotoEffectiveRoles(in capability: CaptureCapability) -> MultiPhotoEffectiveRoles {
-        let availableRoles = Set(capability.lenses.compactMap { lens -> MultiCameraRole? in
-            guard !lens.isVirtualDevice, lens.position == .back else { return nil }
-            switch lens.kind {
-            case .ultraWide: return .backUltraWide
-            case .wide: return .backWide
-            case .telephoto: return .backTelephoto
-            default: return nil
-            }
-        })
+        let availableRoles = multiPhotoAvailableRoles(in: capability)
         return MultiPhotoMergePreviewPolicy.effectiveRoles(
             mode: multiPhotoMergeMode,
-            allowedRoles: multiPhotoRoles,
+            allowedRoles: multiPhotoRoles(in: capability),
             selectedRoles: selectedMultiPhotoRoles,
             availableRoles: availableRoles
         )

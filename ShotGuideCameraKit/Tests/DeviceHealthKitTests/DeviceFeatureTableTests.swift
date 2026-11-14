@@ -33,9 +33,20 @@ final class DeviceFeatureTableTests: XCTestCase {
     }
 
     func testHWGATE1105UnmeasuredStaysOff() {
-        for model in ["iPhone12,8", "iPad16,4", "iPad19,1", "iPhone99,1", ""] {
+        for model in ["iPhone12,8", "iPad16,4", "iPad19,1", ""] {
             XCTAssertEqual(DeviceFeatureTable.features(machineIdentifier: model).liveLUTMaxFrameRate, 0, model)
             XCTAssertFalse(DeviceFeatureTable.features(machineIdentifier: model).composesPiPInRealtime, model)
+        }
+    }
+
+    /// UNLISTED1114: an iPhone newer than the table grades live up to 30 fps and does not compose while recording.
+    func testUNLISTED1114AnUnlistedPhoneGradesLiveUpTo30() {
+        for model in ["iPhone99,1", "iPhone20,3"] {
+            let features = DeviceFeatureTable.features(machineIdentifier: model)
+            XCTAssertTrue(features.allowsLiveLUT(frameRate: 30), model)
+            XCTAssertFalse(features.allowsLiveLUT(frameRate: 60), model)
+            XCTAssertFalse(features.composesPiPInRealtime, model)
+            XCTAssertFalse(features.gradesFormulaPerPixel, model)
         }
     }
 

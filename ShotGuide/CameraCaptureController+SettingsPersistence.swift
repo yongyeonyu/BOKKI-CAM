@@ -366,9 +366,10 @@ extension CameraCaptureController {
         }
         settings.videoCaptureFraming = defaults.string(forKey: "camera.video.captureFraming")
             .flatMap(VideoCaptureFraming.init(rawValue:)) ?? .automatic
+        // QAREL1114 (owner decision 11/14): on until the user turns it off; the choice is kept.
         settings.locationTaggingEnabled = defaults.object(
             forKey: "camera.metadata.locationTagging"
-        ) as? Bool ?? false
+        ) as? Bool ?? true
         settings.photoStampDate = defaults.bool(forKey: "camera.photo.stamp.date")          // STAMP1101
         settings.photoStampCamera = defaults.bool(forKey: "camera.photo.stamp.camera")
         settings.photoStampPlace = defaults.bool(forKey: "camera.photo.stamp.place")
@@ -434,11 +435,9 @@ extension CameraCaptureController {
             .flatMap(CameraAspectRatio.init(rawValue:)) {
             settings.aspectRatio = videoAspect
         }
-        // Save to Photos and location tagging are no longer user-toggleable
-        // (removed from Advanced Settings): captures always save to the album
-        // and always carry a location tag.
+        // Save to Photos is not user-toggleable: captures always save to the album. Location tagging follows the
+        // stored choice (QAREL1114), read above.
         settings.saveToPhotos = true
-        settings.locationTaggingEnabled = true
         // Enhanced microphone is now a per-mode top-bar toggle again, so the
         // persisted user value is honored rather than forced on.
         settings.enforceAudioPolicy()
