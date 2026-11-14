@@ -401,6 +401,11 @@ actor CameraCaptureService {
     /// AUDIT1113 (C3): this take's microphone plan (set at start; read by the stop notice).
     var recordingAudioPlan: RecordingAudioPlan?
     var savesSystemEndedTake = false
+    /// SYSEND1114 (audit D6): the system ended the take with no stop pending and the movie was kept. The value says
+    /// whether it goes to Photos. The screen is told through `systemEndedRecordingObserver`; its stop then gets
+    /// `CaptureError.endedBySystem` instead of a failure.
+    var systemEndedTakeSavesToPhotos: Bool?
+    var systemEndedRecordingObserver: (@Sendable () -> Void)?
     var airPodsCorrectedVideoOrigin: Double?
 
     // MARK: Camera controls

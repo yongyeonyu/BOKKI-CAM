@@ -2311,6 +2311,8 @@ enum CaptureError: Error, LocalizedError, Sendable {
     /// FSTALL1026A: `AVCaptureSession.startRunning()` did not return in time. The
     /// session is wedged and gets replaced; the capture itself never began.
     case sessionStartTimedOut
+    /// SYSEND1114: the system ended the recording (storage full, a limit, an interruption) and the movie was kept.
+    case endedBySystem(savesToPhotos: Bool)
 
     var errorDescription: String? {
         switch self {
@@ -2327,6 +2329,9 @@ enum CaptureError: Error, LocalizedError, Sendable {
         case .saveFailed(let message): return "Could not save: \(message)"
         case .cancelled: return "Capture cancelled."
         case .sessionStartTimedOut: return "The camera stopped responding and was restarted."
+        case .endedBySystem(let savesToPhotos):
+            return savesToPhotos ? "Recording was ended by the system. The video is saved to Photos."
+                : "Recording was ended by the system. The video is kept in the app."
         }
     }
 }

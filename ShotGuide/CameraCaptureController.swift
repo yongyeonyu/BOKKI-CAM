@@ -1537,6 +1537,14 @@ final class CameraCaptureController {
                         self?.handleHorizonLockRuntimeFailure(message)
                     }
                 }
+                await self.captureService.setSystemEndedRecordingObserver { [weak self] in
+                    Task { @MainActor [weak self] in
+                        // SYSEND1114: leave recording the way a stop does; the stop reports what the system did.
+                        guard let self, self.isRecording, self.recordingFinalizeTask == nil else { return }
+                        CameraDiagnostics.shared.record("recording_ended_by_system_presented")
+                        _ = self.stopRecording()
+                    }
+                }
                 await self.multiCamService.setAudioWaveformMeter(self.audioWaveformMeter)
                 await self.dualAspectLensService.setAudioWaveformMeter(self.audioWaveformMeter)
                 self.availableLUTs = try await self.lutLibrary.load()

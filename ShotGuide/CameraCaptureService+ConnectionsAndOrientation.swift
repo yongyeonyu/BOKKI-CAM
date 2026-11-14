@@ -1334,6 +1334,8 @@ extension CameraCaptureService {
             // real footage: keep it and put it in Photos instead of deleting it. Anything else
             // is a failed start and is removed as before.
             let finishedCleanly = error == nil && url.map { FileManager.default.fileExists(atPath: $0.path) } == true
+            // After a stop that timed out, the screen has already left recording; this is the late finish of that take.
+            let stopAlreadyHandled = stopTimedOutRecordingURL != nil
             stopTimedOutRecordingURL = nil
             if finishedCleanly, let url = recordingURL ?? url {
                 let snapshot = recordingMetadataSnapshot
@@ -1341,6 +1343,10 @@ extension CameraCaptureService {
                 CameraDiagnostics.shared.record("movie_finished_unsolicited_preserved", fields: [
                     "save_to_photos": String(saveToPhotos)
                 ])
+                if !stopAlreadyHandled {
+                    systemEndedTakeSavesToPhotos = saveToPhotos
+                    systemEndedRecordingObserver?()
+                }
                 if saveToPhotos {
                     Task { [weak self] in
                         guard let self else { return }

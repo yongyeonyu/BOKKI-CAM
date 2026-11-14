@@ -220,6 +220,10 @@ extension CameraCaptureService {
         horizonLockFailureObserver = observer
     }
 
+    func setSystemEndedRecordingObserver(_ observer: (@Sendable () -> Void)?) {
+        systemEndedRecordingObserver = observer
+    }
+
     func setAudioWaveformMeter(_ meter: AudioWaveformMeter) {
         audioWaveformMeter = meter
         configureAudioWaveformDelegate()
@@ -1295,6 +1299,7 @@ extension CameraCaptureService {
         requested.enforceAudioPolicy()
         bakesPhotoEffects = bakesEffects
         self.savesSystemEndedTake = savesSystemEndedTake
+        systemEndedTakeSavesToPhotos = nil
         recordingMovieCarriesCaptureAudio = true
         if requested.mode == .timeLapse {
             requested.videoCodec = .hevc

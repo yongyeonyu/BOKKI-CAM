@@ -1682,6 +1682,8 @@ extension CameraCaptureController {
         let recordingMode = ctx.recordingMode
         let sessionGeneration = ctx.sessionGeneration
         _ = await finishAirPodsRecording()
+        // SYSEND1114: the system already ended this take, so there is no backend left to force down.
+        if case CaptureError.endedBySystem = error { backendRecordingStopped = true }
         if backendRecordingStopped {
             await captureSessionCoordinator.markRecordingFinished(
                 generation: sessionGeneration
@@ -1710,7 +1712,12 @@ extension CameraCaptureController {
                 DeferredCaptureProcessing.markPreservedAfterFailure(files: preservedFiles, directories: preservedDirectories)
             }.value
         }
-        if isLifecycleActive {
+        if case CaptureError.endedBySystem = error {
+            // SYSEND1114: not a failure. The same alert, without a support code.
+            soakReason = "ended_by_system"
+            CameraDiagnostics.shared.record("recording_ended_by_system", fields: ["mode": recordingMode.rawValue])
+            if isLifecycleActive { lastError = error.localizedDescription }
+        } else if isLifecycleActive {
             setCaptureReliabilityFailure(for: recordingMode)
             publishError(error)
         } else {

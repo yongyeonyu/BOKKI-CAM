@@ -52,7 +52,7 @@ LATEAUDIO1114에서 남은 것: 소리가 늦게 시작되는 원인(녹화 시�
 ## 4. 높음
 
 - D2 망원 없는 기종의 Multi Photo: 2렌즈로 열림(4-2절, 실제 기종 미확인). D3: 목록 밖 기종은 30fps까지 허용으로 바뀜. LUT 선택 화면이 fps 제한을 보여 주지 않는 점은 그대로.
-- D6 시스템이 녹화를 끝냈는데 화면은 녹화 중. D7 사용자에게 보이는 내부 이름("ShotGuide-…" 파일명, 앨범 "ShotGuide MultiCam", "Diagnostic ID").
+- D6 시스템이 녹화를 끝냈는데 화면은 녹화 중: 고침(SYSEND1114, 4-4절). D7 사용자에게 보이는 내부 이름("ShotGuide-…" 파일명, 앨범 "ShotGuide MultiCam", "Diagnostic ID").
 - D9 패키지 안 `commitConfiguration()` 30곳에 예외 방어 없음.
 - 손상된 `deferred-processing.json` 하나가 백그라운드 처리를 계속 다시 예약함(`DeferredCaptureProcessing+Queue.swift:499`).
 - 사진 권한 거부 때 "It will retry" 안내.
@@ -60,7 +60,7 @@ LATEAUDIO1114에서 남은 것: 소리가 늦게 시작되는 원인(녹화 시�
 - Multi Photo 첫 촬영에서 −11819가 다시 발생(자동 재시도로 9장 저장됨).
 - 디자인 토큰 점검 실패(릴리스 게이트 G2).
 - 확장 타깃(`ShotGuideCaptureExtension`, `ShotGuideControls`)에 개인정보 선언 파일이 없음.
-- 로컬 네트워크 권한 문구가 미출시 앱(BOKKI Chart)을 가리킴.
+- 로컬 네트워크 권한 문구: 앱 이름을 빼고 고침(4-4절).
 
 ## 4-1. 11/14 사용자 결정과 구현 (커밋 `db55bb3` 뒤)
 
@@ -110,6 +110,15 @@ CameraQualityKit 185·CameraLUTKit 84 통과, iPhone 11 Pro 단위 테스트 863
   합성을 요청하도록 고쳤다(`multiPhotoCompositionRequest`). 확인: iPhone 18에서 렌즈 1개 선택 3장 저장 완료, 3개 선택 9장 저장 완료. 이 조건의 자동 테스트는 없다.
 
 Slow Motion·Time-lapse는 두 폰 모두 모드 목록에 없어 건너뜀.
+
+## 4-4. 11/15 정리 (커밋 `c9bfd41` 뒤)
+
+- SYSEND1114 (D6): 시스템이 녹화를 끝내고 영상이 보존되면 서비스가 화면에 알리고, 화면은 평소 정지 절차로 녹화 상태를 벗어난다.
+  실패 표시 대신 "Recording was ended by the system. The video is saved to Photos." 알림창(OK)이 뜬다. `AVCaptureMovieFileOutput` 경로(Cinematic 등)에만 해당한다.
+  **실제 상황(용량 가득·시스템 중단)은 재현하지 못했다.** 확인한 것은 기존 동작뿐: iPhone 18 Video 2회·Cinematic 2회, iPhone 11 Pro Video 2회 저장, 오류 없음(앱 로그).
+- 로컬 네트워크 권한 문구: "BOKKI CAM connects to a colour chart shown on a nearby device to calibrate the camera's colour."
+- 확장 타깃 개인정보 선언: 두 확장은 선언이 필요한 API를 쓰지 않는다(소스와 빌드 산출물 확인). 파일을 추가하지 않았다.
+- 디자인 토큰 점검: 10/27 기준선보다 68곳 많다(25개 파일, 3주 누적). 출시 직전에 화면 수십 곳을 바꾸게 되어 손대지 않았다.
 
 ## 5. 결정이 필요한 것
 

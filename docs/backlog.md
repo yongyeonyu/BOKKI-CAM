@@ -104,7 +104,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] STORAGE1114 [손]: 실제로 가득 찬 폰에서 시작 거부·자동 정지, Multi Camera·타임랩스·Dual Aspect에서 정지 후 저장, 안내가 2초 알림뿐인 점(더 오래 보일지 결정).
 - [ ] Creator 2회 촬영(두 렌즈)이 50초 안에 끝나지 않아 판정 못 함 [11]: 재실행. ONELENS1114(렌즈를 셋보다 적게 고른 Multi Photo는 합성을 요청하지 않음)는 자동 테스트 없음, iPhone 18에서만 확인.
 - [ ] 출력 크기 문구·앨범 이름("BOKKI CAM")·"Support code" 화면 확인 [손]. 사진 파일명 `ShotGuide-…`는 그대로.
-- [ ] 확장 타깃 개인정보 선언 파일, 디자인 토큰 점검 실패(+41곳).
+- [ ] 디자인 토큰 점검 실패(기준선 +68곳, 25개 파일): 출시 뒤 정리. SYSEND1114(시스템이 끝낸 녹화의 화면 처리)는 실제 상황 미확인 [손]: 용량이 가득 찬 폰에서 Cinematic 촬영.
 - [ ] TWOLENS1114: 실제 2렌즈 기종에서 Multi Photo·Merge 확인(기기 없음, 11 Pro에서 `-ShotGuideUITestHideTelephoto`로만 확인). 두 칸 배치에서 광각 칸이 납작하게 잘림. Merge·합성 레이아웃 메뉴가 2렌즈에서 맞는지.
 - [ ] 결정 반영 확인 [손]: Location Tagging을 끈 사진에 위치가 없는지, About의 Privacy Policy·Open-Source Notices·메일 링크, 녹화 중 자동 정지 알림창.
 - [ ] App Store Connect: 개인정보 항목에 대략적 위치(지도 타일) 입력, 지원·개인정보 URL이 `site/` 저장소 페이지인지 확인. 처리방침에 AirPods 녹음·화면 녹화 설명 추가.

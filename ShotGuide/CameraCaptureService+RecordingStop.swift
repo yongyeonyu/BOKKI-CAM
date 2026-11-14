@@ -42,6 +42,10 @@ extension CameraCaptureService {
     }
 
     func stopRecording(deferPostProcessing: Bool = false) async throws -> CaptureResult {
+        if let savesToPhotos = systemEndedTakeSavesToPhotos {
+            systemEndedTakeSavesToPhotos = nil
+            throw CaptureError.endedBySystem(savesToPhotos: savesToPhotos)
+        }
         let stopGeneration = recordingLifecycleGeneration
         if let recorder = horizonLockRecorder, let settings = recordingSettings,
            settings.mode != .cinematic {
