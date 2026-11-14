@@ -223,6 +223,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             initialValue: LaunchArguments.contains(arguments, .controlsExpanded)
         )
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        // GLOW1114: the look picker opens with the Light panel for a screenshot without a tap.
+        _showingLUTPicker = State(initialValue: LaunchArguments.contains(arguments, .uiTestLightPanel))
         // UIPOL1016A: lets a device screenshot verify the status panel without UI automation.
         _showingResourceStatus = State(
             initialValue: LaunchArguments.contains(arguments, .uiTestShowResourceStatus)
@@ -280,6 +282,10 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             }
             .onChange(of: showingLUTPicker) { _, isPresented in
                 recordCameraPresentation("lut_picker", isPresented: isPresented)
+                if !isPresented { camera.setLightPanelOpen(false) }   // GLOW1114
+            }
+            .onChange(of: camera.isRecording) { _, recording in
+                if recording { camera.setLightPanelOpen(false) }   // GLOW1114: nothing of the panel runs while recording
             }
             .onChange(of: showingCreatorSettings) { _, isPresented in
                 recordCameraPresentation("creator_settings", isPresented: isPresented)
@@ -463,7 +469,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     var singleCameraPreviewRouteDecision: SingleCameraPreviewRouteDecision {
         let decision = SingleCameraPreviewRoutePolicy.resolve(
             mode: camera.settings.singleCameraMode,
-            hasPreviewLUT: camera.activePreviewLUT != nil,
+            hasPreviewLUT: camera.activePreviewLUT != nil || camera.viewfinderLightEffect != nil,   // LIGHTVID1114
             hasRegionalLUT: camera.activeRegionalLUT != nil,
             horizonLockEnabled: camera.settings.horizonLockMode.isEnabled,
             portraitLightingEnabled: camera.settings.mode == .portrait

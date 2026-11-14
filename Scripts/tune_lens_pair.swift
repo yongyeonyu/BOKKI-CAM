@@ -181,8 +181,15 @@ if let list = options["identify"] {
     guard let zoom = options["zoom"].flatMap(Double.init), zoom > 1 else { fail("--identify needs --zoom") }
     let paths = list.split(separator: ",").map(String.init)
     guard paths.count >= 2 else { fail("--identify a.jpg,b.jpg,...") }
-    /// How well `inner`, shrunk by `zoom`, is found in the middle of `outer` (-1…1).
+    // IDZOOM1113: the ratio differs by phone (iPhone 11 Pro 1.93, iPhone 18 Pro Max 1.82) and the merged
+    // photo is built with the phone's own ratio, so one fixed ratio missed it on the iPhone 18 (best match
+    // 0.85 against the 0.9 needed). Every pair is tried at the given ratio and at a few around it.
+    let zooms = ([zoom] + [1.75, 1.82, 1.9, 1.93, 2.0, 2.07]).filter { $0 > 1 }
     func containment(inner: String, outer: String) -> Double {
+        zooms.map { containment(inner: inner, outer: outer, zoom: $0) }.max() ?? -1
+    }
+    /// How well `inner`, shrunk by `zoom`, is found in the middle of `outer` (-1…1).
+    func containment(inner: String, outer: String, zoom: Double) -> Double {
         let probe = loadGray(outer)
         let width = max(64, probe.width * 384 / max(probe.width, probe.height))
         let height = max(64, probe.height * 384 / max(probe.width, probe.height))

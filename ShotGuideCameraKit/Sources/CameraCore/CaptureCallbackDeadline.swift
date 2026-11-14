@@ -21,12 +21,36 @@ public enum CaptureCallbackDeadline {
     }
 
     /// Keep the bytes of this take before AVAssetWriter cancellation can unlink
-    /// its output. Only a timeout creates this recovery file; never overwrite it.
+    /// its output. Only an abandoned take creates this recovery file; never overwrite it.
     public static func preserveIncompleteOutput(at url: URL) -> Bool {
-        var recovery = url.deletingPathExtension().appendingPathExtension("unfinished-\(UUID().uuidString)")
+        preservedIncompleteOutput(at: url) != nil
+    }
+
+    /// AUDIT1113: naming/location contract for an abandoned take, for launch-time adoption.
+    /// The recovery file is a hard link in the SAME directory as the writer output, named
+    /// `<output stem>.unfinished-<UUID>.<output extension>` (e.g.
+    /// `ShotGuide-<id>.unfinished-<UUID>.mov`, `front.segment-0000.unfinished-<UUID>.mov`).
+    /// Its content is either a complete movie (the writer was finished after the recorder
+    /// gave up) or a fragmented movie that plays up to its last complete fragment; validate it
+    /// with `AVURLAsset` before adopting. The same inode may still be reachable under the
+    /// writer's original name (a `.failed` writer does not unlink it), so de-duplicate by
+    /// `URLResourceKey.fileResourceIdentifierKey`.
+    public static let incompleteOutputMarker = "unfinished-"
+
+    /// AUDIT1113: whether `url` follows the recovery naming contract above.
+    public static func isIncompleteOutputRecovery(_ url: URL) -> Bool {
+        let stemExtension = url.deletingPathExtension().pathExtension
+        guard stemExtension.hasPrefix(incompleteOutputMarker) else { return false }
+        return UUID(uuidString: String(stemExtension.dropFirst(incompleteOutputMarker.count))) != nil
+    }
+
+    /// AUDIT1113: as `preserveIncompleteOutput`, returning the recovery URL.
+    public static func preservedIncompleteOutput(at url: URL) -> URL? {
+        var recovery = url.deletingPathExtension()
+            .appendingPathExtension("\(incompleteOutputMarker)\(UUID().uuidString)")
         if !url.pathExtension.isEmpty { recovery = recovery.appendingPathExtension(url.pathExtension) }
-        do { try FileManager.default.linkItem(at: url, to: recovery); return true }
-        catch { return false } // Leave the original and writer intact if preservation fails.
+        do { try FileManager.default.linkItem(at: url, to: recovery); return recovery }
+        catch { return nil } // Leave the original and writer intact if preservation fails.
     }
 }
 

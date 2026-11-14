@@ -34,6 +34,15 @@ extension GuideEditorView {
             let portraitLayout = proxy.size.height >= proxy.size.width
             let controlsCanvasSize = proxy.size
             let safeTop = proxy.safeAreaInsets.top
+            // AUDIT1113 (C2): without a notch/Island ear the format and settings capsules take a row of their own,
+            // so everything laid out from the top chrome starts `addedChromeHeight` lower. That height is 0 on
+            // notch and Dynamic Island phones (inset >= 44), where `chromeTop == safeTop` and nothing moves.
+            let topChromePlacement = CameraTopChromePlacement.resolve(topInset: safeTop)
+            let topChromeAdded = topChromePlacement.addedChromeHeight
+            let chromeTop = safeTop + topChromeAdded
+            // AUDIT1113 (C2, owner decision): without a home indicator the bottom group is drawn this much higher so the
+            // shutter ends on screen. 0 for a bottom inset >= 22 pt (34 pt on notch and Dynamic Island phones).
+            let bottomControlsLift = CameraBottomControlsLift.lift(bottomInset: proxy.safeAreaInsets.bottom)
             let safeLeading = proxy.safeAreaInsets.leading
             let safeWidth = max(1, proxy.size.width - proxy.safeAreaInsets.leading - proxy.safeAreaInsets.trailing)
             let activeBottomControlsHeight = if camera.settings.mode == .creator {
@@ -46,8 +55,9 @@ extension GuideEditorView {
             }
             let cameraLayout = CameraUILayoutSnapshot(
                 size: controlsCanvasSize,
-                safeTop: safeTop,
-                safeBottom: proxy.safeAreaInsets.bottom,
+                safeTop: chromeTop,
+                // AUDIT1113 (C2): the lifted bottom group moves `bottomControlsTop` (Multi Photo, Creator) with it.
+                safeBottom: proxy.safeAreaInsets.bottom + bottomControlsLift,
                 keyboardHeight: camera.settings.mode == .creator && creatorPromptEditing
                     ? keyboardHeight
                     : 0,
@@ -115,8 +125,8 @@ extension GuideEditorView {
                 && !isCreatorPromptEditing
                 && creatorPromptGeometry.camera.y <= creatorPromptAvailable.y
                 ? min(creatorCameraPane.minY, creatorPromptPresentation == .overlay
-                    ? CameraUIControlMetrics.topActionRowHeight + 4
-                    : CameraUIControlMetrics.secondaryMenuTopPadding + 54)
+                    ? CameraUIControlMetrics.topActionRowHeight + 4 + topChromeAdded
+                    : CameraUIControlMetrics.secondaryMenuTopPadding + 54 + topChromeAdded)
                 : creatorCameraPane.minY
             let creatorFramingFrame = CGRect(
                 x: creatorCameraPane.minX, y: creatorCameraTop,
@@ -215,6 +225,9 @@ extension GuideEditorView {
                             mergeZoomRatio: camera.multiPhotoMergePreviewZoomRatio,
                             // MERGEADJ1113: the user's lens alignment and its panel.
                             mergeAdjustment: camera.multiPhotoMergeAdjustment,
+                            // DEVCAL1113: the same adjustment on top of this phone's own centre offset.
+                            mergePlacementAdjustment: camera.multiPhotoMergePreviewPlacementAdjustment,
+                            onMergeDeviceLensPoll: { camera.refreshMultiPhotoDeviceLens(forCapture: false) },
                             mergeUltraWideDistortion: camera.multiPhotoMergePreviewUltraWideDistortion,
                             isMergeAdjusting: camera.isMultiPhotoMergeAdjusting,
                             contentRotationDegrees: cameraContentRotationDegrees,
@@ -572,7 +585,8 @@ extension GuideEditorView {
                     )
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { recordSubWidgetFrame($0) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, (multiCameraLandscapePresentation ? 8 : CameraUIControlMetrics.secondaryMenuTopPadding) + manualSliderRowsHeight)
+                    .padding(.top, (multiCameraLandscapePresentation ? 8 : CameraUIControlMetrics.secondaryMenuTopPadding)
+                        + manualSliderRowsHeight + topChromeAdded)
                     // CRLAYT1006: a narrow phone must leave room for the meter
                     // now sharing this row, rather than centering beneath it.
                     .padding(.leading, !multiCameraLandscapePresentation && portraitLayout && reservesDockedAudioWaveform
@@ -621,7 +635,7 @@ extension GuideEditorView {
                     .rotationEffect(.degrees(cameraContentRotationDegrees))
                     .animation(.easeInOut(duration: 0.2), value: cameraContentRotationDegrees)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding + manualSliderRowsHeight)
+                    .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding + manualSliderRowsHeight + topChromeAdded)
                     .offset(subWidgetOffset)
                     .zIndex(5)
                     .allowsHitTesting(!isRideHUDEditing)
@@ -636,7 +650,7 @@ extension GuideEditorView {
                         LiveQRCodeChip(codes: camera.liveQRCodes)
                             .frame(maxWidth: .infinity)
                             .position(x: proxy.size.width / 2,
-                                      y: (stripTop ?? proxy.size.height - 180) - 36)
+                                      y: (stripTop ?? proxy.size.height - 180 - bottomControlsLift) - 36)
                     }
                     .zIndex(6)
                 }
@@ -655,7 +669,7 @@ extension GuideEditorView {
                         }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding + manualSliderRowsHeight)
+                    .padding(.top, CameraUIControlMetrics.secondaryMenuTopPadding + manualSliderRowsHeight + topChromeAdded)
                     .padding(.horizontal, 12)
                     .zIndex(5)
                     .disabled(camera.isBusy || camera.isModeTransitioning)
@@ -862,7 +876,8 @@ extension GuideEditorView {
                 levelingResolutionNoticeLayer
                 rawLevelingNoticeLayer
                 audioWaveformOverlay(
-                    safeTop: safeTop,
+                    // AUDIT1113 (C2): the microphone set docks under the top chrome; equals safeTop on notch/Island phones.
+                    safeTop: chromeTop,
                     safeLeading: safeLeading,
                     isCreatorPromptEditing: isCreatorPromptEditing
                 )
@@ -885,7 +900,9 @@ extension GuideEditorView {
                     ) {
                         cameraControlsSurface(
                             isPortrait: portraitLayout,
-                            canvasSize: controlsCanvasSize
+                            canvasSize: controlsCanvasSize,
+                            topChromePlacement: topChromePlacement,
+                            bottomControlsLift: bottomControlsLift
                         )
                         // Keep toolbar rendering above the HUD, but let outside
                         // touches reach the save-and-finish surface during editing.
@@ -1181,6 +1198,8 @@ extension GuideEditorView {
                 }
 
                 captureStatusOverlay
+                    // AUDIT1113 (C2): the recording pill sits under the top chrome; 0 on notch/Island phones.
+                    .padding(.top, topChromeAdded)
                     .zIndex(camera.countdown != nil ? 7 : 0)
                 if camera.settings.mode == .dualAspect,
                    !camera.isCameraUIOnly,
@@ -1194,7 +1213,7 @@ extension GuideEditorView {
                         .padding(.vertical, 10)
                         .background(.black.opacity(0.72), in: Capsule())
                         .padding(.horizontal, 24)
-                        .padding(.bottom, 150)
+                        .padding(.bottom, 150 + bottomControlsLift)
                 }
                 // UXSTA1024K: a start that is still failing must stay above the expanded settings
                 // panel (zIndex 10). While the camera cannot start the panel is unusable, and its
@@ -1202,7 +1221,9 @@ extension GuideEditorView {
                 cameraAccessOverlay
                     .zIndex(cameraAccessOverlayZIndex)
                 diagnosticsStatusOverlay
+                    .padding(.top, topChromeAdded)
                 launchRecoveryOverlay
+                    .padding(.top, topChromeAdded)
                 if showingResourceStatus {
                     CameraResourceStatusPanel(
                         health: camera.resourceHealth,

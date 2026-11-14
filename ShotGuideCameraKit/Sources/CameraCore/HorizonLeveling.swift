@@ -47,6 +47,22 @@ public enum HorizonLeveling {
         return min(max(roll, -fixed), fixed)
     }
 
+    /// A free-size photo is left alone within this tilt.
+    public static let minimumFreeRollRadians: Double = 0.5 * .pi / 180
+
+    /// MERGEHZ1113: the angle a Multi Photo picture is turned by, or `nil` when it is not levelled at
+    /// all. With a fixed crop every picture is cut (a missing roll counts as 0) and the roll stops at
+    /// the fixed angle; without one, a tilt of half a degree or less is left alone. Capture and merge
+    /// both read this, so they cannot disagree.
+    public static func appliedRoll(rollRadians: Double?, fixedCropRadians: Double?) -> Double? {
+        let roll = rollRadians.flatMap { $0.isFinite ? $0 : nil }
+        if let fixed = fixedCropRadians {
+            return clampedRoll(roll ?? 0, fixedCropRadians: fixed)
+        }
+        guard let roll, abs(roll) > minimumFreeRollRadians else { return nil }
+        return roll
+    }
+
     public static func outputDimensions(
         width: Int, height: Int, rollRadians: Double, fixedCropRadians: Double? = nil
     ) -> CGSize {

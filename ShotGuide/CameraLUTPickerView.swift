@@ -38,6 +38,8 @@ struct CameraLUTPickerView: View {
     var isUsable: (String) -> Bool = { _ in true }
     /// VIDLIVE1112: a look that is never graded live, whatever the settings: the photo icon.
     var isVideoCapable: (CameraLUTItem) -> Bool = { _ in true }
+    /// GLOW1114 (user): the one "Light" entry and the panel it opens; nil leaves the picker without it.
+    var lightEntry: CameraLightPickerEntry?
     @State private var importing = false
     /// CALIBLUT1101 (user): when each look was last calibrated with the BOKKI Chart on this camera.
     @State private var calibrations = CameraCalibrationStore.shared.calibrations
@@ -91,6 +93,10 @@ struct CameraLUTPickerView: View {
                         .accessibilityValue(sensorRAWSelected ? cameraUIString("camera.value.selected") : "")
                         .accessibilityIdentifier("shotguide.lut.sensorRAW")
                         .id(Self.sensorRAWRowID)
+
+                        if let lightEntry {
+                            lightRow(lightEntry)
+                        }
 
                         ForEach(items) { item in
                             Button {
@@ -271,6 +277,10 @@ struct CameraLUTPickerView: View {
                 Spacer()
             }
             .padding(.top, 20)
+            // GLOW1114: the Light panel is a page of this picker, so Back returns to the looks.
+            .navigationDestination(isPresented: lightEntry?.isOpen ?? .constant(false)) {
+                lightEntry?.panel
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(cameraUIString("camera.action.import")) { importing = true }
@@ -317,6 +327,46 @@ struct CameraLUTPickerView: View {
 
     private static let sensorRAWRowID = "shotguide.lut.row.sensorRAW"
 
+    /// GLOW1114: drawn like the Apple ProRAW row. Outside the photo modes it is shown dimmed and cannot be
+    /// opened, the same as a photo-only look in a video mode.
+    private func lightRow(_ entry: CameraLightPickerEntry) -> some View {
+        let usable = entry.available && !isRecording
+        return Button { entry.isOpen.wrappedValue = true } label: {
+            HStack(spacing: 14) {
+                Image(systemName: entry.mode == .starlight ? "sparkle" : "rays")
+                    .font(.system(size: 30, weight: .medium))
+                    .foregroundStyle(entry.mode == .off ? Color.secondary : Color.yellow)
+                    .frame(width: 112, height: 72)
+                    .background(.black, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(cameraUIString("camera.light.title"))
+                            .font(.body.weight(.semibold))
+                        Image(systemName: "photo")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Photo only")
+                    }
+                    Text(cameraUIString(entry.available ? "camera.light.\(entry.mode.rawValue)" : "camera.light.photoModesOnly"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .foregroundStyle(.secondary)
+            }
+            .padding(10)
+            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!usable)
+        .opacity(entry.available ? 1 : 0.4)
+        .accessibilityLabel(cameraUIString("camera.light.title"))
+        .accessibilityValue(cameraUIString("camera.light.\(entry.mode.rawValue)"))
+        .accessibilityIdentifier("shotguide.light.entry")
+    }
+
     /// A 1D import never reaches the colour pipeline, so there is nothing to tune.
     private static func tunable(_ item: CameraLUTItem) -> Bool {
         CameraLUTRecipe.isUserEditable(item.id) && item.cube.descriptor.dimension == .threeD
@@ -333,6 +383,14 @@ struct CameraLUTPickerView: View {
     private func displayName(for item: CameraLUTItem) -> String {
         item.isIdentity ? cameraUIString("camera.lut.appleDefault") : item.name
     }
+}
+
+/// GLOW1114: what the look picker needs for its Light entry.
+struct CameraLightPickerEntry {
+    let mode: CameraLightEffectMode
+    let available: Bool
+    let isOpen: Binding<Bool>
+    let panel: CameraLightEffectPanel
 }
 
 struct CameraLUTReferenceThumbnailView: View {

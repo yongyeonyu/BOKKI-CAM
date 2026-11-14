@@ -1025,7 +1025,10 @@ extension CameraCaptureController {
         if !managed { airPodsOwningGraph = .none }
     }
 
-    private func prepareAirPodsRecording(settings snapshot: ShotGuideCaptureSettings) async throws -> Bool {
+    private func prepareAirPodsRecording(
+        settings snapshot: ShotGuideCaptureSettings,
+        audioPlan: RecordingAudioPlan
+    ) async throws -> Bool {
         completedAirPodsAudioPlan = nil
         airPodsRecordingStatus = nil
         let audioSession = AVAudioSession.sharedInstance()
@@ -1040,7 +1043,8 @@ extension CameraCaptureController {
             "active_input_types": audioSession.currentRoute.inputs.map { $0.portType.rawValue }.joined(separator: ","),
             "active_output_types": audioSession.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
         ])
-        guard snapshot.includeAudio, snapshot.mode != .timeLapse,
+        // AUDIT1113 (C3): a silent take (microphone declined) has no AirPods track either.
+        guard audioPlan.recordsAudio, snapshot.mode != .timeLapse,
               snapshot.timeLapseIntervalSeconds == 0 else { return false }
         // RECICL1005: a negative route discovery must leave native spatial audio
         // and the running capture graph untouched. Connected Bluetooth output
@@ -1051,9 +1055,6 @@ extension CameraCaptureController {
                 "capture_audio_unchanged": "true"
             ])
             return false
-        }
-        if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
-            guard await AVCaptureDevice.requestAccess(for: .audio) else { throw CaptureError.microphoneDenied }
         }
         let root = try FileManager.default.url(for: .applicationSupportDirectory,
             in: .userDomainMask, appropriateFor: nil, create: true)
@@ -1364,8 +1365,17 @@ extension CameraCaptureController {
                 try await captureSessionCoordinator.reserveRecordingStart(
                     generation: sessionGeneration
                 )
+                // AUDIT1113 (C3): the take's microphone plan, decided once. The system prompt still
+                // appears the first time; a declined or restricted microphone records without sound.
+                let audioPlan = await RecordingMicrophonePolicy.resolve(
+                    audioPlanned: captureSettings.includeAudio && captureSettings.mode != .timeLapse
+                ) { await CameraHardwareDiscovery.requestAuthorization(for: .audio) }
+                recordingAudioPlan = audioPlan
+                CameraDiagnostics.shared.record("recording_audio_plan", fields: audioPlan.diagnosticFields
+                    .merging(["mode": captureSettings.mode.rawValue, "service": "controller"]) { current, _ in current })
+                try Task.checkCancellation()
                 _ = usesScreenCapture ? false
-                    : try await prepareAirPodsRecording(settings: captureSettings)
+                    : try await prepareAirPodsRecording(settings: captureSettings, audioPlan: audioPlan)
                 await applyVideoRotation(
                     for: orientationState,
                     physicalOrientation: physicalOrientation
@@ -1391,7 +1401,7 @@ extension CameraCaptureController {
                         }
                     }
                     publishDiagnosticsStatus("PIP + HUD records the whole app screen at system quality. iOS may ask for recording permission.")
-                    try await multiCameraScreenRecording.start(includeAudio: captureSettings.includeAudio,
+                    try await multiCameraScreenRecording.start(includeAudio: audioPlan.recordsAudio,
                         savePerRouteWAV: captureSettings.savePerRouteWAV,
                         hasPostOnlyEffects: activeSoftwareApertureFNumber != nil || recordingRegionalLUTSnapshot != nil)
                 } else if usesIndependentDualAspect {
@@ -1464,11 +1474,13 @@ extension CameraCaptureController {
                         liveLUTGradingEligible(captureSettings) && colorEffectSnapshot.intensity > 0 ? item : nil
                     }
                     await captureService.setHorizonLiveLUT(liveLUT, intensity: colorEffectSnapshot.intensity)
+                    await captureService.setLiveLightEffect(activeVideoLightEffect(captureSettings))   // LIGHTVID1114
                     try await captureService.startRecording(
                         settings: captureSettings,
                         metadataSnapshot: metadataSnapshot,
                         bakesEffects: recordingBakesEffects,
-                        savesSystemEndedTake: shouldDeferVideoSave
+                        savesSystemEndedTake: shouldDeferVideoSave,
+                        audioPlan: audioPlan
                     )
                     if requestedSettings == nil, !AirPodsTrackRecorder.shared.isActive {
                         let refreshed = await captureService.currentCapability()
@@ -1517,6 +1529,8 @@ extension CameraCaptureController {
                     startSingleCameraCriticalPressureGuard()
                 }
                 reassertTorchAfterSessionChange()
+                // AUDIT1113 (C3): told once per take, after the start messages so none replaces it.
+                if let notice = audioPlan.startNotice { publishDiagnosticsStatus(notice) }
                 CameraDiagnostics.shared.record("recording_start_committed", fields: [
                     "mode": captureSettings.mode.rawValue,
                     "generation": String(generation)

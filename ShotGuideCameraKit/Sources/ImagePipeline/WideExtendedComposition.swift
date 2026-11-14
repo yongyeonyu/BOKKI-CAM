@@ -22,6 +22,9 @@ public struct WideExtendedCompositionOptions: Equatable, Sendable {
     public var maximumShiftFraction: Double
     /// Scale search range around the calibrated zoom ratio.
     public var maximumScaleDeviation: Double
+    /// AUDIT1113 (B3): short side, in pixels, of the grid the brightness maps are worked out on; 0 = full
+    /// resolution. Only used when the overlap is at least twice this size.
+    public var gainMapShortSide: Int
 
     public init(
         maximumOutputPixels: Int64 = WideExtendedCompositionPolicy.maximumOutputPixels,
@@ -29,7 +32,8 @@ public struct WideExtendedCompositionOptions: Equatable, Sendable {
         lowConfidenceFeatherFraction: Double = 0.12,
         minimumConfidence: Double = 0.25,
         maximumShiftFraction: Double = 0.12,
-        maximumScaleDeviation: Double = 0.04
+        maximumScaleDeviation: Double = 0.04,
+        gainMapShortSide: Int = 192
     ) {
         self.maximumOutputPixels = max(1, maximumOutputPixels)
         self.featherFraction = min(max(featherFraction, 0.01), 0.25)
@@ -37,6 +41,7 @@ public struct WideExtendedCompositionOptions: Equatable, Sendable {
         self.minimumConfidence = min(max(minimumConfidence, 0), 1)
         self.maximumShiftFraction = min(max(maximumShiftFraction, 0.01), 0.3)
         self.maximumScaleDeviation = min(max(maximumScaleDeviation, 0), 0.1)
+        self.gainMapShortSide = max(0, gainMapShortSide)
     }
 
     public static let `default` = WideExtendedCompositionOptions()
@@ -76,6 +81,34 @@ public struct WideExtendedCompositionDiagnostics: Codable, Equatable, Sendable {
     /// MERGEADJ1113: the user's adjustment the merge ran with (sensor frame; 0, 0, 1, 0 = untouched).
     /// `shiftX` / `shiftY` are measured from the adjusted position.
     public var adjustment: MultiPhotoMergeAdjustment?
+    /// DEVCAL1113: where the two pictures matched best, whether or not the match was trusted: the wide's
+    /// centre relative to the ultra-wide's plain centre, as a fraction of the ultra-wide's width (x right)
+    /// and height (y UP), both pictures upright.
+    public var measuredOffsetX: Double?
+    public var measuredOffsetY: Double?
+    /// DEVCAL1113: the phone's own lens values the merge ran on; `nil` = none were available.
+    public var deviceLens: MultiPhotoDeviceLensBase?
+    /// DEVCAL1113: `wide_extended_device_check`, the phone's prediction next to the measurement.
+    public var deviceCheckFields: [String: String]?
+    /// MERGEHZ1113: what Horizon did to the ultra-wide picture before the merge; `nil` = not levelled.
+    public var horizonLeveling: MultiPhotoHorizonLeveling?
+    /// `true` when the two pictures were not levelled alike, which the merge cannot make up for.
+    public var horizonMismatch: Bool?
+    /// AUDIT1113 (B3): decode + compose + render + encode time, and the process footprint around it (MB).
+    /// `peak_memory_mb` is the process's high-water mark after the merge: this merge's own peak when
+    /// `peak_memory_raised` is true, otherwise the merge stayed below an earlier peak.
+    public var renderMilliseconds: Double?
+    public var memoryStartMegabytes: Double?
+    public var memoryEndMegabytes: Double?
+    public var peakMemoryMegabytes: Double?
+    public var peakMemoryRaisedByMerge: Bool?
+    /// Core Image render budget of the merge's own context; `nil` when the caller's context was used.
+    public var renderBudgetMegabytes: Int?
+
+    /// AUDIT1113: fields that change from run to run; left out when two merges are compared.
+    public static let performanceFieldKeys: Set<String> = [
+        "render_ms", "memory_start_mb", "memory_end_mb", "peak_memory_mb", "peak_memory_raised"
+    ]
 
     public var fields: [String: String] {
         func number(_ value: Double, _ digits: Int = 3) -> String {
@@ -113,6 +146,27 @@ public struct WideExtendedCompositionDiagnostics: Codable, Equatable, Sendable {
         if let adjustment {
             result.merge(adjustment.diagnosticFields) { _, new in new }
         }
+        // DEVCAL1113: `device_source` = live | stored | none.
+        result.merge(MultiPhotoDeviceLensBase.diagnosticFields(for: deviceLens)) { _, new in new }
+        result.merge(Self.horizonFields(horizonLeveling, mismatch: horizonMismatch)) { _, new in new }
+        if let renderMilliseconds { result["render_ms"] = number(renderMilliseconds, 0) }
+        if let memoryStartMegabytes { result["memory_start_mb"] = number(memoryStartMegabytes, 0) }
+        if let memoryEndMegabytes { result["memory_end_mb"] = number(memoryEndMegabytes, 0) }
+        if let peakMemoryMegabytes { result["peak_memory_mb"] = number(peakMemoryMegabytes, 0) }
+        if let peakMemoryRaisedByMerge { result["peak_memory_raised"] = String(peakMemoryRaisedByMerge) }
+        result["render_budget_mb"] = renderBudgetMegabytes.map(String.init) ?? "shared_context"
+        return result
+    }
+
+    /// MERGEHZ1113: `none` when the pair was not levelled.
+    static func horizonFields(_ leveling: MultiPhotoHorizonLeveling?, mismatch: Bool?) -> [String: String] {
+        var result = [
+            "horizon_roll_degrees": leveling.map {
+                String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), $0.rollDegrees)
+            } ?? "none",
+            "horizon_source_long_side": leveling.map { String(Int($0.sourceLongSide)) } ?? "none"
+        ]
+        if mismatch == true { result["horizon_mismatch"] = "true" }
         return result
     }
 }
@@ -125,20 +179,29 @@ public struct WideExtendedDistortionInput: Equatable, Sendable {
     /// EXIF orientation each picture was turned upright from (the table is in sensor orientation).
     public var wideOrientation: Int
     public var ultraWideOrientation: Int
+    /// MERGEHZ1113: what Horizon did to each picture; `nil` = as captured.
+    public var wideLeveling: MultiPhotoHorizonLeveling?
+    public var ultraWideLeveling: MultiPhotoHorizonLeveling?
 
     public init(
         wide: ResolvedLensDistortion? = nil,
         ultraWide: ResolvedLensDistortion? = nil,
         wideOrientation: Int = 1,
-        ultraWideOrientation: Int = 1
+        ultraWideOrientation: Int = 1,
+        wideLeveling: MultiPhotoHorizonLeveling? = nil,
+        ultraWideLeveling: MultiPhotoHorizonLeveling? = nil
     ) {
         self.wide = wide
         self.ultraWide = ultraWide
         self.wideOrientation = wideOrientation
         self.ultraWideOrientation = ultraWideOrientation
+        self.wideLeveling = wideLeveling
+        self.ultraWideLeveling = ultraWideLeveling
     }
 
-    public var isEmpty: Bool { wide == nil && ultraWide == nil }
+    public var isEmpty: Bool {
+        wide == nil && ultraWide == nil && wideLeveling == nil && ultraWideLeveling == nil
+    }
 }
 
 /// MERGEADJ1113: where the wide is taken to sit inside the ultra-wide before the two are matched, and
@@ -162,17 +225,20 @@ public enum LensDistortionImageCorrection {
     /// `image` straightened with the radial kernel (`CameraMetalImageKernels.radialUndistortion`, radius =
     /// long side) and where the model sat on it. `exifOrientation` is the turn that made `image` upright
     /// from the sensor picture; the picture is taken to be the table's reference frame scaled to fill
-    /// and cropped about the middle. `nil` when there is nothing to straighten.
+    /// and cropped about the middle, unless Horizon levelled it (`leveling`, MERGEHZ1113): then it is the
+    /// picture before levelling at the same pixel scale, turned and cut. `nil` when there is nothing to
+    /// straighten.
     public static func undistorted(
         _ image: CIImage,
         _ distortion: ResolvedLensDistortion,
-        exifOrientation: Int
+        exifOrientation: Int,
+        leveling: MultiPhotoHorizonLeveling? = nil
     ) -> (image: CIImage, placement: LensDistortionPlacement)? {
         let extent = image.extent
         guard !distortion.isIdentity,
               let placement = LensDistortionGeometry.placement(
                   distortion, imageWidth: Double(extent.width), imageHeight: Double(extent.height),
-                  exifOrientation: exifOrientation
+                  exifOrientation: exifOrientation, leveling: leveling
               ) else { return nil }
         let coefficients = distortion.kernelCoefficients
         // The table's centre is measured from the top-left; this maps it to working space.
@@ -228,10 +294,60 @@ public enum WideExtendedCompositionError: Error, LocalizedError, Equatable, Send
 public final class WideExtendedCompositionCore: @unchecked Sendable {
     public static let algorithmVersion = "shotguide.rear2.wide-extended.v1"
 
-    private let context: CIContext
+    /// AUDIT1113 (B3): what a context this core makes for itself may allocate per render, in megabytes
+    /// (`CIContextOption.memoryTarget`). 45 MP iPhone 11 Pro merge on a Mac, rise in footprint over the call:
+    /// unbounded ~2.0 GB, 128 MB ~1.3 GB, 64 MB ~1.0 GB. Too small a budget does not fail, it renders wrong: 48 MP
+    /// sources at 64 MB came out mostly black (mean error 76 levels), at 128 MB within 1 level. The budget is
+    /// therefore at least 128 MB and at least one source picture as RGBA8 (48 MP: 185 MB).
+    public static let minimumRenderMemoryTargetMegabytes = 128
 
-    public init(context: CIContext? = nil) {
-        self.context = context ?? CIContext(options: [.cacheIntermediates: false])
+    public static func renderMemoryTargetMegabytes(largestSourcePixels: Int) -> Int {
+        let sourceMegabytes = (Double(max(0, largestSourcePixels)) * 4 / 1_048_576).rounded(.up)
+        return max(minimumRenderMemoryTargetMegabytes, Int(sourceMegabytes))
+    }
+
+    private let context: CIContext
+    /// The core made `context` itself, so each `process` call gets a context of its own, budgeted for its
+    /// sources and released when the call returns.
+    private let ownsContext: Bool
+    private let usesSoftwareRenderer: Bool
+    /// `render_budget_mb` for the diagnostics; `nil` for a context handed in.
+    private let renderBudgetMegabytes: Int?
+
+    /// `context == nil`: the core makes its own GPU contexts with a bounded render budget. A context handed
+    /// in is used as it is (a context's budget cannot be changed after it is made).
+    public convenience init(context: CIContext? = nil) {
+        if let context {
+            self.init(context: context, ownsContext: false, usesSoftwareRenderer: false, budget: nil)
+        } else {
+            self.init(usesSoftwareRenderer: false)
+        }
+    }
+
+    /// AUDIT1113: contexts of the core's own on the renderer the caller needs (the software renderer when
+    /// the app may be in the background, where GPU work is refused), with the bounded render budget.
+    public convenience init(usesSoftwareRenderer: Bool) {
+        let budget = Self.minimumRenderMemoryTargetMegabytes
+        self.init(
+            context: Self.makeContext(usesSoftwareRenderer: usesSoftwareRenderer, memoryTargetMegabytes: budget),
+            ownsContext: true, usesSoftwareRenderer: usesSoftwareRenderer, budget: budget
+        )
+    }
+
+    private init(context: CIContext, ownsContext: Bool, usesSoftwareRenderer: Bool, budget: Int?) {
+        self.context = context
+        self.ownsContext = ownsContext
+        self.usesSoftwareRenderer = usesSoftwareRenderer
+        self.renderBudgetMegabytes = budget
+    }
+
+    public static func makeContext(usesSoftwareRenderer: Bool, memoryTargetMegabytes: Int) -> CIContext {
+        CIContext(options: [
+            .cacheIntermediates: false,
+            .useSoftwareRenderer: usesSoftwareRenderer,
+            .priorityRequestLow: true,
+            .memoryTarget: max(minimumRenderMemoryTargetMegabytes, memoryTargetMegabytes)
+        ])
     }
 
     public static func assetID(takeID: String) -> String { "rear2-wide-extended-\(takeID)" }
@@ -272,38 +388,85 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         // its offset, turned from the sensor frame to this photo's own orientation, is where the wide is
         // taken to sit.
         let adjustment = calibration?.mergeAdjustment ?? .identity
-        if calibration?.lensDistortion?.isEmpty == false || adjustment.ultraWideK1Delta != 0 {
+        // MERGEHZ1113: with Horizon on, each picture was turned about its centre and cut smaller before
+        // it reached the merge, at its own pixel scale. The zoom ratio is therefore unchanged; what
+        // changes is where the wide is taken to sit (the offset turns with the picture and is counted in
+        // the pixels before levelling) and the size the lens model is laid over.
+        let wideLeveling = wideAsset.horizonLeveling.flatMap { $0.isUsable ? $0 : nil }
+        let ultraWideLeveling = ultraWideAsset.horizonLeveling.flatMap { $0.isUsable ? $0 : nil }
+        if calibration?.lensDistortion?.isEmpty == false || adjustment.ultraWideK1Delta != 0
+            || wideLeveling != nil || ultraWideLeveling != nil {
             let input = WideExtendedDistortionInput(
                 wide: calibration?.lensDistortion(for: .backWide),
                 ultraWide: adjustment.ultraWideDistortion(
                     base: calibration?.lensDistortion(for: .backUltraWide),
-                    photoWidth: Int(ultraWide.extent.width),
-                    photoHeight: Int(ultraWide.extent.height)
+                    photoWidth: ultraWideLeveling?.sourceWidth ?? Int(ultraWide.extent.width),
+                    photoHeight: ultraWideLeveling?.sourceHeight ?? Int(ultraWide.extent.height)
                 ),
                 wideOrientation: Self.exifOrientation(of: wideData),
-                ultraWideOrientation: Self.exifOrientation(of: ultraWideData)
+                ultraWideOrientation: Self.exifOrientation(of: ultraWideData),
+                wideLeveling: wideLeveling,
+                ultraWideLeveling: ultraWideLeveling
             )
             distortion = input.isEmpty ? nil : input
         }
+        // DEVCAL1113: with `camera.multiPhoto.deviceCentreOffset` on, the phone's own centre offset is
+        // the base and the user's offset is added to it; otherwise this is the user's adjustment alone.
+        let placementAdjustment = calibration?.mergePlacementAdjustment ?? adjustment
+        let ultraWideOrientation = Self.exifOrientation(of: ultraWideData)
         var nominalOffset = WideExtendedNominalOffset.zero
-        if adjustment.offsetX != 0 || adjustment.offsetY != 0 {
-            let offset = adjustment.registrationOffset(
+        if placementAdjustment.offsetX != 0 || placementAdjustment.offsetY != 0 {
+            let offset = placementAdjustment.registrationOffset(
                 ultraWideWidth: Double(ultraWide.extent.width),
                 ultraWideHeight: Double(ultraWide.extent.height),
-                exifOrientation: Self.exifOrientation(of: ultraWideData)
+                exifOrientation: ultraWideOrientation,
+                leveling: ultraWideLeveling
             )
             nominalOffset = WideExtendedNominalOffset(x: offset.x, y: offset.y)
         }
-        let composite = try compose(
-            wide: wide,
-            ultraWide: ultraWide,
-            zoomRatio: WideExtendedCompositionPolicy.zoomRatio(calibration: calibration),
-            options: options,
-            distortion: distortion,
-            nominalOffset: nominalOffset
-        )
+        // AUDIT1113: footprint and time of the merge itself, for `wide_extended_composition_completed`.
+        let startMemory = ProcessMemoryFootprint.current()
+        let startTime = DispatchTime.now().uptimeNanoseconds
+        // AUDIT1113 (B3): a context for this merge alone, budgeted for its sources and released with it.
+        let worker: WideExtendedCompositionCore
+        if ownsContext {
+            let largest = Int(max(wide.extent.width * wide.extent.height, ultraWide.extent.width * ultraWide.extent.height))
+            let budget = Self.renderMemoryTargetMegabytes(largestSourcePixels: largest)
+            worker = WideExtendedCompositionCore(
+                context: Self.makeContext(usesSoftwareRenderer: usesSoftwareRenderer, memoryTargetMegabytes: budget),
+                ownsContext: false, usesSoftwareRenderer: usesSoftwareRenderer, budget: budget
+            )
+        } else {
+            worker = self
+        }
+        let context = worker.context
+        defer { context.clearCaches() }
+        var composed: WideExtendedComposite?
+        try autoreleasepool {
+            composed = try worker.compose(
+                wide: wide,
+                ultraWide: ultraWide,
+                zoomRatio: WideExtendedCompositionPolicy.zoomRatio(calibration: calibration),
+                options: options,
+                distortion: distortion,
+                nominalOffset: nominalOffset
+            )
+        }
+        guard let composite = composed else { throw WideExtendedCompositionError.renderFailed }
         var diagnostics = composite.diagnostics
         diagnostics.adjustment = adjustment
+        diagnostics.deviceLens = calibration?.deviceLens
+        diagnostics.horizonLeveling = ultraWideLeveling
+        if wideLeveling != nil || ultraWideLeveling != nil {
+            let difference = abs((wideLeveling?.rollRadians ?? .infinity) - (ultraWideLeveling?.rollRadians ?? .infinity))
+            diagnostics.horizonMismatch = !(difference < 0.000_1)
+        }
+        diagnostics.deviceCheckFields = Self.deviceCheckFields(
+            diagnostics: diagnostics,
+            ultraWideWidth: Double(ultraWide.extent.width),
+            ultraWideHeight: Double(ultraWide.extent.height),
+            ultraWideOrientation: ultraWideOrientation
+        )
         diagnostics.distortionStatus = calibration?.lensDistortionStatus?
             .sorted { $0.key < $1.key }
             .map { "\($0.key):\($0.value)" }
@@ -312,27 +475,120 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             .captureSkewNanoseconds(in: take)
             .map { Double($0) / 1_000_000 }
         let bounds = CGRect(x: 0, y: 0, width: diagnostics.canvasWidth, height: diagnostics.canvasHeight)
-        guard let rendered = context.createCGImage(
-            composite.image,
-            from: bounds,
-            format: .RGBA8,
-            colorSpace: composite.colorSpace
-        ) else {
-            throw WideExtendedCompositionError.renderFailed
+        // AUDIT1113 (B3): the same call as before, so the encoder gets the same picture (no EXIF, no gain map,
+        // orientation 1, quality 1.0, as before). Core Image renders it while the encoder reads it, in pieces
+        // bounded by the context's render budget; a strip-by-strip source or `heifRepresentation` measured no
+        // lower (the HEIF encoder holds the whole picture either way) and changed the encoded bytes.
+        var encoded: Data?
+        var renderedSize = MultiPhotoDimensions(width: 0, height: 0)
+        try autoreleasepool {
+            guard let rendered = context.createCGImage(
+                composite.image,
+                from: bounds,
+                format: .RGBA8,
+                colorSpace: composite.colorSpace
+            ) else {
+                throw WideExtendedCompositionError.renderFailed
+            }
+            renderedSize = MultiPhotoDimensions(width: rendered.width, height: rendered.height)
+            encoded = try encode(rendered, format: outputFormat)
         }
-        let data = try encode(rendered, format: outputFormat)
+        guard let data = encoded else { throw WideExtendedCompositionError.encodingFailed }
+        let endMemory = ProcessMemoryFootprint.current()
+        diagnostics.renderMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - startTime) / 1_000_000
+        diagnostics.memoryStartMegabytes = startMemory.footprintMegabytes
+        diagnostics.memoryEndMegabytes = endMemory.footprintMegabytes
+        // The process's own high-water mark; it is this merge's peak when the merge raised it.
+        diagnostics.peakMemoryMegabytes = endMemory.lifetimePeakMegabytes
+        diagnostics.peakMemoryRaisedByMerge = endMemory.lifetimePeakMegabytes > startMemory.lifetimePeakMegabytes
+        diagnostics.renderBudgetMegabytes = worker.renderBudgetMegabytes
         let asset = MultiPhotoCompositionAsset(
             id: Self.assetID(takeID: take.takeID),
             sourceAssetIDs: [wideAsset.id, ultraWideAsset.id],
             targetFOV: .wideExtended,
             referenceRole: .backWide,
             calibrationVersion: calibration?.version ?? MultiPhotoCalibrationProfile.baseline.version,
-            dimensions: MultiPhotoDimensions(width: rendered.width, height: rendered.height),
+            dimensions: renderedSize,
             registrationResidualPixels: (1 - diagnostics.confidence) * 2,
             confidence: diagnostics.confidence,
             byteCount: data.count
         )
         return WideExtendedCompositionResult(data: data, asset: asset, diagnostics: diagnostics)
+    }
+
+    /// DEVCAL1113: one line per merge that puts the phone's own prediction next to what the two pictures
+    /// said. Both are given twice:
+    /// - `*_offset_x / _y`: the wide's centre relative to the ultra-wide's plain centre, sensor frame
+    ///   (x right, y down), fraction of the long side, the unit of the Adjust panel's stored offsets;
+    /// - `*_shift_x / _y`: the same thing as `shift_x / shift_y` would report it against the plain centre
+    ///   (output pixels, picture upright, x right, y down, the ultra-wide's movement, so the sign is the
+    ///   opposite of the offset's).
+    /// `measured_*` is the registration's own answer and is only worth reading when `used_registration`
+    /// is true. The prediction is for a far subject; `parallax_1m_*` is how much the offset changes for
+    /// a subject one metre away (divide by the distance in metres).
+    /// MERGEHZ1113: on a pair Horizon levelled, `width` x `height` is the levelled picture; the offsets
+    /// are turned back and counted against the long side before levelling, so they compare with takes
+    /// that were not levelled. The `*_shift_*` values stay in the output's own (levelled) pixels.
+    static func deviceCheckFields(
+        diagnostics: WideExtendedCompositionDiagnostics,
+        ultraWideWidth width: Double,
+        ultraWideHeight height: Double,
+        ultraWideOrientation orientation: Int
+    ) -> [String: String] {
+        func number(_ value: Double, _ digits: Int) -> String {
+            String(format: "%.\(digits)f", locale: Locale(identifier: "en_US_POSIX"), value)
+        }
+        // Output pixels the stretched ultra-wide spans.
+        let spanX = Double(diagnostics.wideWidth) * diagnostics.zoomRatio
+        let spanY = Double(diagnostics.wideHeight) * diagnostics.zoomRatio
+        let leveling = diagnostics.horizonLeveling
+        var fields = MultiPhotoDeviceLensBase.diagnosticFields(for: diagnostics.deviceLens)
+        fields.merge(WideExtendedCompositionDiagnostics.horizonFields(
+            leveling, mismatch: diagnostics.horizonMismatch
+        )) { _, new in new }
+        fields["used_registration"] = String(diagnostics.usedRegistration)
+        fields["confidence"] = number(diagnostics.confidence, 3)
+        fields["registration_scale"] = number(diagnostics.registrationScale, 4)
+        fields["zoom_ratio"] = number(diagnostics.zoomRatio, 4)
+        fields["shift_x"] = number(diagnostics.shiftX, 1)
+        fields["shift_y"] = number(diagnostics.shiftY, 1)
+        fields["ultra_wide_orientation"] = String(orientation)
+        fields["canvas_span"] = "\(Int(spanX.rounded()))x\(Int(spanY.rounded()))"
+        if let adjustment = diagnostics.adjustment {
+            fields["adjust_offset_x"] = number(adjustment.offsetX, 5)
+            fields["adjust_offset_y"] = number(adjustment.offsetY, 5)
+        }
+        var measuredSensor: (x: Double, y: Double)?
+        if let x = diagnostics.measuredOffsetX, let y = diagnostics.measuredOffsetY, max(width, height) > 0 {
+            let sensor = MultiPhotoMergeAdjustment.sensorOffset(
+                fromRegistrationX: x, y: y, ultraWideWidth: width, ultraWideHeight: height,
+                exifOrientation: orientation, leveling: leveling
+            )
+            measuredSensor = sensor
+            fields["measured_offset_x"] = number(sensor.x, 5)
+            fields["measured_offset_y"] = number(sensor.y, 5)
+            fields["measured_shift_x"] = number(-x * spanX, 1)
+            fields["measured_shift_y"] = number(y * spanY, 1)
+        }
+        if let device = diagnostics.deviceLens,
+           let offsetX = device.defaults.offsetX, let offsetY = device.defaults.offsetY {
+            let predicted = MultiPhotoMergeAdjustment(offsetX: offsetX, offsetY: offsetY).registrationOffset(
+                ultraWideWidth: width, ultraWideHeight: height, exifOrientation: orientation, leveling: leveling
+            )
+            fields["predicted_shift_x"] = number(-predicted.x * spanX, 1)
+            fields["predicted_shift_y"] = number(predicted.y * spanY, 1)
+            if let measuredSensor {
+                fields["difference_offset_x"] = number(measuredSensor.x - offsetX, 5)
+                fields["difference_offset_y"] = number(measuredSensor.y - offsetY, 5)
+            }
+            if let parallax = DeviceLensGeometry.parallaxPerInverseMetre(
+                ultraWide: device.defaults.raw?.ultraWide, ultraWideToWide: device.defaults.raw?.ultraWideToWide
+            ) {
+                fields["parallax_1m_offset_x"] = number(parallax.x, 5)
+                fields["parallax_1m_offset_y"] = number(parallax.y, 5)
+            }
+        }
+        return fields
     }
 
     // MARK: Images
@@ -356,18 +612,32 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         var appliedUltraWide: ResolvedLensDistortion?
         if let distortion {
             if let entry = distortion.wide,
-               let corrected = undistorted(wideSource, entry, orientation: distortion.wideOrientation) {
+               let corrected = undistorted(
+                   wideSource, entry, orientation: distortion.wideOrientation, leveling: distortion.wideLeveling
+               ) {
                 wideSource = corrected.image
                 wideValid = corrected.valid
                 appliedWide = entry
             }
             if let entry = distortion.ultraWide,
-               let corrected = undistorted(ultraSource, entry, orientation: distortion.ultraWideOrientation) {
+               let corrected = undistorted(
+                   ultraSource, entry, orientation: distortion.ultraWideOrientation,
+                   leveling: distortion.ultraWideLeveling
+               ) {
                 ultraSource = corrected.image
                 ultraValid = corrected.valid
                 appliedUltraWide = entry
             }
         }
+        // MERGEHZ1113: levelling cuts its window on whole pixels, rounded outwards, so the outermost ring
+        // of a turned picture can be part empty (dark). That ring is not used.
+        func withoutLevelledEdge(_ valid: CGRect?, _ image: CIImage, _ leveling: MultiPhotoHorizonLeveling?) -> CGRect? {
+            guard let leveling, leveling.isUsable, leveling.rollRadians != 0 else { return valid }
+            let inset = (valid ?? image.extent).insetBy(dx: 1, dy: 1)
+            return inset.width >= 16 && inset.height >= 16 ? inset : valid
+        }
+        wideValid = withoutLevelledEdge(wideValid, wideSource, distortion?.wideLeveling)
+        ultraValid = withoutLevelledEdge(ultraValid, ultraSource, distortion?.ultraWideLeveling)
         let wideSize = wideSource.extent.size
         let ultraSize = ultraSource.extent.size
         guard wideSize.width >= 16, wideSize.height >= 16,
@@ -456,7 +726,10 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         // could not close the gap. The gain is now a smooth map: wide over ultra-wide where they overlap, both
         // blurred so detail and parallax do not print through, held at its edge value outside the overlap. The
         // two pictures then meet at the same brightness all along the seam.
-        stretched = Self.locallyMatched(stretched, to: placedWide, overlap: blendRect, fallback: gains)
+        stretched = Self.locallyMatched(
+            stretched, to: placedWide, overlap: blendRect, fallback: gains,
+            mapShortSide: options.gainMapShortSide, context: context
+        )
 
         // (5)/(6) Feathered edge inside the wide; wider when the registration is not trusted.
         let fraction = usedRegistration ? options.featherFraction : options.lowConfidenceFeatherFraction
@@ -494,6 +767,8 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             gainGreen: gains.green,
             gainBlue: gains.blue
         )
+        diagnostics.measuredOffsetX = registration.offsetX
+        diagnostics.measuredOffsetY = registration.offsetY
         if appliedWide != nil || appliedUltraWide != nil {
             func coefficients(_ entry: ResolvedLensDistortion?) -> [Double]? {
                 entry.map { [$0.kernelCoefficients.0, $0.kernelCoefficients.1, $0.kernelCoefficients.2] }
@@ -569,11 +844,12 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
     private func undistorted(
         _ image: CIImage,
         _ distortion: ResolvedLensDistortion,
-        orientation: Int
+        orientation: Int,
+        leveling: MultiPhotoHorizonLeveling? = nil
     ) -> (image: CIImage, valid: CGRect)? {
         let extent = image.extent
         guard let corrected = LensDistortionImageCorrection.undistorted(
-            image, distortion, exifOrientation: orientation
+            image, distortion, exifOrientation: orientation, leveling: leveling
         ) else { return nil }
         let coefficients = distortion.kernelCoefficients
         let valid = LensDistortionGeometry.validRect(
@@ -1025,11 +1301,22 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
 
     /// The ultra-wide multiplied by a smooth gain map so it meets `wide` at the same brightness and colour over
     /// `overlap`. Falls back to the per-channel `fallback` gains when the map cannot be built.
+    /// AUDIT1113 (B3): with `mapShortSide > 0` and a `context`, the two maps are worked out on a grid whose
+    /// overlap is `mapShortSide` pixels on its short side, rendered once into small float bitmaps and stretched
+    /// back over the canvas. Built at full resolution the maps took ~9.4 GB on a Mac for one 45 MP iPhone 11 Pro
+    /// merge (four large blurs over the whole canvas, no intermediates kept). The maps are blurred by a sixth of
+    /// the overlap's short side, so a grid ~16 times coarser holds them: against the full-resolution maps the
+    /// merged picture differs by 0.05 level on average (at most 2) on a textured 1024x768 test and by 0.17
+    /// (at most 5) on a 12 MP pair, where Core Image's own ~500 px blur is itself no longer exact (a step blurred
+    /// by 500 px is up to 12% off; by 250 px or less, 0.2%).
+    /// `mapShortSide == 0` (or no context) builds them at full resolution as before.
     static func locallyMatched(
         _ ultraWide: CIImage,
         to wide: CIImage,
         overlap: CGRect,
-        fallback: (red: Double, green: Double, blue: Double)
+        fallback: (red: Double, green: Double, blue: Double),
+        mapShortSide: Int = 0,
+        context: CIContext? = nil
     ) -> CIImage {
         func uniform(_ image: CIImage) -> CIImage {
             image.applyingFilter("CIColorMatrix", parameters: [
@@ -1045,8 +1332,33 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         }
         // Low frequencies only: about a sixth of the overlap's short side.
         let sigma = Double(short) / 6
+        var maps: (darken: CIImage, lift: CIImage)?
+        if mapShortSide > 0, CGFloat(mapShortSide) * 2 <= short, let context {
+            maps = reducedGainMaps(
+                ultraWide, to: wide, overlap: overlap, sigma: sigma, mapShortSide: mapShortSide, context: context
+            )
+        }
+        let (darken, lift) = maps ?? gainMaps(
+            ultraWide: ultraWide, wide: wide, overlap: overlap, extent: ultraWide.extent, sigma: sigma
+        )
+        let darkened = ultraWide.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: darken])
+        return lift.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: darkened])
+            .cropped(to: ultraWide.extent)
+    }
+
+    /// The `darken` and `lift` maps over `extent`, from pictures that hold real pixels over `overlap`.
+    /// `sourcesHeldAtEdge`: the pictures already continue past `overlap` with its edge pixels (the coarse grid
+    /// holds them at full resolution, so the edge it holds is the real edge row, not a grid average of it).
+    private static func gainMaps(
+        ultraWide: CIImage,
+        wide: CIImage,
+        overlap: CGRect,
+        extent: CGRect,
+        sigma: Double,
+        sourcesHeldAtEdge: Bool = false
+    ) -> (darken: CIImage, lift: CIImage) {
         func smooth(_ image: CIImage) -> CIImage {
-            image.cropped(to: overlap).clampedToExtent()
+            (sourcesHeldAtEdge ? image : image.cropped(to: overlap).clampedToExtent())
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: sigma])
                 .cropped(to: overlap)
         }
@@ -1066,7 +1378,7 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             // Outside the overlap a map keeps the value it has on the overlap's edge, softened once more.
             map.cropped(to: overlap).clampedToExtent()
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: sigma / 2])
-                .cropped(to: ultraWide.extent)
+                .cropped(to: extent)
         }
         let darken = extended(smoothUltra.applyingFilter("CIDivideBlendMode", parameters: [
             kCIInputBackgroundImageKey: smoothWide
@@ -1080,9 +1392,80 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             "inputMinComponents": CIVector(x: 0.125, y: 0.125, z: 0.125, w: 1),
             "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
         ]))
-        let darkened = ultraWide.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: darken])
-        return lift.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: darkened])
+        return (darken, lift)
+    }
+
+    /// AUDIT1113: `gainMaps` on a coarse grid. The overlap lands exactly on whole grid pixels; each picture is
+    /// held at the overlap's edge at full resolution (as `smooth` does) before it is reduced with Lanczos, the
+    /// blurs are scaled with the grid, and the result is rendered once in the context's working space and
+    /// stretched back with linear sampling. `nil` when the grid would not be smaller or the render fails.
+    private static func reducedGainMaps(
+        _ ultraWide: CIImage,
+        to wide: CIImage,
+        overlap: CGRect,
+        sigma: Double,
+        mapShortSide: Int,
+        context: CIContext
+    ) -> (darken: CIImage, lift: CIImage)? {
+        let factor = CGFloat(mapShortSide) / min(overlap.width, overlap.height)
+        let gridWidth = max(8, (overlap.width * factor).rounded()), gridHeight = max(8, (overlap.height * factor).rounded())
+        let scaleX = gridWidth / overlap.width, scaleY = gridHeight / overlap.height
+        guard scaleX < 1, scaleY < 1 else { return nil }
+        let gridOverlap = CGRect(x: 0, y: 0, width: gridWidth, height: gridHeight)
+        // Each picture is held at the overlap's edge at full resolution, as the full-resolution maps do, so
+        // past the edge it repeats the real edge row. Repeating a grid pixel instead (a grid average of the
+        // rows near the edge) moved the held value: on a textured 1024x768 test up to 10 levels outside the
+        // wide. Six grid pixels out (twice the Lanczos reach of 3) the grid holds nothing but that edge row, so
+        // it is cut there and held: past it nothing changes, and the full-resolution work stays within six grid
+        // pixels of the overlap instead of covering the whole canvas. (A pre-blur against aliasing changed the
+        // result by under 0.01 level on average and cost ~0.4-1.5 GB more on a Mac, so there is none.)
+        let heldGrid = gridOverlap.insetBy(dx: -6, dy: -6)
+        func reduced(_ image: CIImage) -> CIImage {
+            image.cropped(to: overlap).clampedToExtent()
+                .transformed(by: CGAffineTransform(translationX: -overlap.minX, y: -overlap.minY))
+                .applyingFilter("CILanczosScaleTransform", parameters: [
+                    kCIInputScaleKey: scaleY,
+                    kCIInputAspectRatioKey: scaleX / scaleY
+                ])
+                .cropped(to: heldGrid)
+                .clampedToExtent()
+        }
+        // The canvas on the grid, rounded outwards with a margin for the linear stretch back.
+        let gridExtent = ultraWide.extent
+            .offsetBy(dx: -overlap.minX, dy: -overlap.minY)
+            .applying(CGAffineTransform(scaleX: scaleX, y: scaleY))
+            .integral
+            .insetBy(dx: -2, dy: -2)
+        let maps = gainMaps(
+            ultraWide: reduced(ultraWide), wide: reduced(wide), overlap: gridOverlap, extent: gridExtent,
+            sigma: sigma * Double(scaleX + scaleY) / 2, sourcesHeldAtEdge: true
+        )
+        let width = Int(gridExtent.width), height = Int(gridExtent.height)
+        let rowBytes = width * 4 * MemoryLayout<Float>.size
+        func materialized(_ map: CIImage) -> CIImage? {
+            var pixels = Data(count: rowBytes * height)
+            let rendered: Bool = pixels.withUnsafeMutableBytes { buffer in
+                guard let base = buffer.baseAddress else { return false }
+                // No colour space: the values stay in the working space the maps are applied in.
+                context.render(
+                    map, toBitmap: base, rowBytes: rowBytes, bounds: gridExtent, format: .RGBAf, colorSpace: nil
+                )
+                return true
+            }
+            guard rendered else { return nil }
+            return CIImage(
+                bitmapData: pixels, bytesPerRow: rowBytes,
+                size: CGSize(width: width, height: height), format: .RGBAf, colorSpace: nil
+            )
+            .transformed(by: CGAffineTransform(translationX: gridExtent.minX, y: gridExtent.minY))
+            .clampedToExtent()
+            .samplingLinear()
+            .transformed(by: CGAffineTransform(scaleX: 1 / scaleX, y: 1 / scaleY))
+            .transformed(by: CGAffineTransform(translationX: overlap.minX, y: overlap.minY))
             .cropped(to: ultraWide.extent)
+        }
+        guard let darken = materialized(maps.darken), let lift = materialized(maps.lift) else { return nil }
+        return (darken, lift)
     }
 
     /// Per-channel gain that takes the ultra-wide's overlap to the wide's, clamped like MultiPhotoCompositionProcessor.

@@ -71,14 +71,14 @@ final class MultiPhotoCaptureOwnershipTests: XCTestCase {
         let phaseID = UUID()
         let log = MultiPhotoOwnershipLog()
         let gate = MultiPhotoCaptureSubmissionGate()
-        let coordinator = CapturePhaseCoordinator(expectedCount: 2, maxBytes: 32) { result in
+        let coordinator = CapturePhaseCoordinator(expectedRoles: [.backWide, .front], maxBytes: 32) { result in
             state.clearActivePhaseCoordinator(id: phaseID)
             log.record(result)
         }
         state.setActivePhaseCoordinator(coordinator, id: phaseID, submissionGate: gate)
         state.invalidateActiveOperation()
         state.cancelActivePhaseCoordinator(with: MultiPhotoCaptureError.captureTimedOut)
-        coordinator.receive(.success(Self.photo(.backWide, bytes: 4)))
+        coordinator.receive(role: .backWide, .success(Self.photo(.backWide, bytes: 4)))
         XCTAssertFalse(gate.submitIfActive { XCTFail("Cancelled phase submitted a shutter") })
         XCTAssertEqual(log.results.count, 1)
         guard case .failure(let error) = try XCTUnwrap(log.results.first) else {
@@ -96,8 +96,8 @@ final class MultiPhotoCaptureOwnershipTests: XCTestCase {
         let currentLog = MultiPhotoOwnershipLog()
         let oldGate = MultiPhotoCaptureSubmissionGate()
         let currentGate = MultiPhotoCaptureSubmissionGate()
-        let old = CapturePhaseCoordinator(expectedCount: 1, maxBytes: 32) { oldLog.record($0) }
-        let current = CapturePhaseCoordinator(expectedCount: 1, maxBytes: 32) {
+        let old = CapturePhaseCoordinator(expectedRoles: [.backWide], maxBytes: 32) { oldLog.record($0) }
+        let current = CapturePhaseCoordinator(expectedRoles: [.backWide], maxBytes: 32) {
             state.clearActivePhaseCoordinator(id: currentID)
             currentLog.record($0)
         }
@@ -117,13 +117,15 @@ final class MultiPhotoCaptureOwnershipTests: XCTestCase {
 
     func testPhaseCollectsEveryOriginalAndPreservesCallbackMetadata() throws {
         let log = MultiPhotoOwnershipLog()
-        let coordinator = CapturePhaseCoordinator(expectedCount: 2, maxBytes: 8) { log.record($0) }
+        let coordinator = CapturePhaseCoordinator(expectedRoles: [.front, .backWide], maxBytes: 8) { log.record($0) }
         let wide = Self.photo(.backWide, bytes: 3)
         let front = Self.photo(.front, bytes: 5)
-        coordinator.receive(.success(front))
+        coordinator.receive(role: .front, .success(front))
         XCTAssertTrue(log.results.isEmpty)
-        coordinator.receive(.success(wide))
-        let photos = try XCTUnwrap(log.results.first).get()
+        coordinator.receive(role: .backWide, .success(wide))
+        let outcome = try XCTUnwrap(log.results.first).get()
+        XCTAssertTrue(outcome.failures.isEmpty)
+        let photos = outcome.photos
         XCTAssertEqual(photos.map(\.role), [.front, .backWide])
         XCTAssertEqual(photos.map(\.data), [front.data, wide.data])
         XCTAssertEqual(photos.map(\.presentationTimestamp), [front.presentationTimestamp, wide.presentationTimestamp])
@@ -135,53 +137,68 @@ final class MultiPhotoCaptureOwnershipTests: XCTestCase {
         XCTAssertEqual(log.results.count, 1)
     }
 
-    func testMemoryLimitRejectsTheWholePhaseAndIgnoresLateResults() throws {
+    // AUDIT1113 (A4): the byte cap costs the lens over it, not the photos already received.
+    func testAUDIT1113MemoryLimitCostsOnlyTheLensOverTheCap() throws {
         let log = MultiPhotoOwnershipLog()
-        let coordinator = CapturePhaseCoordinator(expectedCount: 2, maxBytes: 7) { log.record($0) }
-        coordinator.receive(.success(Self.photo(.backWide, bytes: 3)))
-        coordinator.receive(.success(Self.photo(.front, bytes: 5)))
-        coordinator.receive(.success(Self.photo(.backUltraWide, bytes: 1)))
+        let coordinator = CapturePhaseCoordinator(expectedRoles: [.backWide, .front], maxBytes: 7) { log.record($0) }
+        coordinator.receive(role: .backWide, .success(Self.photo(.backWide, bytes: 3)))
+        coordinator.receive(role: .front, .success(Self.photo(.front, bytes: 5)))
+        coordinator.receive(role: .backUltraWide, .success(Self.photo(.backUltraWide, bytes: 1)))
         coordinator.cancel(with: CancellationError())
         XCTAssertEqual(log.results.count, 1)
-        guard case .failure(let error) = try XCTUnwrap(log.results.first),
-              case .memoryLimitExceeded = error as? MultiPhotoCaptureError else {
-            return XCTFail("Expected a memory limit failure")
+        let outcome = try XCTUnwrap(log.results.first).get()
+        XCTAssertEqual(outcome.photos.map(\.role), [.backWide])
+        XCTAssertEqual(outcome.failures.map(\.role), [.front])
+        guard case .memoryLimitExceeded = outcome.failures.first?.error else {
+            return XCTFail("Expected a memory limit failure for the front lens")
         }
     }
 
-    func testFirstDelegateFailureIsPreserved() throws {
+    // AUDIT1113 (A4/D4): one lens failing keeps the other lens and the AVFoundation domain/code.
+    func testAUDIT1113LensFailureKeepsOtherPhotosAndUnderlyingError() throws {
         let log = MultiPhotoOwnershipLog()
-        let coordinator = CapturePhaseCoordinator(expectedCount: 2, maxBytes: 32) { log.record($0) }
-        let failure = NSError(domain: "RFC0071006.Delegate", code: 17)
-        coordinator.receive(.failure(failure))
-        coordinator.receive(.success(Self.photo(.backWide, bytes: 3)))
+        let coordinator = CapturePhaseCoordinator(expectedRoles: [.backUltraWide, .backWide], maxBytes: 32) { log.record($0) }
+        let failure = NSError(domain: "AVFoundationErrorDomain", code: -11819)
+        coordinator.receive(role: .backUltraWide, .failure(failure))
+        coordinator.receive(role: .backWide, .success(Self.photo(.backWide, bytes: 3)))
         coordinator.cancel(with: CancellationError())
         XCTAssertEqual(log.results.count, 1)
-        guard case .failure(let error) = try XCTUnwrap(log.results.first) else {
-            return XCTFail("Failed phase succeeded")
-        }
-        XCTAssertEqual(error as NSError, failure)
+        let outcome = try XCTUnwrap(log.results.first).get()
+        XCTAssertEqual(outcome.photos.map(\.role), [.backWide])
+        let lens = try XCTUnwrap(outcome.failures.first)
+        XCTAssertEqual(lens.role, .backUltraWide)
+        XCTAssertEqual(lens.error.underlyingDomain, "AVFoundationErrorDomain")
+        XCTAssertEqual(lens.error.underlyingCode, -11819)
+        XCTAssertTrue(lens.error.isMediaServicesReset)
     }
 
-    func testTimeoutCompletesOnceDespiteLaterCallbackAndCancellation() throws {
+    // AUDIT1113 (A4): the 15 s deadline keeps what arrived and names the silent lens.
+    func testAUDIT1113TimeoutKeepsReceivedPhotosAndCompletesOnce() throws {
         let log = MultiPhotoOwnershipLog()
-        let coordinator = CapturePhaseCoordinator(expectedCount: 1, maxBytes: 32) { log.record($0) }
-        coordinator.cancel(with: MultiPhotoCaptureError.captureTimedOut)
-        coordinator.receive(.success(Self.photo(.backWide, bytes: 3)))
+        let coordinator = CapturePhaseCoordinator(expectedRoles: [.backWide, .backTelephoto], maxBytes: 32) { log.record($0) }
+        coordinator.receive(role: .backWide, .success(Self.photo(.backWide, bytes: 3)))
+        coordinator.timeOut()
+        coordinator.receive(role: .backTelephoto, .success(Self.photo(.backTelephoto, bytes: 3)))
         coordinator.cancel(with: CancellationError())
         XCTAssertEqual(log.results.count, 1)
-        guard case .failure(let error) = try XCTUnwrap(log.results.first),
-              case .captureTimedOut = error as? MultiPhotoCaptureError else {
-            return XCTFail("Timeout was not preserved")
+        let outcome = try XCTUnwrap(log.results.first).get()
+        XCTAssertEqual(outcome.photos.map(\.role), [.backWide])
+        XCTAssertEqual(outcome.failures.map(\.role), [.backTelephoto])
+        guard case .captureTimedOut = outcome.failures.first?.error else {
+            return XCTFail("Timeout was not reported for the telephoto lens")
         }
     }
 
     func testConcurrentPhaseCallbacksAndCancellationCompleteOnce() {
         let log = MultiPhotoOwnershipLog()
-        let coordinator = CapturePhaseCoordinator(expectedCount: 63, maxBytes: 128) { log.record($0) }
+        let roles: [MultiCameraRole] = [.backUltraWide, .backWide, .backTelephoto]
+        let coordinator = CapturePhaseCoordinator(expectedRoles: roles, maxBytes: 128) { log.record($0) }
         DispatchQueue.concurrentPerform(iterations: 64) { index in
             if index == 0 { coordinator.cancel(with: CancellationError()) }
-            else { coordinator.receive(.success(Self.photo(.backWide, bytes: 1))) }
+            else {
+                let role = roles[index % roles.count]
+                coordinator.receive(role: role, .success(Self.photo(role, bytes: 1)))
+            }
         }
         XCTAssertEqual(log.results.count, 1)
     }
@@ -203,11 +220,11 @@ private final class MultiPhotoOwnershipLog: @unchecked Sendable {
     private let lock = NSLock()
     private var storedTokens: [MultiPhotoCaptureOperationState.Token] = []
     private var storedErrors: [Error] = []
-    private var storedResults: [Result<[CapturedPhoto], Error>] = []
+    private var storedResults: [Result<MultiPhotoPhaseOutcome<CapturedPhoto>, Error>] = []
     var tokens: [MultiPhotoCaptureOperationState.Token] { lock.withLock { storedTokens } }
     var errors: [Error] { lock.withLock { storedErrors } }
-    var results: [Result<[CapturedPhoto], Error>] { lock.withLock { storedResults } }
+    var results: [Result<MultiPhotoPhaseOutcome<CapturedPhoto>, Error>] { lock.withLock { storedResults } }
     func record(_ token: MultiPhotoCaptureOperationState.Token) { lock.withLock { storedTokens.append(token) } }
     func record(_ error: Error) { lock.withLock { storedErrors.append(error) } }
-    func record(_ result: Result<[CapturedPhoto], Error>) { lock.withLock { storedResults.append(result) } }
+    func record(_ result: Result<MultiPhotoPhaseOutcome<CapturedPhoto>, Error>) { lock.withLock { storedResults.append(result) } }
 }

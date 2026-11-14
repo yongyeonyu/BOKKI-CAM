@@ -102,6 +102,56 @@ extension CameraCaptureController {
         )
     }
 
+    // MARK: DEVCAL1113 this phone's own lens values
+
+    /// The reading stored by an earlier launch, so Merge has this phone's values before the first frame.
+    /// A value read on another model (a restored backup) is ignored.
+    nonisolated static func loadStoredMultiPhotoDeviceLens(
+        defaults: UserDefaults = .standard
+    ) -> MultiPhotoDeviceLensBase? {
+        MultiPhotoDeviceLensBase.resolved(
+            live: nil,
+            stored: DeviceLensDefaults(jsonString: defaults.string(forKey: DeviceLensDefaults.defaultsKey)),
+            deviceModel: WideExtendedCompositionPolicy.currentDeviceModel,
+            usesCentreOffset: defaults.bool(forKey: DeviceLensDefaults.centreOffsetSwitchKey)
+        )
+    }
+
+    /// Takes the capture service's latest lens reading as the Merge base. The merge preview calls this
+    /// once a second (`forCapture` false: a change too small to see is not published, so the view is
+    /// not redrawn for nothing); the shutter calls it with `forCapture` true right before the merge
+    /// request is built, so the preview and the request hold the same numbers.
+    func refreshMultiPhotoDeviceLens(forCapture: Bool) {
+        guard multiPhotoEffectiveRoles.lockedToMergePair else { return }
+        let live = DeviceLensDefaults(
+            snapshot: multiPhotoCaptureService.lensGeometrySnapshot(),
+            uptime: ProcessInfo.processInfo.systemUptime,
+            readAt: Date().timeIntervalSince1970
+        )
+        guard let resolved = MultiPhotoDeviceLensBase.resolved(
+            live: live,
+            stored: multiPhotoDeviceLens?.defaults,
+            deviceModel: WideExtendedCompositionPolicy.currentDeviceModel,
+            usesCentreOffset: UserDefaults.standard.bool(forKey: DeviceLensDefaults.centreOffsetSwitchKey)
+        ) else { return }
+        if resolved != multiPhotoDeviceLens,
+           forCapture || resolved.isNoticeablyDifferent(from: multiPhotoDeviceLens) {
+            multiPhotoDeviceLens = resolved
+        }
+        // Stored once per session, and again only when the ratio moved by more than 0.2%.
+        guard resolved.origin == .live,
+              resolved.defaults.shouldStore(replacing: multiPhotoDeviceLensLastRecorded) else { return }
+        multiPhotoDeviceLensLastRecorded = resolved.defaults
+        let persists = Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments)
+        if persists {
+            UserDefaults.standard.set(resolved.defaults.jsonString, forKey: DeviceLensDefaults.defaultsKey)
+        }
+        var fields = resolved.diagnosticFields
+        fields["stored"] = String(persists)
+        fields["device_model"] = resolved.defaults.deviceModel
+        CameraDiagnostics.shared.record("multi_photo_device_lens_defaults_read", fields: fields)
+    }
+
     /// MERGEADJ1113: opens or closes the adjust panel. Only the merge preview has one.
     func setMultiPhotoMergeAdjusting(_ adjusting: Bool) {
         let open = adjusting && multiPhotoEffectiveRoles.lockedToMergePair

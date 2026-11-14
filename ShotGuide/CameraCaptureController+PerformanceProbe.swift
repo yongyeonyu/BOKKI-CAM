@@ -1057,7 +1057,8 @@ extension CameraCaptureController {
                                 fields: ["requested_strength": strength.rawValue, "readback": captureReliabilityReadbackValue])
                         }
                     }
-                    let assets = try await probe.exportSavedAssets(to: directory, expectsAudio: settings.includeAudio)
+                    let assets = try await probe.exportSavedAssets(to: directory, expectsAudio: RecordingMicrophonePolicy.readbackRequiresAudio(
+                        plan: recordingAudioPlan, modeExpectsAudio: settings.includeAudio))   // AUDIT1113 (C3)
                     guard assets.count >= (pairStrength != nil || selectedChoice != nil ? 1 : (physicalShake ? 2 : 8)) else { throw NSError(domain: "STAB270001.insufficientSavedAssets", code: 1) }
                     rows.append(contentsOf: assets.map { $0.merging(["metric": "saved_asset"]) { _, new in new } })
                     try probe.exportProcessDiagnostics(to: directory)

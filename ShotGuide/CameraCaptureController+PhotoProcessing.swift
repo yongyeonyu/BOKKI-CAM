@@ -1035,6 +1035,8 @@ extension CameraCaptureController {
                     allowsCreativeEffect: captureSettings.photoCodec != .raw
                 )
                 let regionalLUTSnapshot = activeRegionalLUT
+                // GLOW1114: a burst frame is a still, so it gets the Light effect like the shutter's.
+                let lightEffectSnapshot = activePhotoLightEffect(codec: captureSettings.photoCodec)
                 let softwareApertureFNumber = activeSoftwareApertureFNumber
                 var portraitEffects = captureSettings.mode == .portrait
                     && captureSettings.photoCodec != .raw && !captureSettings.livePhotoEnabled
@@ -1049,11 +1051,12 @@ extension CameraCaptureController {
                     intensity: Double(captureSettings.portraitLightingIntensity)
                 ) == true
                 let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(
-                    hasProcessing: regionalLUTSnapshot?.hasEffect == true,
+                    hasProcessing: regionalLUTSnapshot?.hasEffect == true || lightEffectSnapshot != nil,
                     storagePolicy: captureSettings.outputStoragePolicy
                 )
                 let gradesBurstFrames = captureSettings.photoCodec != .raw
                     && (colorEffectSnapshot.item != nil
+                        || lightEffectSnapshot != nil
                         || regionalLUTSnapshot?.hasEffect == true
                         || softwareApertureFNumber != nil
                         || portraitRenderingRequired)
@@ -1138,7 +1141,8 @@ extension CameraCaptureController {
                             portraitLightingEffect: portraitEffects != nil
                                 ? captureSettings.portraitLightingEffect : nil,
                             portraitLightingIntensity: portraitEffects != nil
-                                ? Double(captureSettings.portraitLightingIntensity) : nil
+                                ? Double(captureSettings.portraitLightingIntensity) : nil,
+                            lightEffect: lightEffectSnapshot
                         )
                         lastTakeID = takeID
                         schedulePriorityPhotoProcessing(takeID: takeID)

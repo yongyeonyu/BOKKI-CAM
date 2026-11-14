@@ -93,7 +93,8 @@ public struct CameraEncodedImageProcessor: Sendable {
         occlusionConfidence: Double? = nil,
         faces: [CGRect]? = nil,
         sensor: CameraLUTSensorContext? = nil,
-        stampFields: [String: String] = [:]
+        stampFields: [String: String] = [:],
+        lightEffect: CameraLightEffect? = nil
     ) throws -> CameraEncodedImageProcessingResult {
         guard colorContract.output.bitDepth == .eight else {
             throw CameraEncodedImageProcessingError.unsupportedTenBitDataEncoding
@@ -128,9 +129,18 @@ public struct CameraEncodedImageProcessor: Sendable {
         )
         // SINGLE1101: the stamp joins the look's render, so a stamped LUT photo decodes and encodes once.
         // STAMPWHITE1101: drawn over the finished look, so the letters keep their colour.
+        // GLOW1114: the light effect goes right after the look and its finish, before the stamp. `input` is
+        // already upright (orientation applied), so its angle is the one the person sees.
+        let looked: CIImage
+        if let lightEffect, !lightEffect.isEmpty {
+            let canvas = rendered.image.extent.isInfinite ? input.extent : rendered.image.extent
+            looked = lightEffect.apply(to: rendered.image, canvas: canvas)
+        } else {
+            looked = rendered.image
+        }
         let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
         let finished = CameraFilmStampEncoder.stamp(fields: stampFields, properties: sourceProperties)
-            .map { CameraFilmStampRenderer.apply($0, to: rendered.image) } ?? rendered.image
+            .map { CameraFilmStampRenderer.apply($0, to: looked) } ?? looked
         let cgImage = try lutRenderer.createCGImage(
             finished,
             colorContract: colorContract
@@ -234,7 +244,8 @@ public struct MultiPhotoImageProcessor: Sendable {
         thermal: ThermalState = .nominal,
         motionScore: Double? = nil,
         ghostConfidence: Double? = nil,
-        occlusionConfidence: Double? = nil
+        occlusionConfidence: Double? = nil,
+        lightEffect: CameraLightEffect? = nil
     ) throws -> MultiPhotoImageProcessingResult {
         guard let identifier = selection.identifier, !identifier.isEmpty else {
             throw MultiPhotoImageProcessingError.missingLUTIdentifier
@@ -255,7 +266,8 @@ public struct MultiPhotoImageProcessor: Sendable {
                 thermal: thermal,
                 motionScore: motionScore,
                 ghostConfidence: ghostConfidence,
-                occlusionConfidence: occlusionConfidence
+                occlusionConfidence: occlusionConfidence,
+                lightEffect: lightEffect   // GLOW1114
             )
             return MultiPhotoImageProcessingResult(
                 data: result.data,

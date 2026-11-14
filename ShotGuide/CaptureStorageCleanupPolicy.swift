@@ -40,17 +40,36 @@ enum CaptureStorageCleanupPolicy {
     /// A take without a journal may still be between Stop and its queue entry, or back a recent thumbnail.
     static let minimumAgeSeconds: TimeInterval = 3_600
 
+    /// AUDIT1113 A2: `takeMarked` — the folder carries a take marker from an earlier launch (Stop had begun, or a
+    /// failed Stop preserved it): someone's take, kept until the user deletes it as unsaved.
+    /// `holdsCompleteMovie` — it holds a complete movie the launch adoption could not queue yet: kept.
+    /// Only a journal-less folder with neither may go by the age rule.
     static func classify(hasJournal: Bool, journalReadable: Bool, isBusy: Bool, finished: Bool, failed: Bool,
                          originalsInPhotos: Bool, hasPendingManifest: Bool, ageSeconds: TimeInterval,
-                         awaitsApproval: Bool = false) -> CaptureStorageCleanupKind {
+                         awaitsApproval: Bool = false, takeMarked: Bool = false,
+                         holdsCompleteMovie: Bool = false) -> CaptureStorageCleanupKind {
         // FINISH1105: the user has not answered yet; its working copy is what Finish would render from.
         if isBusy || awaitsApproval { return .keep }
         if hasPendingManifest { return .unsaved }
-        guard hasJournal else { return ageSeconds >= minimumAgeSeconds ? .removable : .keep }
+        guard hasJournal else {
+            if holdsCompleteMovie { return .keep }
+            if takeMarked { return .unsaved }
+            return ageSeconds >= minimumAgeSeconds ? .removable : .keep
+        }
         guard journalReadable else { return .unsaved }
         if finished { return .removable }
         guard failed else { return .keep }
         return originalsInPhotos ? .removable : .unsaved
+    }
+
+    /// AUDIT1113 A2: a loose item (a child of tmp or of a loose root such as LUTVideos). Still an input of an
+    /// unfinished journal, or a complete movie not yet adopted: kept. Preserved after a failed Stop: unsaved.
+    /// Anything else — render scratch, copies made for one save, other frameworks' files — goes by the age rule.
+    static func classifyLoose(namedByLiveJournal: Bool, preservedAfterFailure: Bool, holdsCompleteMovie: Bool,
+                              ageSeconds: TimeInterval) -> CaptureStorageCleanupKind {
+        if namedByLiveJournal || holdsCompleteMovie { return .keep }
+        if preservedAfterFailure { return .unsaved }
+        return ageSeconds >= minimumAgeSeconds ? .removable : .keep
     }
 }
 

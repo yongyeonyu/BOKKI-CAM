@@ -6,6 +6,7 @@ import CoreImage
 import CoreMedia
 import Foundation
 import CameraContracts
+import CameraMediaProcessing
 import MultiCameraRecordingPolicy
 import VideoToolbox
 
@@ -58,6 +59,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var frontWriter: AVAssetWriter?
     private var backWriter: AVAssetWriter?
     private var stemWriters: [String: AVAssetWriter] = [:]
+    /// AUDIT1113 (B2): routes whose WAV stem had no valid writer setting (no file is claimed for them).
+    private var unwritableStemRouteIDs: Set<String> = []
     private var frontInput: AVAssetWriterInput?
     private var backInput: AVAssetWriterInput?
     private var frontAudioInput: AVAssetWriterInput?
@@ -84,6 +87,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var didFinish = false
     private var acceptsSamples = true
     private var startupError: Error?
+    /// AUDIT1113 (A4): a failure confined to one side. That side stops taking frames; the other
+    /// side keeps recording and is finished normally (`DualCaptureSideDeliveryPolicy`).
+    private var sideFailures: [DualCaptureCameraSide: Error] = [:]
     private let pendingVideoLimit = 1
     private let pendingAudioLimit = 1_024
     private let pendingAudioDurationSeconds = 6.0
@@ -216,7 +222,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         // its full timeout for a boundary that could never be recorded.
         guard acceptsSamples, !didFinish,
               let timestamp = sampleTimestamp(sampleBuffer),
-              acceptsVideoTimestampLocked(timestamp, side: side), startupError == nil else {
+              acceptsVideoTimestampLocked(timestamp, side: side), startupError == nil,
+              sideFailures[side] == nil else {
             lock.unlock()
             return false
         }
@@ -411,8 +418,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         // MCLOCK1019: an append that was in flight when finish() began can still rotate the
         // segment. Re-read the writers, inputs and segment URLs after the video drain so a
         // rotated-in writer is finished and its segment is not missing from the result.
-        let (appendError, refreshed) = lock.withLock {
-            (startupError, (
+        let (appendError, failedSides, sideWriters, refreshed) = lock.withLock {
+            (startupError, sideFailures,
+             (front: self.frontWriter, back: self.backWriter), (
                 frontVideoInput: self.frontInput,
                 backVideoInput: self.backInput,
                 frontAudioInput: self.frontAudioInput,
@@ -436,9 +444,17 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             writers.forEach { RecordingWriterFinishOwner.cancelPreservingOutput($0) }
             throw appendError
         }
+        // AUDIT1113 (A4): a side failure (even on both sides) no longer cancels the take here; each side
+        // is finished or salvaged below and `DualCaptureSideDeliveryPolicy.outcome` decides.
 
-        frontWriterLock.withLock { finishContext.frontVideoInput?.markAsFinished() }
-        backWriterLock.withLock { finishContext.backVideoInput?.markAsFinished() }
+        // AUDIT1113: only a writer that is still writing can be finished; a `.failed` side writer keeps
+        // its fragmented bytes and is salvaged below.
+        frontWriterLock.withLock {
+            if sideWriters.front?.status == .writing { finishContext.frontVideoInput?.markAsFinished() }
+        }
+        backWriterLock.withLock {
+            if sideWriters.back?.status == .writing { finishContext.backVideoInput?.markAsFinished() }
+        }
 
         guard await waitForGroup(audioAppendGroup, timeout: 5) else {
             writers.forEach { RecordingWriterFinishOwner.cancelPreservingOutput($0) }
@@ -446,8 +462,12 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             record(error: error, event: "multicam_audio_append_drain_timed_out")
             throw error
         }
-        frontWriterLock.withLock { finishContext.frontAudioInput?.markAsFinished() }
-        backWriterLock.withLock { finishContext.backAudioInput?.markAsFinished() }
+        frontWriterLock.withLock {
+            if sideWriters.front?.status == .writing { finishContext.frontAudioInput?.markAsFinished() }
+        }
+        backWriterLock.withLock {
+            if sideWriters.back?.status == .writing { finishContext.backAudioInput?.markAsFinished() }
+        }
         for routeID in finishContext.stemInputs.keys.sorted() {
             guard let input = finishContext.stemInputs[routeID],
                   let writerLock = stemWriterLocks[routeID] else {
@@ -483,12 +503,16 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
 
         let writerFinishBeganAt = ProcessInfo.processInfo.systemUptime
-        try await finishWriters(writers)
+        let writersToFinish = writers.filter { $0.status == .writing }
+        try await finishWriters(writersToFinish)
         let writerFinishMilliseconds = max(
             0,
             (ProcessInfo.processInfo.systemUptime - writerFinishBeganAt) * 1_000
         )
-        if let incomplete = writers.first(where: { $0.status != AVAssetWriter.Status.completed }) {
+        if let incomplete = writersToFinish.first(where: { $0.status != AVAssetWriter.Status.completed }) {
+            // AUDIT1113: a writer that failed while finishing keeps its fragmented bytes under
+            // the recovery name; completed writers are left as they are.
+            writers.forEach { RecordingWriterFinishOwner.cancelPreservingOutput($0) }
             let error = incomplete.error
                 ?? captureErrorFactory(
                     "The multi-camera writer did not complete: \(incomplete.status.rawValue)"
@@ -497,25 +521,72 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             throw error
         }
 
+        let mediaFinalizeBeganAt = ProcessInfo.processInfo.systemUptime
+        let frontSegmentsToFinalize = finishContext.frontSegmentURLs
+        let backSegmentsToFinalize = finishContext.backSegmentURLs
+        let frontState = Self.sideState(failure: failedSides[.front], writer: sideWriters.front)
+        let backState = Self.sideState(failure: failedSides[.back], writer: sideWriters.back)
+        let frontFailedOutput = frontState == .writerFailed ? sideWriters.front?.outputURL : nil
+        let backFailedOutput = backState == .writerFailed ? sideWriters.back?.outputURL : nil
+        async let frontDelivery = deliverSide(
+            segments: frontSegmentsToFinalize, destination: frontURL, side: .front,
+            state: frontState, hasWrittenFrames: statistics.frontWrittenFirst != nil,
+            failedWriterOutput: frontFailedOutput
+        )
+        async let backDelivery = deliverSide(
+            segments: backSegmentsToFinalize, destination: backURL, side: .back,
+            state: backState, hasWrittenFrames: statistics.backWrittenFirst != nil,
+            failedWriterOutput: backFailedOutput
+        )
+        let deliveries = await (front: frontDelivery, back: backDelivery)
+        let takeOutcome = DualCaptureSideDeliveryPolicy.outcome(
+            front: frontState, frontPlayable: deliveries.front.playable,
+            back: backState, backPlayable: deliveries.back.playable
+        )
+        var partialSideReasons: [DualCaptureCameraSide: String] = [:]
+        var alignmentSkippedReasons: [String: String] = [:]
+        if let reason = deliveries.front.alignmentSkipped { alignmentSkippedReasons["front"] = reason }
+        if let reason = deliveries.back.alignmentSkipped { alignmentSkippedReasons["back"] = reason }
+        switch takeOutcome {
+        case .bothSides(let partialFront, let partialBack):
+            if partialFront {
+                partialSideReasons[.front] = failedSides[.front].map { "\($0.localizedDescription)" } ?? "side_failed"
+            }
+            if partialBack {
+                partialSideReasons[.back] = failedSides[.back].map { "\($0.localizedDescription)" } ?? "side_failed"
+            }
+            if partialFront || partialBack {
+                record("multicam_take_kept_with_partial_side", fields: [
+                    "audit": "AUDIT1113",
+                    "front_state": "\(frontState)",
+                    "back_state": "\(backState)",
+                    "front_salvaged": String(deliveries.front.salvaged),
+                    "back_salvaged": String(deliveries.back.salvaged)
+                ])
+            }
+        case .oneSide(let keptFront):
+            let missing: DualCaptureCameraSide = keptFront ? .back : .front
+            let reason = (keptFront ? deliveries.back.reason : deliveries.front.reason)
+                ?? failedSides[missing]?.localizedDescription ?? "no playable video"
+            record("multicam_take_kept_one_side", fields: [
+                "audit": "AUDIT1113",
+                "kept_side": keptFront ? "front" : "back",
+                "missing_side": missing.rawValue,
+                "reason": reason
+            ])
+            throw DualCaptureSideMissingError(
+                missingSide: missing, keptSide: keptFront ? .front : .back,
+                keptVideoURL: keptFront ? frontURL : backURL, reason: reason
+            )
+        case .none:
+            let reason = deliveries.front.reason ?? deliveries.back.reason
+                ?? "The first actually recorded multi-camera video frame was not received."
+            throw captureErrorFactory(reason)
+        }
         guard let frontFirstSample = statistics.frontWrittenFirst,
               let backFirstSample = statistics.backWrittenFirst else {
             throw captureErrorFactory("The first actually recorded multi-camera video frame was not received.")
         }
-
-        let mediaFinalizeBeganAt = ProcessInfo.processInfo.systemUptime
-        let frontSegmentsToFinalize = finishContext.frontSegmentURLs
-        let backSegmentsToFinalize = finishContext.backSegmentURLs
-        async let frontFinalize: Void = finalizeVideo(
-            segments: frontSegmentsToFinalize,
-            destination: frontURL,
-            side: "front"
-        )
-        async let backFinalize: Void = finalizeVideo(
-            segments: backSegmentsToFinalize,
-            destination: backURL,
-            side: "back"
-        )
-        _ = try await (frontFinalize, backFinalize)
         let mediaFinalizeMilliseconds = max(
             0,
             (ProcessInfo.processInfo.systemUptime - mediaFinalizeBeganAt) * 1_000
@@ -574,7 +645,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 sourcePosition: route.sourcePosition,
                 firstSampleSeconds: first.seconds,
                 sampleCount: statistics.audioCounts[route.routeID, default: 0],
-                fileURL: exportsPerRouteWAV ? stemURLs[route.routeID] : nil
+                fileURL: exportsPerRouteWAV && !unwritableStemRouteIDs.contains(route.routeID)
+                    ? stemURLs[route.routeID] : nil
             )
         }
         let compatibilityAudioURL = audioStems.compactMap(\.fileURL).first
@@ -590,8 +662,23 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             backVideoURL: backURL,
             audioURL: compatibilityAudioURL,
             audioStems: audioStems,
-            recordingConfiguration: recordingConfiguration
+            recordingConfiguration: recordingConfiguration,
+            partialSideReasons: partialSideReasons,
+            alignmentSkippedReasons: alignmentSkippedReasons
         )
+    }
+
+    /// AUDIT1113 test seam: end one side as a real append failure would. `breakWriter` also cancels
+    /// that side's writer, so its file is gone (the "nothing playable" case).
+    func injectSideFailure(_ side: DualCaptureCameraSide, breakWriter: Bool) {
+        let writer: AVAssetWriter? = lock.withLock {
+            if sideFailures[side] == nil {
+                sideFailures[side] = captureErrorFactory("Injected \(side.rawValue) side failure.")
+            }
+            return side == .front ? frontWriter : backWriter
+        }
+        guard breakWriter, let writer else { return }
+        (side == .front ? frontWriterLock : backWriterLock).withLock { writer.cancelWriting() }
     }
 
     public func backPressureRate() -> Double {
@@ -647,6 +734,10 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         do {
             let frontWriter = try AVAssetWriter(outputURL: frontSegmentURL, fileType: .mov)
             let backWriter = try AVAssetWriter(outputURL: backSegmentURL, fileType: .mov)
+            // AUDIT1113: a killed take keeps both originals up to the last fragment.
+            // WAV stems below cannot carry fragments; A1 covers the movie originals only.
+            RecordingMovieFragments.apply(to: frontWriter)
+            RecordingMovieFragments.apply(to: backWriter)
             let frontDimensions = CMVideoFormatDescriptionGetDimensions(frontFormat)
             let backDimensions = CMVideoFormatDescriptionGetDimensions(backFormat)
             let frontOutputWidth = recordingConfiguration?.front.map { descriptor in
@@ -855,10 +946,12 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             var backAudioFormatDescription: CMFormatDescription?
             if let routeID = frontAudioRouteID,
                let sample = audioPendingByRoute[routeID]?.first,
-               let format = CMSampleBufferGetFormatDescription(sample) {
+               let format = CMSampleBufferGetFormatDescription(sample),
+               let settings = resolvedAudioSettings(for: format, codec: .movieAAC,
+                                                    writer: frontWriter, label: "front_movie") {
                 let input = AVAssetWriterInput(
                     mediaType: .audio,
-                    outputSettings: Self.compressedAudioSettings(for: format),
+                    outputSettings: settings,
                     sourceFormatHint: format
                 )
                 input.expectsMediaDataInRealTime = true
@@ -871,10 +964,12 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             }
             if let routeID = backAudioRouteID,
                let sample = audioPendingByRoute[routeID]?.first,
-               let format = CMSampleBufferGetFormatDescription(sample) {
+               let format = CMSampleBufferGetFormatDescription(sample),
+               let settings = resolvedAudioSettings(for: format, codec: .movieAAC,
+                                                    writer: backWriter, label: "back_movie") {
                 let input = AVAssetWriterInput(
                     mediaType: .audio,
-                    outputSettings: Self.compressedAudioSettings(for: format),
+                    outputSettings: settings,
                     sourceFormatHint: format
                 )
                 input.expectsMediaDataInRealTime = true
@@ -893,10 +988,17 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                       let sample = audioPendingByRoute[route.routeID]?.first,
                       let format = CMSampleBufferGetFormatDescription(sample) else { continue }
                 let writer = try AVAssetWriter(outputURL: url, fileType: .wav)
+                // AUDIT1113 (B2): a stem the writer cannot take is skipped; the movies keep recording.
+                guard let settings = resolvedAudioSettings(
+                    for: format, codec: .linearPCM(bitDepth: 24), writer: writer,
+                    label: "stem_\(route.routeID)") else {
+                    unwritableStemRouteIDs.insert(route.routeID)
+                    continue
+                }
                 createdWriters.append(writer)
                 let input = AVAssetWriterInput(
                     mediaType: .audio,
-                    outputSettings: Self.linearPCMAudioSettings(for: format),
+                    outputSettings: settings,
                     sourceFormatHint: format
                 )
                 input.expectsMediaDataInRealTime = true
@@ -1049,8 +1151,12 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         var acceptedCount = 0
         // MCLOCK1019: segment rotation replaces the audio inputs under `lock`; read them in
         // the same snapshot as the segment starts so a rotation cannot hand us a finished input.
+        // AUDIT1113: a side that stopped taking video no longer takes audio either, so its movie
+        // does not grow an audio tail past its last frame.
         let (frontStart, backStart, audioStart, frontAudioInput, backAudioInput, stemInputs) = lock.withLock {
-            (frontSegmentStart, backSegmentStart, commonStart, self.frontAudioInput, self.backAudioInput, self.stemInputs)
+            (frontSegmentStart, backSegmentStart, commonStart,
+             sideFailures[.front] == nil ? self.frontAudioInput : nil,
+             sideFailures[.back] == nil ? self.backAudioInput : nil, self.stemInputs)
         }
         if routeID == frontAudioRouteID, let frontAudioInput {
             targetCount += 1
@@ -1128,7 +1234,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         writerLock.lock()
         var pressureTransition: DualCaptureStoragePressureTransition?
         lock.lock()
-        let canAppend = acceptsSamples && !didFinish && startupError == nil
+        let canAppend = acceptsSamples && !didFinish && startupError == nil && sideFailures[side] == nil
         let shouldRotate = canAppend && shouldRotateSegmentLocked(
             side: side,
             timestamp: sampleTimestamp(sampleBuffer)
@@ -1171,7 +1277,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             lastOutputPTS = backLastOutputPTS
             segmentStart = backSegmentStart
         }
-        let canAppendAfterRotation = !didFinish && startupError == nil
+        let canAppendAfterRotation = !didFinish && startupError == nil && sideFailures[side] == nil
         if canAppendAfterRotation,
            let timestamp = sampleTimestamp(sampleBuffer),
            let segmentStart,
@@ -1272,7 +1378,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             } else {
                 // RVWAP1015A: a rejected native frame must not produce a successful
                 // movie with a frozen/absent video interval and continued audio.
-                if startupError == nil {
+                // AUDIT1113 (A4): that rule now ends only THIS side (its movie stops at the last
+                // accepted frame); the other side keeps recording and both are delivered.
+                if sideFailures[side] == nil {
                     // MCDIAG1019: say what failed and how far into the take, so a lost take is
                     // explainable from the log (back-pressure vs. a writer or conversion failure).
                     record("multicam_video_append_rejected", fields: [
@@ -1284,7 +1392,15 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                         "gap_ms": gapSinceLastAccepted.map { String(format: "%.1f", $0 * 1_000) } ?? "none"
                     ])
                 }
-                startupError = startupError ?? captureErrorFactory("Multi-camera video input failed: \(reason). The recording file is kept.")
+                if sideFailures[side] == nil {
+                    sideFailures[side] = captureErrorFactory("Multi-camera \(side.rawValue) video input failed: \(reason). The recording file is kept.")
+                    record("multicam_side_failed_other_side_continues", fields: [
+                        "audit": "AUDIT1113",
+                        "side": side.rawValue,
+                        "reason": reason,
+                        "failed_side_count": String(sideFailures.count)
+                    ])
+                }
             }
         }
         pressureTransition = observeStoragePressureLocked(
@@ -1522,6 +1638,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         audioInput: AVAssetWriterInput?
     ) {
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        RecordingMovieFragments.apply(to: writer)   // AUDIT1113
         let sourceDimensions = CMVideoFormatDescriptionGetDimensions(format)
         let needsResize = Int(sourceDimensions.width) != profile.width
             || Int(sourceDimensions.height) != profile.height
@@ -1582,10 +1699,12 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         writer.add(input)
 
         var audioInput: AVAssetWriterInput?
-        if let audioFormat {
+        if let audioFormat,
+           let settings = resolvedAudioSettings(for: audioFormat, codec: .movieAAC,
+                                                writer: writer, label: "\(side.rawValue)_segment") {
             let candidate = AVAssetWriterInput(
                 mediaType: .audio,
-                outputSettings: Self.compressedAudioSettings(for: audioFormat),
+                outputSettings: settings,
                 sourceFormatHint: audioFormat
             )
             candidate.expectsMediaDataInRealTime = true
@@ -1731,25 +1850,79 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
     }
 
-    private func finalizeVideo(
-        segments: [URL],
-        destination: URL,
-        side: String
-    ) async throws {
-        try await mergeVideoSegments(segments, to: destination, side: side)
-        try await alignMovieAudioToVideo(at: destination, side: side)
+    private struct SideDelivery: Sendable {
+        var playable: Bool
+        var salvaged = false
+        var alignmentSkipped: String?
+        var reason: String?
     }
 
+    private static func sideState(failure: Error?, writer: AVAssetWriter?) -> DualCaptureSideDeliveryPolicy.SideState {
+        guard failure != nil else { return .healthy }
+        return writer?.status == .failed ? .writerFailed : .stoppedWriterWriting
+    }
+
+    /// AUDIT1113 (A4): produce one side's movie as far as it can be played. A finished (or early
+    /// finished) side is merged and aligned as before; an alignment failure keeps the merged movie
+    /// un-aligned. A failed writer's fragmented segment is re-muxed into an ordinary movie. A side
+    /// that cannot be played keeps its bytes (segments, or the recovery link) and is reported missing.
+    private func deliverSide(
+        segments: [URL],
+        destination: URL,
+        side: DualCaptureCameraSide,
+        state: DualCaptureSideDeliveryPolicy.SideState,
+        hasWrittenFrames: Bool,
+        failedWriterOutput: URL?
+    ) async -> SideDelivery {
+        guard hasWrittenFrames else {
+            // A `.failed` writer has nothing to cancel; its bytes only get the recovery name.
+            if let failedWriterOutput { _ = CaptureCallbackDeadline.preservedIncompleteOutput(at: failedWriterOutput) }
+            return SideDelivery(playable: false, reason: "no video frame was recorded")
+        }
+        let action = DualCaptureSideDeliveryPolicy.action(for: state)
+        do {
+            try await mergeVideoSegments(segments, to: destination, side: side.rawValue,
+                                         remuxSingleSegment: action == .salvageFragments)
+        } catch {
+            // The segments are only removed after a successful merge, so the bytes stay on disk.
+            if let failedWriterOutput { _ = CaptureCallbackDeadline.preservedIncompleteOutput(at: failedWriterOutput) }
+            record(error: error, event: "multicam_side_delivery_failed", fields: [
+                "audit": "AUDIT1113", "side": side.rawValue, "action": "\(action)",
+                "segment_count": String(segments.count)
+            ])
+            return SideDelivery(playable: false, reason: error.localizedDescription)
+        }
+        var delivery = SideDelivery(playable: true, salvaged: action == .salvageFragments)
+        if action == .salvageFragments {
+            record("multicam_side_salvaged_from_fragments", fields: [
+                "audit": "AUDIT1113", "side": side.rawValue, "segment_count": String(segments.count)
+            ])
+        }
+        do {
+            try await alignMovieAudioToVideo(at: destination, side: side.rawValue)
+        } catch {
+            // DualCaptureSideDeliveryPolicy.alignmentFailureKeepsTake: the finished movie is kept as is.
+            delivery.alignmentSkipped = error.localizedDescription
+            record(error: error, event: "multicam_audio_alignment_skipped", fields: [
+                "audit": "AUDIT1113", "side": side.rawValue, "movie_kept": "true"
+            ])
+        }
+        return delivery
+    }
+
+    /// AUDIT1113: `remuxSingleSegment` re-muxes even one segment (instead of moving it), which turns
+    /// a failed writer's fragmented file into an ordinary movie that ends at its last fragment.
     public func mergeVideoSegments(
         _ segments: [URL],
         to destination: URL,
-        side: String
+        side: String,
+        remuxSingleSegment: Bool = false
     ) async throws {
         guard !segments.isEmpty else {
             throw captureErrorFactory("The \(side) segment is missing.")
         }
         try? FileManager.default.removeItem(at: destination)
-        if segments.count == 1 {
+        if segments.count == 1, !remuxSingleSegment {
             try FileManager.default.moveItem(at: segments[0], to: destination)
             record("multicam_storage_segments_merged", fields: [
                 "side": side,
@@ -2220,26 +2393,30 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
     }
 
-    private static func compressedAudioSettings(for format: CMFormatDescription) -> [String: Any] {
-        let streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee
-        return [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: streamDescription?.mSampleRate ?? 48_000,
-            AVNumberOfChannelsKey: Int(streamDescription?.mChannelsPerFrame ?? 1),
-            AVEncoderBitRateKey: 192_000
-        ]
-    }
-
-    private static func linearPCMAudioSettings(for format: CMFormatDescription) -> [String: Any] {
-        let streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee
-        return [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: streamDescription?.mSampleRate ?? 48_000,
-            AVNumberOfChannelsKey: Int(streamDescription?.mChannelsPerFrame ?? 1),
-            AVLinearPCMBitDepthKey: 24,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false
-        ]
+    /// AUDIT1113 (B2): Bluetooth HFP (16/24 kHz mono), 96 kHz interfaces and 3+ channel
+    /// microphones made the old fixed settings raise an uncatchable exception in
+    /// `AVAssetWriterInput`. `nil` means this file is written without that audio track.
+    private func resolvedAudioSettings(
+        for format: CMFormatDescription,
+        codec: AudioWriterSettingsResolver.Codec,
+        writer: AVAssetWriter,
+        label: String
+    ) -> [String: Any]? {
+        let source = AudioWriterSettingsResolver.SourceFormat(formatDescription: format)
+        guard let resolution = AudioWriterSettingsResolver.resolve(
+            source: source, codec: codec, writer: writer
+        ) else {
+            record("multicam_audio_writer_settings_unavailable", fields: [
+                "writer": label,
+                "source_sample_rate": source.map { String($0.sampleRate) } ?? "unknown",
+                "source_channels": source.map { String($0.channelCount) } ?? "unknown",
+                "result": "recording_without_this_audio_track"
+            ])
+            return nil
+        }
+        var fields = resolution.diagnosticFields(source: source)
+        fields["writer"] = label
+        record("multicam_audio_writer_settings_resolved", fields: fields)
+        return resolution.settings
     }
 }

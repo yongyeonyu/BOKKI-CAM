@@ -131,6 +131,7 @@ extension DeferredPhotoProcessing {
         var job = try Self.loadJob(at: directory)
         guard job.stage != .completed, job.stage == .blocked || !job.failures.isEmpty else { return }
         guard !job.requiresNewCapture else { return }
+        resetPhotoProcessingAttempts(at: directory, takeID: id)   // AUDIT1113 B1
         job.stage = .originalsPersisted
         job.failures.removeAll()
         try Self.persist(job, at: directory)
@@ -1129,5 +1130,90 @@ extension DeferredPhotoProcessing {
             && data[data.startIndex] == 0xFF
             && data[data.index(after: data.startIndex)] == 0xD8
         return "ShotGuide-\(safeStaticFilename(assetID)).\(isJPEG ? "jpg" : "heic")"
+    }
+}
+
+// MARK: - AUDIT1113 B1: a photo job that kills the process is parked, not re-run at every launch
+
+/// AUDIT1113 B1: thrown by the priority pass for a parked job; its text is what the queue shows as the reason.
+struct PhotoProcessingParkedError: Error, LocalizedError, CustomStringConvertible {
+    var description: String { DeferredPhotoProcessing.interruptedJobReason }
+    var errorDescription: String? { description }
+}
+
+extension DeferredPhotoProcessing {
+    /// AUDIT1113 B1: shown as the failed job's reason (the queue's existing failed + Retry state).
+    static let interruptedJobReason =
+        "Processing stopped because the app closed during it twice. The original is kept. Tap Retry to try again."
+
+    nonisolated static func isParkedForInterruptions(_ job: DeferredPhotoJob) -> Bool {
+        job.stage == .blocked && job.failures["processing"] == interruptedJobReason
+    }
+
+    func photoJobIsParked(at directory: URL) -> Bool {
+        CaptureProcessingCrashGuard.evaluate(CaptureProcessingAttemptStore.read(in: directory)).decision == .park
+    }
+
+    /// AUDIT1113 B1: call right before the render (Multi Photo composition/merge, LUT, aperture, portrait).
+    /// Returns false when the job is parked: it is then `.blocked` with `interruptedJobReason`, its originals are
+    /// kept, and the untouched original has been offered to Photos even if the job was final-only.
+    func admitPhotoProcessingAttempt(_ job: inout DeferredPhotoJob, at directory: URL) async -> Bool {
+        let evaluation = CaptureProcessingCrashGuard.evaluate(CaptureProcessingAttemptStore.read(in: directory))
+        var fields = ["kind": "photo", "job": job.takeID, "attempts": String(evaluation.record.attempts),
+                      "interruptions": String(evaluation.record.interruptions)]
+        if evaluation.interruptedNow {
+            CameraDiagnostics.shared.record("AUDIT1113_processing_interrupted_by_process_death", fields: fields)
+        }
+        guard evaluation.decision == .park else {
+            do {
+                try CaptureProcessingAttemptStore.write(CaptureProcessingCrashGuard.begin(evaluation.record), in: directory)
+            } catch {
+                // Without the marker a crash here would not be counted; the job still runs (a full disk
+                // fails it in a way the code catches).
+                CameraDiagnostics.shared.record(error: error, event: "AUDIT1113_processing_marker_write_failed", fields: fields)
+            }
+            return true
+        }
+        var record = evaluation.record
+        if record.parkedAt == nil { record.parkedAt = Date() }
+        try? CaptureProcessingAttemptStore.write(record, in: directory)
+        // The user's only copy must not stay behind a job that will not run: a final-only job saves its original now.
+        if !job.publishesOriginalsToPhotos {
+            job.publishOriginalToPhotos = true
+            fields["original_publication_enabled"] = "true"
+        }
+        if job.saveToPhotos {
+            do {
+                _ = try await saveOriginals(&job, at: directory)
+                job.failures.removeValue(forKey: "originalSave")
+            } catch {
+                if !(error is CancellationError) { job.failures["originalSave"] = String(describing: error) }
+                fields["original_save_error"] = String(describing: error)
+            }
+        }
+        job.stage = .blocked
+        job.failures["processing"] = Self.interruptedJobReason
+        try? Self.persist(job, at: directory)
+        fields["originals_saved"] = String(!job.originalKeys.isEmpty
+            && job.originalKeys.allSatisfy { job.originalPhotoLibraryIdentifiers[$0] != nil })
+        CameraDiagnostics.shared.record("AUDIT1113_processing_job_parked", fields: fields)
+        return false
+    }
+
+    /// AUDIT1113 B1: the render ended in a way the code caught (success, error, cancellation).
+    func finishPhotoProcessingAttempt(at directory: URL) {
+        let record = CaptureProcessingAttemptStore.read(in: directory)
+        guard record.inFlightLaunchID != nil else { return }
+        try? CaptureProcessingAttemptStore.write(CaptureProcessingCrashGuard.finish(record), in: directory)
+    }
+
+    /// AUDIT1113 B1: a manual Retry/Start resets the counter.
+    func resetPhotoProcessingAttempts(at directory: URL, takeID: String) {
+        let url = CaptureProcessingAttemptStore.url(in: directory)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let record = CaptureProcessingAttemptStore.read(in: directory)
+        CaptureProcessingAttemptStore.remove(in: directory)
+        CameraDiagnostics.shared.record("AUDIT1113_processing_attempts_reset", fields: [
+            "kind": "photo", "job": takeID, "interruptions": String(record.interruptions)])
     }
 }

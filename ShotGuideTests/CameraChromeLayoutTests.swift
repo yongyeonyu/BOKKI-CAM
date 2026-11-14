@@ -59,6 +59,113 @@ final class CameraChromeLayoutTests: XCTestCase {
         }
     }
 
+    /// AUDIT1113 (C2): with no notch/Island ear (inset 0: iPhone SE, iPad compatibility mode) the status + settings
+    /// capsule and the save-format capsule are drawn on screen in their own row, at least 44 pt tall, and the
+    /// action row starts below that row.
+    func testCapsulesGetOwnRowWithoutTopInset() async throws {
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .photo
+        let placement = CameraTopChromePlacement.resolve(topInset: 0)
+        try await withMountedView(CameraControlsView(mode: .constant(.photo), settings: .constant(settings),
+            isRecording: .constant(false), isExpanded: .constant(false),
+            topChromePlacement: placement).ignoresSafeArea()) { host in
+            let image = renderedSnapshot(host.view)
+            attach(image, readback: "own capsule row", name: "AUDIT1113-own-row")
+            let pixels = try Raster(image)
+            let rowHeight = placement.addedChromeHeight
+            let trailing = try XCTUnwrap(pixels.darkBounds(in:
+                CGRect(x: CGFloat(pixels.width) - 170, y: 0, width: 170, height: rowHeight - 2)))
+            let leading = try XCTUnwrap(pixels.darkBounds(in: CGRect(x: 0, y: 0, width: 120, height: rowHeight - 2)))
+            let actionRow = try XCTUnwrap(pixels.darkBounds(in:
+                CGRect(x: 0, y: rowHeight - 2, width: CGFloat(pixels.width), height: 60)))
+            attach(image, readback: "trailing=\(trailing);leading=\(leading);actionRow=\(actionRow)",
+                   name: "AUDIT1113-own-row-pixels")
+            for capsule in [trailing, leading] {
+                XCTAssertGreaterThanOrEqual(capsule.minY, 0)
+                XCTAssertEqual(capsule.height, BokkiHitTarget.minimum, accuracy: 2)
+            }
+            // Same order as the lifted layout: format on the left, status + settings on the right.
+            XCTAssertLessThan(leading.maxX, trailing.minX)
+            XCTAssertEqual(leading.minX, CameraUIControlMetrics.topBarOuterMargin, accuracy: 1)
+            XCTAssertEqual(CGFloat(pixels.width) - trailing.maxX, CameraUIControlMetrics.topBarOuterMargin, accuracy: 1)
+            XCTAssertEqual(actionRow.minY, rowHeight, accuracy: 2)
+            XCTAssertEqual(actionRow.height, CameraUIControlMetrics.topActionRowHeight, accuracy: 2)
+        }
+    }
+
+    /// AUDIT1113 (C2): chrome frames for a simulated screen with the given insets, in screen points.
+    /// With 44 / 34 (iPhone 11 Pro) every value must equal the code before AUDIT1113; with 0 / 0 (iPhone SE)
+    /// the capsules take their own row and the bottom group is lifted so the shutter ends on screen.
+    func testChromeFramesForTopAndBottomInsets() async throws {
+        final class Frames { var topBar = CGRect.null; var lensStrip = CGRect.null }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let screen = scene.screen.bounds.size
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .photo
+        for (top, bottom) in [(CGFloat(44), CGFloat(34)), (0, 0)] {
+            let frames = Frames()
+            let canvas = CGSize(width: screen.width, height: screen.height - top - bottom)
+            let lift = CameraBottomControlsLift.lift(bottomInset: bottom)
+            let placement = CameraTopChromePlacement.resolve(topInset: top)
+            let view = ZStack(alignment: .topLeading) {
+                Color(white: 0.7)
+                CameraControlsView(mode: .constant(.photo), settings: .constant(settings),
+                    isRecording: .constant(false), isExpanded: .constant(false), layoutSize: canvas,
+                    topChromePlacement: placement, bottomControlsLift: lift,
+                    onLensStripFrameChanged: { frames.lensStrip = $0 },
+                    onTopBarFrameChanged: { frames.topBar = $0 })
+                    .frame(width: canvas.width, height: canvas.height)
+                    .padding(.top, top)
+            }
+            .frame(width: screen.width, height: screen.height, alignment: .topLeading)
+            .coordinateSpace(name: SensorPreviewMenuLayout.coordinateSpace)
+            .ignoresSafeArea()
+            try await withMountedView(view) { host in
+                let image = renderedSnapshot(host.view)
+                let pixels = try Raster(image)
+                let canvasBottom = top + canvas.height
+                // Shutter: the photo shutter's 68 pt white disc shares the 82 pt ring's centre.
+                let expectedCenter = canvasBottom - 27 - lift
+                let shutter = try XCTUnwrap(pixels.whiteBounds(in: CGRect(x: screen.width / 2 - 8,
+                    y: expectedCenter - 45, width: 16, height: 90)))
+                let ring = CGRect(x: screen.width / 2 - 41, y: shutter.midY - 41, width: 82, height: 82)
+                attach(image, readback: "top=\(top);bottom=\(bottom);topBar=\(frames.topBar);"
+                    + "lensStrip=\(frames.lensStrip);shutterDisc=\(shutter);ring=\(ring)",
+                    name: "AUDIT1113-chrome-\(Int(top))-\(Int(bottom))")
+                XCTAssertEqual(shutter.height, CameraUIControlMetrics.photoShutterInnerDiameter, accuracy: 2)
+                XCTAssertEqual(shutter.midY, expectedCenter, accuracy: 2)
+                // Fully on screen (with a home indicator the ring may use the indicator band, as before).
+                XCTAssertLessThanOrEqual(ring.maxY, screen.height)
+                // Lens strip as reported to the preview layout (`onLensStripFrameChanged`, read by
+                // `singlePreviewViewport` and the QR chip). Derivation from the pre-AUDIT1113 code (HEAD):
+                // `bottomControls` is a VStack(spacing: 16) of lensStrip (50) + rail (160) = 226 pt in a 218 pt
+                // frame at the canvas bottom, so it starts 4 pt above the frame: canvasBottom - 222. The group's
+                // `.offset(y: 57 + 14)` is reflected (canvasBottom - 151); the strip's own `.offset(y: 12)` sits
+                // before `onGeometryChange` in the same chain and is NOT reflected. iPhone 11 Pro: 44 + 734 - 151
+                // = 627 (unchanged by AUDIT1113: lift 0).
+                XCTAssertEqual(frames.lensStrip.minY, canvasBottom - 151 - lift, accuracy: 1)
+                XCTAssertEqual(frames.lensStrip.height, 50, accuracy: 1)
+                // Drawn strip = reported frame + its own 12 pt offset (a render translation). Observed through the
+                // selected zoom label, drawn in yellow at the centre of its 42 pt button, i.e. the strip's centre.
+                let selectedZoom = try XCTUnwrap(pixels.yellowBounds(in: CGRect(x: 0, y: frames.lensStrip.minY,
+                    width: screen.width, height: 80)))
+                XCTAssertEqual(selectedZoom.midY, frames.lensStrip.midY + 12, accuracy: 3)
+                XCTAssertEqual(frames.topBar.minY, top, accuracy: 1)
+                XCTAssertEqual(frames.topBar.height, 60 + placement.addedChromeHeight, accuracy: 1)
+                if top == 44 {
+                    // Pre-AUDIT1113 values (iPhone 11 Pro): no own row, no lift; shutter ring 20 pt above the screen
+                    // edge (ends at canvas bottom + 14), lens strip reported at canvas bottom - 151 and drawn at
+                    // - 139, top bar 60 pt. On the iPhone 11 Pro screen: shutter 710..792, strip 627 / 639, bar 44..104.
+                    XCTAssertEqual(placement.addedChromeHeight, 0)
+                    XCTAssertEqual(lift, 0)
+                    XCTAssertEqual(ring.maxY, canvasBottom + 14, accuracy: 2)
+                } else {
+                    XCTAssertEqual(ring.maxY, screen.height - CameraBottomControlsLift.minimumClearance, accuracy: 2)
+                }
+            }
+        }
+    }
+
     /// AIRIPH1107: a take that records AirPods and the iPhone microphone as separate tracks shows both cards.
     func testAirPodsTakeShowsIPhoneTrackCard() {
         func card(_ id: String, _ label: String) -> AudioWaveformSnapshot {
@@ -183,6 +290,32 @@ final class CameraChromeLayoutTests: XCTestCase {
                 for x in max(0, Int(roi.minX))..<min(width, Int(roi.maxX)) {
                     let i = (y * width + x) * 4
                     if max(rgba[i], rgba[i + 1], rgba[i + 2]) < 150 { xs.append(x); ys.append(y) }
+                }
+            }
+            guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return nil }
+            return CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
+        }
+
+        /// AUDIT1113: bounds of the yellow (selected) text, e.g. the selected zoom label.
+        func yellowBounds(in roi: CGRect) -> CGRect? {
+            var xs: [Int] = []; var ys: [Int] = []
+            for y in max(0, Int(roi.minY))..<min(height, Int(roi.maxY)) {
+                for x in max(0, Int(roi.minX))..<min(width, Int(roi.maxX)) {
+                    let i = (y * width + x) * 4
+                    if rgba[i] > 200, rgba[i + 1] > 170, rgba[i + 2] < 90 { xs.append(x); ys.append(y) }
+                }
+            }
+            guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return nil }
+            return CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
+        }
+
+        /// AUDIT1113: bounds of near-pure white pixels (the photo shutter's disc), ignoring dimmed white text.
+        func whiteBounds(in roi: CGRect) -> CGRect? {
+            var xs: [Int] = []; var ys: [Int] = []
+            for y in max(0, Int(roi.minY))..<min(height, Int(roi.maxY)) {
+                for x in max(0, Int(roi.minX))..<min(width, Int(roi.maxX)) {
+                    let i = (y * width + x) * 4
+                    if min(rgba[i], rgba[i + 1], rgba[i + 2]) >= 250 { xs.append(x); ys.append(y) }
                 }
             }
             guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return nil }

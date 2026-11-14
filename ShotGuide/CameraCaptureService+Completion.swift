@@ -83,27 +83,84 @@ extension CameraCaptureService {
             "in_flight": String(photoRequests.count), "session_running": String(session.isRunning),
             "session_interrupted": String(session.isInterrupted)
         ])
-        completePhotoCapture(
-            .failure(CaptureError.captureFailed("Photo capture processing timed out.")), id: id
+        endPhotoRequestEarly(
+            id: id, reason: .timedOut,
+            error: CaptureError.captureFailed("Photo capture processing timed out.")
         )
     }
 
     func cancelPhotoCapture(id: Int64) {
         guard photoRequests[id] != nil else { return }
         CameraDiagnostics.shared.record("photo_capture_cancelled", fields: ["request_id": String(id)])
-        completePhotoCapture(.failure(CaptureError.cancelled), id: id)
+        endPhotoRequestEarly(id: id, reason: .taskCancelled, error: CaptureError.cancelled)
+    }
+
+    /// AUDIT1113 (A4): report the shot as ended now, but keep listening for its photo; bytes that still
+    /// arrive are saved (`LatePhotoDeliveryPolicy`). The delegate is released after 2 minutes.
+    func endPhotoRequestEarly(id: Int64, reason: LatePhotoDeliveryPolicy.EndReason, error: Error) {
+        guard let request = photoRequests[id] else { return }
+        endedPhotoRequests[id] = EndedPhotoRequest(
+            delegate: request.delegate, reason: reason, savesLateDelivery: request.savesLateDelivery)
+        completePhotoCapture(.failure(error), id: id)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(120))
+            await self?.forgetEndedPhotoRequest(id: id)
+        }
+    }
+
+    private func forgetEndedPhotoRequest(id: Int64) {
+        guard endedPhotoRequests.removeValue(forKey: id) != nil else { return }
+        CameraDiagnostics.shared.record("photo_capture_late_delivery_window_closed", fields: [
+            "audit": "AUDIT1113", "request_id": String(id)
+        ])
     }
 
     func completePhotoCapture(_ result: Result<CaptureResult, Error>, id: Int64) {
         guard let request = photoRequests.removeValue(forKey: id) else {
             // IP11NIGHT1101: the camera answered after this shot was already reported as failed.
+            let ended = endedPhotoRequests.removeValue(forKey: id)
+            let late = try? result.get()
+            let saves = ended.map {
+                $0.savesLateDelivery
+                    && LatePhotoDeliveryPolicy.savesLateDelivery(endReason: $0.reason, hasPhotoData: late?.data != nil)
+            } ?? false
             CameraDiagnostics.shared.record("photo_capture_late_delivery", fields: [
-                "request_id": String(id), "succeeded": String((try? result.get()) != nil)
+                "request_id": String(id), "succeeded": String(late != nil),
+                "end_reason": ended?.reason.rawValue ?? "unknown",
+                "saved": String(saves), "audit": "AUDIT1113"
             ])
+            if saves, let late { saveLatePhoto(late, id: id) }
             return
         }
         request.timeout.cancel()
         request.continuation.resume(with: result)
+    }
+
+    /// AUDIT1113 (A4): the shot was already reported as failed, so its photo is saved as an extra
+    /// asset through the same durable path as every shot (stage + journal, then the Photos commit; a
+    /// commit that fails is resumed by `resumeAuthorizedPhotoLibraryRecovery`). Look/effects that were
+    /// to be baked are not applied: the native photo is what the camera delivered.
+    private func saveLatePhoto(_ late: CaptureResult, id: Int64) {
+        guard let data = late.data else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let handle = try await self.stagePhotoToLibrary(
+                    data, pairedVideoURL: late.pairedVideoURL,
+                    isDeferredProxy: late.metadata["resourceType"] == "photoProxy",
+                    metadataSnapshot: nil
+                )
+                let identifier = try await self.commitPhotoSave(handle)
+                CameraDiagnostics.shared.record("photo_capture_late_delivery_saved", fields: [
+                    "audit": "AUDIT1113", "request_id": String(id), "asset_saved": String(!identifier.isEmpty)
+                ])
+                CameraUserNotice.post("A delayed photo was saved.")
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "photo_capture_late_delivery_save_failed", fields: [
+                    "audit": "AUDIT1113", "request_id": String(id)
+                ])
+            }
+        }
     }
 
     /// SHUTFREE1101: a session change must not cut off photos still being processed.

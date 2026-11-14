@@ -58,7 +58,7 @@ let package = Package(
                 "PhotoQRCodePayload.swift", "CameraPerformanceStatistics.swift", "PhotoLibraryRefreshCoordinator.swift",
                 "RideHUDTimestampFormatter.swift", "CameraSessionLogExporter.swift",
                 "CaptureProcessingRetryState.swift", "CaptureCompletionCache.swift", "VideoArrivalCadence.swift",
-                "RegularVideoFramePacing.swift"
+                "RegularVideoFramePacing.swift", "PartialCaptureDeliveryPolicy.swift"
             ],
             resources: [.copy("ThirdPartyNotices.txt")]
         ),
@@ -107,7 +107,9 @@ let package = Package(
                 "CameraCore",
                 "CameraHardwareKit",
                 "MultiCameraRecordingPolicy",
-                .product(name: "CameraContracts", package: "CameraContracts")
+                .product(name: "CameraContracts", package: "CameraContracts"),
+                // AUDIT1113 (B2): AudioWriterSettingsResolver.
+                .product(name: "CameraMediaProcessing", package: "CameraQualityKit")
             ]
         ),
         .target(

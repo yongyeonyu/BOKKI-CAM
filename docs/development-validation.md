@@ -124,6 +124,48 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 
 `devicectl device copy from`은 큰 파일을 중간에 실패합니다(20 MB 파일이 약 5 MB에서 멈춤). `--username`을 받지 않습니다. `device info files`는 `--username mobile`과 `--subdirectory`를 받으며, Wi-Fi 연결에서는 앱 전체 목록에 몇 분 걸리므로 폴더를 지정합니다.
 
+## Light 효과 (GLOW1114·STAR1114)
+
+설정은 `camera.photo.light.*` 기본값이라 실행 인자로 바로 켭니다(숫자는 글자로 넘겨도 읽음). 모드는 `off|glow|starlight`.
+
+```bash
+# Glow 켜고 촬영 프로브 (각도 270 = 아래로)
+xcrun devicectl device process launch --device <ID> --terminate-existing com.taption.shotguide -- \
+  -camera.mode photo -camera.photo.light.mode glow \
+  -camera.photo.light.glow.angle 270 -camera.photo.light.glow.length 0.5 -camera.photo.light.glow.intensity 0.6
+# Starlight
+... -camera.photo.light.mode starlight -camera.photo.light.star.points 6 \
+  -camera.photo.light.star.length 0.18 -camera.photo.light.star.intensity 0.6
+# 패널 화면 확인(디버그 빌드, 촬영 없음) 뒤 devicectl device capture screenshot
+... -ShotGuideUITestNoPreferencePersistence -camera.mode photo -camera.photo.light.mode glow -ShotGuideUITestLightPanel
+```
+
+- 로그: 저장된 사진마다 `light_effect_applied`(`light_mode`, `angle`/`points`, `length`, `intensity`, `render_ms`, `pixel_width`/`pixel_height`, `orientation`, `output`=`single`|`lens_<role>`|`merge_<fov>`, `with_look`). 실패는 `light_effect_failed`(사진은 효과 없이 저장). 패널은 `light_panel_still_ready`(`origin` preview|reference, `frame_requested`).
+- 저장본: 메타데이터에 `lightEffect*` 필드. 효과를 끈 사진에는 없어야 합니다. 방향은 "저장본 받아서 방향 확인"처럼 받아서 똑바로 세워 봅니다.
+- 호스트: `cd Packages/CameraQualityKit && swift test --filter CameraLightEffectTests`, `cd Packages/CameraLUTKit && swift test --filter 'CameraLightStreakTests|CameraStarlightTests'`. 앱 테스트는 `ShotGuideTests/PhotoLightEffectTests`.
+
+### 영상 Light (LIGHTVID1114)
+
+같은 설정(`camera.photo.light.*`)을 Video 모드의 일반 촬영에 건다. 대상: Video 모드, Horizon Lock 끔, 타임랩스 아님, ProRes 아님,
+30fps 이하(`-camera.video.light.maxFrameRate <fps>`로 측정용 변경), LUT가 없거나 촬영 중 적용되는 LUT. 이 조건이면 촬영이
+데이터 출력 writer 경로(`shared_video_data_movie_started`)로 가고 `LiveLightTrailRenderer`(Metal, 짧은 변 360px 작업본)가 프레임마다 그린다.
+화면(뷰파인더)도 같은 렌더러로 그린다: Light가 켜지면 프레임 경로(`preview_source`=`data_output`)로 바뀌고, 그려진 화면 위에
+빛줄기를 덧그린다(SDR 화면만; HDR 화면은 그리지 않음).
+
+```bash
+xcrun devicectl device process launch --device <ID> --terminate-existing com.taption.shotguide -- \
+  -ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestNoPreferencePersistence \
+  -ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingSeconds 8 -camera.photo.light.mode glow
+```
+
+- 로그: `light_video_take_started`(`drawn`=true, `width`/`height`, `rotation`, `with_look`), `light_video_take_finished`(`lit`, `unlit`).
+  통과: `unlit`=0, `recording_track_readback`의 `measured_frame_rate`가 설정값, `video_sample_count`가 길이×fps와 맞음.
+- 기기 테스트: `Scripts/run_device_unit_tests.sh <ID> -only-testing:ShotGuideTests/PhotoLightEffectTests` — 방향(오른쪽·위·돌린 화면)과
+  프레임당 시간(`LIGHTVIDEOCOST metal …`, 비교용 Core Image 경로는 `LIGHTVIDEOCOST …`)을 출력한다.
+- iPhone 11 Pro 실측(11/14): Metal 1080p Glow 2.6ms · Starlight 4갈래 5.5ms · 8갈래 9.3ms, 4K Glow 4.6ms · 4갈래 8.1ms · 8갈래 13.7ms.
+  화면 표시를 켠 상태로 3024×4032 30fps 8초씩: Glow 3회, Starlight 8갈래 3회 모두 `unlit` 0, 30.000fps, 프레임 수 일치.
+- 화면 확인: `-ShotGuideUITestNoPreferencePersistence -camera.mode video -camera.photo.light.mode glow` 실행 뒤 `devicectl device capture screenshot`.
+
 ## HUD·Dual Aspect 비트레이트 확인
 
 프로브에는 이 촬영이 없어 최신 빌드로 직접 찍은 뒤 `-ShotGuideUITestLogTail`로 로그를 가져옵니다.

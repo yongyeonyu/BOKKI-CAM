@@ -251,7 +251,8 @@ final class HorizonLockRecorderTests: XCTestCase {
         XCTAssertEqual(recorder.readback.writtenVideoFrames, 1)
     }
 
-    func testVIDHZ913A1IncludeAudioOnReportsMissingAudio() async throws {
+    // AUDIT1113 (A4): a take with video but no audio (microphone route died) is a saved, silent take.
+    func testAUDIT1113IncludeAudioOnWithoutAudioSavesSilentTake() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("missing-audio.mov")
@@ -267,17 +268,14 @@ final class HorizonLockRecorderTests: XCTestCase {
             presentationTimeStamp: .zero
         ))
 
-        do {
-            _ = try await recorder.finish()
-            XCTFail("missing audio must be reported")
-        } catch let error as HorizonLockRecorderError {
-            XCTAssertEqual(error.errorDescription, HorizonLockRecorderError.missingAudio.errorDescription)
-            // RVWAP1015A: missing audio is an error, but its recorded video
-            // bytes must remain available for recovery after finalization fails.
-            let retained = try FileManager.default.contentsOfDirectory(at: directory,
-                includingPropertiesForKeys: nil)
-            XCTAssertFalse(retained.isEmpty)
-        }
+        let finished = try await recorder.finish()
+        XCTAssertEqual(finished, url)
+        XCTAssertTrue(recorder.finishedWithoutAudio)
+        let asset = AVURLAsset(url: finished)
+        let isPlayable = try await asset.load(.isPlayable)
+        XCTAssertTrue(isPlayable)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(videoTracks.count, 1)
     }
 
     func testRVWAP1015AHorizonVideoBudgetFailsInsteadOfReportingDroppedFramesAsSuccess() async throws {
@@ -1003,6 +1001,24 @@ extension HorizonLockRecorderTests {
         _ = try await sink.finish()
         XCTAssertEqual(recorder.times.count, 5)
         for (index, value) in recorder.times.enumerated() { XCTAssertEqual(value, Double(index) / 30, accuracy: 0.000001) }
+        XCTAssertTrue(recorder.finished)
+    }
+
+    // AUDIT1113 (A4): a source pause longer than the 1 s pacing limit stays a gap; the take is saved.
+    func testAUDIT1113BufferedPacingKeepsLongGapAndSavesTake() async throws {
+        let pixels = try makePixelBuffer(width: 64, height: 64)
+        let first = try makeVideoSample(pixelBuffer: pixels, presentationTimeStamp: .zero)
+        let afterGap = try makeVideoSample(pixelBuffer: pixels, presentationTimeStamp: CMTime(value: 90, timescale: 30))
+        let recorder = OISBlockedRecorder()
+        recorder.release.signal()
+        let sink = try BufferedMovieMediaSink(recorder: recorder, format: try XCTUnwrap(CMSampleBufferGetFormatDescription(first)),
+            width: 64, height: 64, maximumVideoBuffers: 2, frameRate: 30, minimumSourceSeconds: 0)
+        sink.appendVideo(first)
+        sink.appendVideo(afterGap)
+        _ = try await sink.finish()
+        XCTAssertEqual(recorder.times.count, 2, "no held copies are synthesized across a long gap")
+        XCTAssertEqual(recorder.times.last ?? 0, 3, accuracy: 0.000001)
+        XCTAssertEqual(sink.completedPacingMetadata["keptSourceGapCount"], "1")
         XCTAssertTrue(recorder.finished)
     }
 }

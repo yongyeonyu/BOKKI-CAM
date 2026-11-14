@@ -128,7 +128,9 @@ extension GuideEditorView {
         camera.stop()
     }
 
-    func cameraControlsSurface(isPortrait: Bool, canvasSize: CGSize) -> some View {
+    func cameraControlsSurface(isPortrait: Bool, canvasSize: CGSize,
+                               topChromePlacement: CameraTopChromePlacement,
+                               bottomControlsLift: CGFloat) -> some View {
         CameraControlsView(
             mode: modeBinding,
             settings: settingsBinding,
@@ -148,6 +150,8 @@ extension GuideEditorView {
                 ? !(camera.horizonLockActivationOrientation ?? camera.cameraOrientationState.interfaceOrientation).isLandscape
                 : isPortrait,
             layoutSize: canvasSize,
+            topChromePlacement: topChromePlacement,
+            bottomControlsLift: bottomControlsLift,
             contentRotationDegrees: cameraContentRotationDegrees,
             recentThumbnail: camera.recentThumbnail.map(Image.init(uiImage:)),
             recentResult: camera.recentResult,

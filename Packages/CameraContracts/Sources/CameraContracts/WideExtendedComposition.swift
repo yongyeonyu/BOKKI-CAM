@@ -34,7 +34,33 @@ public struct WideExtendedCanvas: Codable, Equatable, Sendable {
 public enum WideExtendedCompositionPolicy {
     public static let requiredRoles: [MultiCameraRole] = [.backWide, .backUltraWide]
     /// Only memory limits the output; 64 MP is the agreed ceiling.
-    public static let maximumOutputPixels: Int64 = 64_000_000
+    public static let ceilingOutputPixels: Int64 = 64_000_000
+    /// AUDIT1113 (B3): the largest merge this phone makes, by its memory class; the plan (`request`), the
+    /// preview and the render all read it, so they agree. Above it the existing proportional down-scale
+    /// applies: the wide is then resampled too (it no longer keeps its native pixels) and `applied_scale`
+    /// in `wide_extended_composition_completed` drops below 1.
+    public static let maximumOutputPixels: Int64 = maximumOutputPixels(
+        physicalMemory: ProcessInfo.processInfo.physicalMemory
+    )
+
+    /// AUDIT1113: memory class from `ProcessInfo.physicalMemory` (a phone reports a little less than its
+    /// nominal size: a 4 GB iPhone 11 Pro about 3.7 GiB). Classes: < 3.5 GiB = 3 GB, < 5 GiB = 4 GB,
+    /// < 7 GiB = 6 GB, the rest 8 GB and up.
+    /// - 4 GB: 52 MP. Keeps the wide at native pixels for both ratios a 12 MP iPhone 11 Pro / Pro Max uses
+    ///   (measured 1.93 → 7781x5836 = 45.4 MP; fields of view 2.065 → 8326x6244 = 52.0 MP). The full-resolution
+    ///   brightness map this merge used to build already completed a 52 MP merge on an iPhone 11 Pro (11/12);
+    ///   the merge now peaks at about a ninth of that on a Mac (AUDIT1113 benchmark). Larger canvases on
+    ///   this class come only from the user's size correction and are scaled down.
+    /// - 3 GB: 36 MP, the same per gigabyte; no phone of this class has an ultra-wide today.
+    /// - 6 GB and more: the 64 MP ceiling, unchanged.
+    public static func maximumOutputPixels(physicalMemory: UInt64) -> Int64 {
+        let gibibytes = Double(physicalMemory) / 1_073_741_824
+        switch gibibytes {
+        case ..<3.5: return 36_000_000
+        case ..<5: return 52_000_000
+        default: return ceilingOutputPixels
+        }
+    }
     /// Two rear lenses do not need the 50 ms three-lens rule; the measured skew is recorded. iPhone 11 Pro takes its
     /// lenses in turn and measured 895 ms between the two (11/12); the user chose to allow that phone, knowing a
     /// moving subject can break at the seam, so the limit is 1.5 s.
@@ -61,6 +87,9 @@ public enum WideExtendedCompositionPolicy {
 
     /// wideZoom / ultraWideZoom. Falls back to the baseline 2.0 when a lens is
     /// missing from the profile, so the merge works without measured calibration.
+    /// DEVCAL1113 order: the phone's own reading in the profile (`deviceLens`: live, else stored) →
+    /// `measuredZoomRatios` for the model → the formats' fields of view → 2.0. The user's `scale`
+    /// multiplies whichever was chosen.
     public static func zoomRatio(
         calibration: MultiPhotoCalibrationProfile?,
         deviceModel: String = currentDeviceModel
@@ -75,6 +104,9 @@ public enum WideExtendedCompositionPolicy {
         calibration: MultiPhotoCalibrationProfile?,
         deviceModel: String
     ) -> Double {
+        // DEVCAL1113: this phone's own reading (live, or the last one stored) comes first; every unit is
+        // calibrated separately. Without one the results are what they were.
+        if let device = calibration?.deviceLens?.zoomRatio { return device }
         // ZOOMMEAS1113: a ratio measured from this model's own photos beats the one worked out from the
         // formats' fields of view.
         if let measured = measuredZoomRatios[deviceModel], zoomRatioRange.contains(measured) { return measured }

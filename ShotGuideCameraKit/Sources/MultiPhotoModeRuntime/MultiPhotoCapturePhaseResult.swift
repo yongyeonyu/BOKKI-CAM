@@ -19,63 +19,13 @@ struct CapturedPhoto: Sendable {
     var calibrationSample: LensCalibrationSample?
 }
 
-final class CapturePhaseCoordinator: @unchecked Sendable {
-    private let lock = NSLock()
-    private let expectedCount: Int
-    private let maxBytes: Int
-    private let completion: (Result<[CapturedPhoto], Error>) -> Void
-    private var results: [CapturedPhoto] = []
-    private var totalBytes = 0
-    private var isComplete = false
-
-    init(expectedCount: Int, maxBytes: Int, completion: @escaping (Result<[CapturedPhoto], Error>) -> Void) {
-        self.expectedCount = expectedCount
-        self.maxBytes = maxBytes
-        self.completion = completion
-    }
-
-    func receive(_ result: Result<CapturedPhoto, Error>) {
-        lock.lock()
-        guard !isComplete else {
-            lock.unlock()
-            return
-        }
-        switch result {
-        case .failure(let error):
-            isComplete = true
-            lock.unlock()
-            completion(.failure(error))
-        case .success(let photo):
-            totalBytes += photo.data.count
-            guard totalBytes <= maxBytes else {
-                isComplete = true
-                lock.unlock()
-                completion(.failure(MultiPhotoCaptureError.memoryLimitExceeded))
-                return
-            }
-            results.append(photo)
-            if results.count == expectedCount {
-                isComplete = true
-                let completed = results
-                lock.unlock()
-                completion(.success(completed))
-            } else {
-                lock.unlock()
-            }
-        }
-    }
-
-    func cancel(with error: Error) {
-        lock.lock()
-        guard !isComplete else {
-            lock.unlock()
-            return
-        }
-        isComplete = true
-        lock.unlock()
-        completion(.failure(error))
-    }
+extension CapturedPhoto: MultiPhotoPhaseItem {
+    var byteCount: Int { data.count }
 }
+
+/// AUDIT1113 (A4): the phase keeps the photos it received and reports failed lenses per role
+/// (`MultiPhotoPhaseCollector`); it no longer fails as a whole on the first lens error.
+typealias CapturePhaseCoordinator = MultiPhotoPhaseCollector<CapturedPhoto>
 
 final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     private let lock = NSLock()
@@ -138,7 +88,8 @@ final class MultiPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         didComplete = true
         let result: Result<CapturedPhoto, Error>
         if let error = error ?? processingError {
-            result = .failure(MultiPhotoCaptureError.captureFailed(error.localizedDescription))
+            // AUDIT1113 (D4): keep the AVFoundation domain/code (-11819 is retried once).
+            result = .failure(MultiPhotoCaptureError.lensFailure(role: role, error: error))
         } else if let data {
             result = .success(CapturedPhoto(
                 role: role,

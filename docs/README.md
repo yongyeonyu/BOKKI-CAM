@@ -9,6 +9,7 @@
 | [decisions-1107.md](decisions-1107.md) | 2026-11-07·11-08 사용자 결정과 남은 구현 |
 | [code-review-1107.md](code-review-1107.md) | 옛 코드 리뷰 140건 중 아직 남은 결함 |
 | [code-review-1111.md](code-review-1111.md) | 2026-11-11 전체 리뷰에서 남은 결함·최적화·보안 항목 |
+| [audit-2026-11-13.md](audit-2026-11-13.md) | 2026-11-13 유료 출시 전 전체 점검: 충돌·저장·기기 호환·심사·기능, 고칠 것의 심각도순 목록 |
 | [development-validation.md](development-validation.md) | 빌드·설치·로그·테스트 명령, 기기 ID, 프로브, 저장본 확인, 함정 |
 | [testing-plan.md](testing-plan.md) | 테스트 계층, 기기 매트릭스, 릴리스 게이트 |
 | [testflight-automation.md](testflight-automation.md) | TestFlight 자동 빌드업 절차와 함정 |

@@ -70,7 +70,9 @@ extension GuideEditorView {
                         softwareApertureFNumber: camera.activeSoftwareApertureFNumber,
                         fillsBounds: true,
                         coordinateConverter: camera.previewCoordinateConverter,
-                        onRendererFailure: camera.reportLUTPreviewFailure
+                        onRendererFailure: camera.reportLUTPreviewFailure,
+                        lightEffect: camera.viewfinderLightEffect,
+                        lightTurnDegrees: camera.viewfinderLightTurnDegrees
                     )
                 } else {
                     CameraPreview(
@@ -1029,7 +1031,15 @@ extension GuideEditorView {
                                 onImport: camera.importLUT,
                                 onDone: closeSettingsPanels,
                                 isUsable: camera.lookAppliesInCurrentMode,   // VIDLIVE1112
-                                isVideoCapable: camera.lookWorksInVideo   // VIDSTYLE1112
+                                isVideoCapable: camera.lookWorksInVideo,   // VIDSTYLE1112
+                                // GLOW1114: the one Light entry; its panel is a page of the picker.
+                                lightEntry: CameraLightPickerEntry(
+                                    mode: camera.photoLightEffect.mode,
+                                    available: camera.lightEffectAvailable,
+                                    isOpen: Binding(get: { camera.isLightPanelOpen },
+                                                    set: { camera.setLightPanelOpen($0) }),
+                                    panel: CameraLightEffectPanel(camera: camera, onDone: closeSettingsPanels)
+                                )
                             )
                         }
                     }

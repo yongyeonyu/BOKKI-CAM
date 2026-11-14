@@ -221,6 +221,9 @@ actor DualAspectLensCaptureService {
         do {
             let raw = try await runtime.stopRecording()
             let recording = raw.recording
+            // AUDIT1113 (A4): one output ended early while the other kept recording; both are saved.
+            MultiCamCaptureService.noticePartialSides(
+                recording.partialSideReasons, alignmentSkipped: recording.alignmentSkippedReasons)
             if deferPostProcessing {
                 let appliedConfiguration = raw.appliedConfiguration.map(Self.appReadback(from:))
                 let manifest = DualCaptureSyncManifest(

@@ -9,6 +9,16 @@ import StillModes
 import UniformTypeIdentifiers
 import CameraQualityRender
 
+/// AUDIT1113 (D4): the shot failed because iOS restarted its media services (AVError -11819).
+/// `wasExposed` says whether the sensor exposure had already happened (`didCapturePhotoFor`):
+/// an unexposed shot is taken again once after the camera graph comes back.
+struct PhotoCaptureMediaServicesResetError: LocalizedError, Sendable {
+    let wasExposed: Bool
+    let message: String
+
+    var errorDescription: String? { "Capture failed: \(message)" }
+}
+
 // RFC0181006: native photo result assembly; CameraCaptureService owns its lifetime.
 final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     private let settings: ShotGuideCaptureSettings
@@ -29,6 +39,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     private var processingError: Error?
     private var livePhotoMovieError: Error?
     private var didComplete = false
+    private var didExpose = false
 
     init(
         settings: ShotGuideCaptureSettings,
@@ -51,6 +62,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
 
     func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
         Self.trace("exposed", resolvedSettings.uniqueID)
+        didExpose = true
         onCaptured?()
     }
 
@@ -196,6 +208,11 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         didComplete = true
         let stillOnly = photoData != nil && processingError == nil && livePhotoMovieError != nil
         if let error = stillOnly ? nil : (error ?? processingError ?? livePhotoMovieError) {
+            if MediaServicesResetPolicy.isMediaServicesReset(error) {
+                completion(.failure(PhotoCaptureMediaServicesResetError(
+                    wasExposed: didExpose, message: error.localizedDescription)))
+                return
+            }
             completion(.failure(CaptureError.captureFailed(error.localizedDescription)))
             return
         }

@@ -956,6 +956,9 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
     public let presentationTimestampDeltaNanoseconds: Int64
     public let hostTimestampDeltaNanoseconds: Int64
     public let orientationResolution: CameraOrientationResolution?
+    /// MERGEHZ1113: what Horizon did to this picture before it was stored; `nil` (and absent from
+    /// stored takes) when it was left as captured.
+    public let horizonLeveling: MultiPhotoHorizonLeveling?
 
     /// Kept for manifests created before the two clock domains were split.
     public var timestampDeltaNanoseconds: Int64 { hostTimestampDeltaNanoseconds }
@@ -966,6 +969,7 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
         case hostTimestampDeltaNanoseconds
         case timestampDeltaNanoseconds
         case orientationResolution
+        case horizonLeveling
     }
 
     public init(
@@ -977,7 +981,8 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
         hostTimestamp: CaptureClock? = nil,
         presentationTimestampDeltaNanoseconds: Int64,
         hostTimestampDeltaNanoseconds: Int64,
-        orientationResolution: CameraOrientationResolution? = nil
+        orientationResolution: CameraOrientationResolution? = nil,
+        horizonLeveling: MultiPhotoHorizonLeveling? = nil
     ) {
         self.id = id
         self.role = role
@@ -988,6 +993,19 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
         self.presentationTimestampDeltaNanoseconds = presentationTimestampDeltaNanoseconds
         self.hostTimestampDeltaNanoseconds = hostTimestampDeltaNanoseconds
         self.orientationResolution = orientationResolution
+        self.horizonLeveling = horizonLeveling
+    }
+
+    /// MERGEHZ1113: the same asset with what Horizon did to its picture.
+    public func withHorizonLeveling(_ leveling: MultiPhotoHorizonLeveling?) -> MultiPhotoAsset {
+        MultiPhotoAsset(
+            id: id, role: role, deviceID: deviceID, url: url,
+            captureTimestamp: captureTimestamp, hostTimestamp: hostTimestamp,
+            presentationTimestampDeltaNanoseconds: presentationTimestampDeltaNanoseconds,
+            hostTimestampDeltaNanoseconds: hostTimestampDeltaNanoseconds,
+            orientationResolution: orientationResolution,
+            horizonLeveling: leveling
+        )
     }
 
     public init(
@@ -1059,6 +1077,7 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
             CameraOrientationResolution.self,
             forKey: .orientationResolution
         )
+        horizonLeveling = try values.decodeIfPresent(MultiPhotoHorizonLeveling.self, forKey: .horizonLeveling)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1076,6 +1095,7 @@ public struct MultiPhotoAsset: Codable, Equatable, Sendable {
         try values.encode(hostTimestampDeltaNanoseconds, forKey: .hostTimestampDeltaNanoseconds)
         try values.encode(hostTimestampDeltaNanoseconds, forKey: .timestampDeltaNanoseconds)
         try values.encodeIfPresent(orientationResolution, forKey: .orientationResolution)
+        try values.encodeIfPresent(horizonLeveling, forKey: .horizonLeveling)
     }
 }
 
@@ -1086,13 +1106,49 @@ public struct MultiPhotoTake: Codable, Equatable, Sendable {
     public let plan: MultiPhotoCapturePlan
     public let commonStart: CaptureClock
     public let assets: [MultiPhotoAsset]
+    /// AUDIT1113 (A4): lenses that were requested but delivered no photo (stage "capture"), with the
+    /// reason. The take is saved with the lenses in `assets`. Empty (and absent from stored takes
+    /// written before AUDIT1113) when every lens was captured.
+    public let captureFailures: [MultiPhotoManifestError]
 
-    public init(takeID: String, plan: MultiPhotoCapturePlan, commonStart: CaptureClock, assets: [MultiPhotoAsset] = []) {
+    private enum CodingKeys: String, CodingKey {
+        case takeID, plan, commonStart, assets, captureFailures
+    }
+
+    public init(
+        takeID: String,
+        plan: MultiPhotoCapturePlan,
+        commonStart: CaptureClock,
+        assets: [MultiPhotoAsset] = [],
+        captureFailures: [MultiPhotoManifestError] = []
+    ) {
         self.takeID = takeID
         self.plan = plan
         self.commonStart = commonStart
         self.assets = assets
+        self.captureFailures = captureFailures
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        takeID = try container.decode(String.self, forKey: .takeID)
+        plan = try container.decode(MultiPhotoCapturePlan.self, forKey: .plan)
+        commonStart = try container.decode(CaptureClock.self, forKey: .commonStart)
+        assets = try container.decode([MultiPhotoAsset].self, forKey: .assets)
+        captureFailures = try container.decodeIfPresent([MultiPhotoManifestError].self, forKey: .captureFailures) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(takeID, forKey: .takeID)
+        try container.encode(plan, forKey: .plan)
+        try container.encode(commonStart, forKey: .commonStart)
+        try container.encode(assets, forKey: .assets)
+        if !captureFailures.isEmpty { try container.encode(captureFailures, forKey: .captureFailures) }
+    }
+
+    /// AUDIT1113: the requested lenses with no photo in this take.
+    public var missingRoles: [MultiCameraRole] { captureFailures.map(\.role) }
 
     public func asset(withID id: String) -> MultiPhotoAsset? {
         assets.first(where: { $0.id == id })

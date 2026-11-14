@@ -48,6 +48,11 @@ struct MultiPhotoPreview: View {
     let mergeZoomRatio: Double?
     /// MERGEADJ1113: the user's lens alignment, drawn into the merge preview.
     let mergeAdjustment: MultiPhotoMergeAdjustment
+    /// DEVCAL1113: where the wide box is drawn: `mergeAdjustment` plus the phone's own centre offset when
+    /// that is switched on. The panel keeps showing the user's own values.
+    let mergePlacementAdjustment: MultiPhotoMergeAdjustment
+    /// Called once a second while the merge preview is shown, to take the phone's latest lens reading.
+    let onMergeDeviceLensPoll: () -> Void
     /// What the ultra-wide feed is straightened with while Merge is on; `nil` = as it comes.
     let mergeUltraWideDistortion: ResolvedLensDistortion?
     /// The adjust panel is open.
@@ -105,6 +110,8 @@ struct MultiPhotoPreview: View {
         layout: MultiPhotoPreviewLayout = .rearThree,
         mergeZoomRatio: Double? = nil,
         mergeAdjustment: MultiPhotoMergeAdjustment = .identity,
+        mergePlacementAdjustment: MultiPhotoMergeAdjustment? = nil,
+        onMergeDeviceLensPoll: @escaping () -> Void = {},
         mergeUltraWideDistortion: ResolvedLensDistortion? = nil,
         isMergeAdjusting: Bool = false,
         contentRotationDegrees: Double = 0,
@@ -145,6 +152,8 @@ struct MultiPhotoPreview: View {
         self.layout = layout
         self.mergeZoomRatio = mergeZoomRatio
         self.mergeAdjustment = mergeAdjustment
+        self.mergePlacementAdjustment = mergePlacementAdjustment ?? mergeAdjustment
+        self.onMergeDeviceLensPoll = onMergeDeviceLensPoll
         self.mergeUltraWideDistortion = mergeUltraWideDistortion
         self.isMergeAdjusting = isMergeAdjusting
         self.contentRotationDegrees = contentRotationDegrees
@@ -538,7 +547,7 @@ struct MultiPhotoPreview: View {
                 ultraWideContent: content,
                 zoomRatio: zoomRatio,
                 wideAspectRatio: surfaces.sourceAspectRatios[wide],
-                adjustment: mergeAdjustment,
+                adjustment: mergePlacementAdjustment,
                 exifOrientation: mergePreviewOrientation
             )
             // MERGEZOOM1113: while the adjust panel is open the picture can be zoomed. The ultra-wide
@@ -713,6 +722,13 @@ struct MultiPhotoPreview: View {
             zoomRatio, mergeAdjustment.offsetX, mergeAdjustment.offsetY, mergeAdjustment.scale,
             mergeAdjustment.ultraWideK1Delta, String(isMergeAdjusting)
         ))
+        .task {
+            // DEVCAL1113: the phone's own lens reading follows focus; once a second is enough.
+            while !Task.isCancelled {
+                onMergeDeviceLensPoll()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
         .onAppear {
             recordPreviewEvent("multi_photo_ui_merge_layout_shown", fields: [
                 "zoom_ratio": String(format: "%.4f", zoomRatio),

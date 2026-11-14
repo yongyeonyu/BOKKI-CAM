@@ -5,6 +5,10 @@ import Foundation
 public struct RegularVideoFramePacing: Sendable {
     public enum Plan: Equatable, Sendable {
         case emit(repeatedStart: Double, repeatedCount: Int, current: Double)
+        /// AUDIT1113 (A4): the source paused for longer than `maximumGapSeconds`. The frame is
+        /// written at its own time with no held copies, so the movie keeps a gap (the player holds
+        /// the last frame) and stays aligned with the uninterrupted audio. Not a failure.
+        case resume(gapSeconds: Double, current: Double)
         case skip
         case invalid
     }
@@ -29,7 +33,12 @@ public struct RegularVideoFramePacing: Sendable {
         }
         let gap = sourceSeconds - next
         if gap < -frameDuration * 0.5 { return .skip }
-        guard gap <= maximumGapSeconds else { return .invalid }
+        if gap > maximumGapSeconds {
+            let following = sourceSeconds + frameDuration
+            guard following.isFinite, following > sourceSeconds else { return .invalid }
+            self.next = following
+            return .resume(gapSeconds: gap, current: sourceSeconds)
+        }
         let rounded = (gap / frameDuration).rounded()
         guard rounded.isFinite, rounded < Double(Int.max) else { return .invalid }
         let count = max(0, Int(rounded))

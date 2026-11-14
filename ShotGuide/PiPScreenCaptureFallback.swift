@@ -6,6 +6,7 @@ import CoreVideo
 import Foundation
 import ImageIO
 import CameraCore
+import CameraHardwareKit
 import MultiCameraModes
 import ScreenCaptureKit
 import Metal
@@ -144,6 +145,8 @@ final class PiPScreenCaptureFallback: NSObject, RealtimePiPRecordingSink, @unche
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
+    /// AUDIT1113 (B2): no valid writer setting for the microphone format; the PiP is silent.
+    private var audioSettingsUnavailable = false
     private var pixelAdaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var pendingVideo: [PendingVideo] = []
     private var pendingVideoBytes = 0
@@ -588,6 +591,8 @@ final class PiPScreenCaptureFallback: NSObject, RealtimePiPRecordingSink, @unche
         do {
             let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
             writer.metadata = metadata
+            // AUDIT1113: a killed take keeps this PiP derivative up to its last fragment.
+            RecordingMovieFragments.apply(to: writer)
             let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
                 AVVideoCodecKey: codec,
                 AVVideoWidthKey: Int(outputSize.width),
@@ -617,17 +622,17 @@ final class PiPScreenCaptureFallback: NSObject, RealtimePiPRecordingSink, @unche
                       let audioFormat = CMSampleBufferGetFormatDescription(audioSample) else {
                     failOnQueue(ScreenCaptureFailure.audioMissing); return false
                 }
-                let streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(audioFormat)?.pointee
-                let sampleRate = streamDescription?.mSampleRate ?? 48_000
-                let channels = Int(streamDescription?.mChannelsPerFrame ?? 1)
-                let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVSampleRateKey: sampleRate,
-                    AVNumberOfChannelsKey: channels,
-                    AVEncoderBitRateKey: 192_000
-                ], sourceFormatHint: audioFormat)
-                input.expectsMediaDataInRealTime = true
-                audio = input
+                // AUDIT1113 (B2): validated settings; a microphone format the encoder cannot take
+                // gives a silent PiP instead of an uncatchable exception.
+                if let settings = SafeAudioWriterSettings.resolve(
+                    sourceFormat: audioFormat, writer: writer, label: "screen_pip") {
+                    let input = AVAssetWriterInput(
+                        mediaType: .audio, outputSettings: settings, sourceFormatHint: audioFormat)
+                    input.expectsMediaDataInRealTime = true
+                    audio = input
+                } else {
+                    audioSettingsUnavailable = true
+                }
                 _ = mainAudioRouteID
             }
             guard writer.canAdd(video), audio.map({ writer.canAdd($0) }) ?? true else {
@@ -790,7 +795,7 @@ final class PiPScreenCaptureFallback: NSObject, RealtimePiPRecordingSink, @unche
                 selectedFPS: selectedFrameRate, maximumGap: maximumSelectedGap,
                 nativeStartPTS: origin, nativeEndPTS: end)
         } catch { failOnQueue(error); return }
-        if mainAudioRouteID != nil {
+        if mainAudioRouteID != nil, !audioSettingsUnavailable {
             guard appendedAudioSampleCount > 0, let audioStart = firstAudioSeconds, let audioEnd = lastAudioEndSeconds,
                   audioStart <= origin + 1.5 / selectedFrameRate,
                   audioEnd >= end - 1.5 / selectedFrameRate else {

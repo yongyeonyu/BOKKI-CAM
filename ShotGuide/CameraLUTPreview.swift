@@ -45,6 +45,10 @@ struct LUTCameraPreview: UIViewRepresentable {
     let fillsBounds: Bool
     let coordinateConverter: CameraPreviewCoordinateConverter?
     let onRendererFailure: (() -> Void)?
+    /// LIGHTVID1114: the Light effect a Video take would record, drawn on the viewfinder; nil draws none.
+    let lightEffect: CameraLightEffect?
+    /// Clockwise turn from the picture on screen to the take as it is watched.
+    let lightTurnDegrees: Int
 
     init(
         sensorDriver: CameraSensorDriver,
@@ -62,8 +66,12 @@ struct LUTCameraPreview: UIViewRepresentable {
         softwareApertureFNumber: Double? = nil,
         fillsBounds: Bool = true,
         coordinateConverter: CameraPreviewCoordinateConverter? = nil,
-        onRendererFailure: (() -> Void)? = nil
+        onRendererFailure: (() -> Void)? = nil,
+        lightEffect: CameraLightEffect? = nil,
+        lightTurnDegrees: Int = 0
     ) {
+        self.lightEffect = lightEffect
+        self.lightTurnDegrees = lightTurnDegrees
         self.sensorDriver = sensorDriver
         self.portraitLighting = portraitLighting
         self.portraitLightingIntensity = portraitLightingIntensity
@@ -111,6 +119,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             fillsBounds: fillsBounds,
             onRendererFailure: onRendererFailure
         )
+        view.setLightEffect(lightEffect, turnDegrees: lightTurnDegrees)
         view.setCoordinateConverter(coordinateConverter)
         coordinateConverter?.attach(view)
     }
@@ -208,6 +217,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         var drawable: CGSize
     }
     private var viewfinderGrader: (key: ViewfinderLUTKey, grader: LiveLUTMetalGrader)?
+    /// LIGHTVID1114: draws the Light effect over the finished viewfinder picture. Guarded by `renderLock`.
+    private var lightRenderer: LiveLightTrailRenderer?
+    private var lightRendererKey: (effect: CameraLightEffect, turn: Int)?
     private var viewfinderGraderBuilding: ViewfinderLUTKey?
     private var viewfinderGraderBuiltUptime = 0.0
     private var latestOrientation: CameraOrientationResolution?
@@ -325,6 +337,28 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// LIGHTVID1114: the effect and the turn from the screen's picture to the take as watched.
+    func setLightEffect(_ effect: CameraLightEffect?, turnDegrees: Int) {
+        renderLock.lock()
+        defer { renderLock.unlock() }
+        if let key = lightRendererKey, key.effect == effect, key.turn == turnDegrees { return }
+        guard let effect else {
+            lightRenderer = nil
+            lightRendererKey = nil
+            return
+        }
+        lightRenderer = LiveLightTrailRenderer(effect: effect, displayRotationDegrees: Double(turnDegrees))
+        lightRendererKey = (effect, turnDegrees)
+    }
+
+    /// Encodes the Light effect over the picture already drawn on `target`, before it is presented.
+    private func encodeLight(on target: MTLTexture, commandBuffer: MTLCommandBuffer) {
+        renderLock.lock()
+        let light = lightRenderer
+        renderLock.unlock()
+        _ = light?.encodeViewfinder(target: target, commandBuffer: commandBuffer)
+    }
 
     func setCoordinateConverter(_ converter: CameraPreviewCoordinateConverter?) {
         coordinateConverter = converter
@@ -1040,6 +1074,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         renderLock.lock()
         inFlightEncodeDurationMs = encodeDurationMs
         renderLock.unlock()
+        encodeLight(on: drawable.texture, commandBuffer: commandBuffer)
         commandBuffer.present(drawable)
         renderLock.lock()
         submittedFrameCount += 1
@@ -1111,6 +1146,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         inFlightEncodeDurationMs = 0
         submittedFrameCount += 1
         renderLock.unlock()
+        encodeLight(on: drawable.texture, commandBuffer: commandBuffer)
         commandBuffer.present(drawable)
         commandBuffer.addCompletedHandler { [weak self] commandBuffer in
             withExtendedLifetime(keepAlive) { self?.finishRender(commandBuffer: commandBuffer) }

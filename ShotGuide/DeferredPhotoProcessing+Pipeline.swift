@@ -35,7 +35,8 @@ extension DeferredPhotoProcessing {
         compositionRequest: MultiPhotoCompositionRequest?,
         metadataSnapshot: CaptureMetadataSnapshot?,
         storagePolicy: CaptureOutputStoragePolicy = .processedOnly,
-        publishOriginalToPhotos: Bool? = nil
+        publishOriginalToPhotos: Bool? = nil,
+        lightEffect: CameraLightEffect? = nil
     ) async throws -> String {
         let takeID = try validatedTakeID(staged.take.takeID)
         await acquireTakeLock(takeID)
@@ -89,6 +90,7 @@ extension DeferredPhotoProcessing {
             createdAt: metadataSnapshot?.capturedAt ?? Date(),
             storagePolicy: storagePolicy,
             publishOriginalToPhotos: publishOriginalToPhotos,
+            lightEffect: lightEffect,   // GLOW1114
             missingLUTIdentifier: missingLUTIdentifier
         )
         try Self.persist(job, at: directory)
@@ -110,7 +112,8 @@ extension DeferredPhotoProcessing {
         softwareApertureFNumber: Double? = nil,
         portraitEffects: PortraitEffectsConfiguration? = nil,
         portraitLightingEffect: PortraitLightingEffect? = nil,
-        portraitLightingIntensity: Double? = nil
+        portraitLightingIntensity: Double? = nil,
+        lightEffect: CameraLightEffect? = nil
     ) async throws -> String {
         guard nativeResult.kind == .photo else {
             throw DeferredPhotoProcessingError.invalidJob("photo result required")
@@ -201,6 +204,8 @@ extension DeferredPhotoProcessing {
                 ? portraitLightingEffect : nil,
             portraitLightingIntensity: nativeResult.pairedVideoURL == nil
                 ? portraitLightingIntensity : nil,
+            // GLOW1114: a RAW original gets no processed still, so it carries no effect.
+            lightEffect: journalCodec == .raw ? nil : lightEffect,
             stage: unsupportedRawLUT ? .blocked : .originalsPersisted,
             missingLUTIdentifier: nil
         )
@@ -353,6 +358,11 @@ extension DeferredPhotoProcessing {
             try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
             let usesSoftwareRenderer = await Self.usesSoftwareRendererForPriority()
             try Task.checkCancellation()
+            // AUDIT1113 B1: the marker brackets only the render; a job that killed the process twice is parked.
+            guard await admitPhotoProcessingAttempt(&job, at: directory) else {
+                throw PhotoProcessingParkedError()
+            }
+            defer { finishPhotoProcessingAttempt(at: directory) }
             try await process(
                 job: &job,
                 at: directory,
@@ -496,7 +506,12 @@ extension DeferredPhotoProcessing {
         let wantsLUT = Self.requestsLUT(configuration)
         let cube = wantsLUT ? try loadLUT(for: job, at: directory) : nil
         let originalData = try Self.loadFiles(job.originalFiles, from: directory)
-        let requiresDerivatives = job.storagePolicy == .processedOnly || wantsLUT
+        // GLOW1114: the light effect makes every lens a processed still. With a look and a Merge, each lens
+        // also keeps its looked still without the effect: the composite is built from those and gets the
+        // effect once, so trails do not change length at the seam between lenses.
+        let lightEffect = job.lightEffect
+        let keepsLightBase = lightEffect != nil && wantsLUT && job.compositionRequest != nil
+        let requiresDerivatives = job.storagePolicy == .processedOnly || wantsLUT || lightEffect != nil
 
         let renderSteps = Double((requiresDerivatives ? take.assets.count : 0)
             + (includeComposition && job.compositionRequest != nil ? 1 : 0) + 1)
@@ -510,7 +525,8 @@ extension DeferredPhotoProcessing {
             for asset in take.assets.sorted(by: { $0.id < $1.id }) {
                 try Task.checkCancellation()
                 if let existing = job.derivativeFiles[asset.id],
-                   Self.fileExists(existing, in: directory) {
+                   Self.fileExists(existing, in: directory),
+                   !keepsLightBase || job.lightEffectBaseFiles[asset.id].map({ Self.fileExists($0, in: directory) }) == true {
                     advance()
                     continue
                 }
@@ -520,8 +536,10 @@ extension DeferredPhotoProcessing {
                 }
                 job.stage = .processing
                 try Self.persist(job, at: directory)
-                let outputData: Data
-                let metadataFields: [String: String]
+                var outputData: Data
+                var metadataFields: [String: String]
+                let lightStartedAt = ProcessInfo.processInfo.systemUptime
+                var lightApplied = false
                 if wantsLUT, let library {
                     let selection = MultiPhotoLUTSelection(
                         role: asset.role,
@@ -530,9 +548,23 @@ extension DeferredPhotoProcessing {
                     )
                     let result = try await renderer.processMultiPhoto(
                         originalData: original, selection: selection, library: library,
-                        outputFormat: outputFormat, usesSoftwareRenderer: usesSoftwareRenderer
+                        outputFormat: outputFormat, lightEffect: keepsLightBase ? nil : lightEffect,
+                        usesSoftwareRenderer: usesSoftwareRenderer
                     )
                     outputData = result.data
+                    lightApplied = lightEffect != nil && !keepsLightBase
+                    if keepsLightBase, let lightEffect {
+                        // GLOW1114: the Merge input first, then the lens's own still with the effect.
+                        let basePath = "intermediate/ShotGuide-\(safeFilename(asset.id))-light-base.\(Self.fileExtension(for: result.data))"
+                        try Self.write(result.data, to: directory.appendingPathComponent(basePath))
+                        job.lightEffectBaseFiles[asset.id] = basePath
+                        try Self.persist(job, at: directory)
+                        if let lit = await renderer.applyLightEffect(lightEffect, to: result.data, stampFields: [:],
+                                                                     usesSoftwareRenderer: usesSoftwareRenderer) {
+                            outputData = lit
+                            lightApplied = true
+                        }
+                    }
                     metadataFields = [
                         "outputRole": "processed",
                         "lutIdentifier": result.lutIdentifier,
@@ -541,12 +573,24 @@ extension DeferredPhotoProcessing {
                     ]
                 } else {
                     outputData = original
+                    if let lightEffect,
+                       let lit = await renderer.applyLightEffect(lightEffect, to: original, stampFields: [:],
+                                                                 usesSoftwareRenderer: usesSoftwareRenderer) {
+                        outputData = lit
+                        lightApplied = true
+                    }
                     metadataFields = [
                         "outputRole": "processed",
                         "lutIdentifier": "identity",
                         "lutIntensity": "0",
                         "pipeline": "shotguide_deferred_multiphoto_identity"
                     ]
+                }
+                if let lightEffect {
+                    Self.recordLightEffect(lightEffect, applied: lightApplied, takeID: job.takeID,
+                                           output: "lens_\(asset.role.rawValue)", withLook: wantsLUT, data: outputData,
+                                           milliseconds: (ProcessInfo.processInfo.systemUptime - lightStartedAt) * 1_000)
+                    if lightApplied { metadataFields.merge(lightEffect.metadataFields) { _, new in new } }
                 }
                 try Task.checkCancellation()
                 let processed = Self.embedMetadata(
@@ -578,12 +622,14 @@ extension DeferredPhotoProcessing {
                 try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
                 job.stage = .processing
                 try Self.persist(job, at: directory)
+                // GLOW1114: with the effect on, the Merge reads stills without it (looked base files, or the
+                // originals when there is no look) and the effect is drawn on the composite below.
                 let compositionDataByAssetID = try Self.compositionDataByAssetID(
                     take: take,
                     originalData: originalData,
-                    derivativeFiles: job.derivativeFiles,
+                    derivativeFiles: lightEffect != nil ? job.lightEffectBaseFiles : job.derivativeFiles,
                     directory: directory,
-                    requiresDerivatives: requiresDerivatives,
+                    requiresDerivatives: lightEffect != nil ? wantsLUT : requiresDerivatives,
                     requiredRoles: request.targetFOV == .wideExtended
                         ? Set(WideExtendedCompositionPolicy.requiredRoles)   // WIDEBIG1112
                         : Self.requiredCompositionRoles
@@ -607,8 +653,24 @@ extension DeferredPhotoProcessing {
                     throw error
                 }
                 try Task.checkCancellation()
+                var compositionData = result.data
+                var compositionFields = result.fields
+                if let lightEffect {
+                    try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
+                    let lightStartedAt = ProcessInfo.processInfo.systemUptime
+                    let lit = await renderer.applyLightEffect(lightEffect, to: compositionData, stampFields: [:],
+                                                              usesSoftwareRenderer: usesSoftwareRenderer)
+                    if let lit {
+                        compositionData = lit
+                        compositionFields.merge(lightEffect.metadataFields) { current, _ in current }
+                    }
+                    Self.recordLightEffect(lightEffect, applied: lit != nil, takeID: job.takeID,
+                                           output: "merge_\(result.asset.targetFOV.rawValue)", withLook: false,
+                                           data: compositionData,
+                                           milliseconds: (ProcessInfo.processInfo.systemUptime - lightStartedAt) * 1_000)
+                }
                 let outputData = Self.embedMetadata(
-                    result.data,
+                    compositionData,
                     snapshot: job.metadataSnapshot,
                     codec: outputFormat == .jpeg ? .jpeg : .heif,
                     fields: [
@@ -616,7 +678,7 @@ extension DeferredPhotoProcessing {
                         "compositionFOV": result.asset.targetFOV.rawValue,
                         "compositionAssetID": result.asset.id,
                         "pipeline": "shotguide_deferred_multiphoto_composition"
-                    ].merging(result.fields) { current, _ in current }
+                    ].merging(compositionFields) { current, _ in current }
                 )
                 let relativePath = "composition/ShotGuide-\(safeFilename(job.takeID))-\(safeFilename(result.asset.id)).\(Self.fileExtension(for: outputData))"
                 try Self.write(outputData, to: directory.appendingPathComponent(relativePath))
@@ -648,8 +710,10 @@ extension DeferredPhotoProcessing {
         let wantsSoftwareAperture = codec != .raw
             && !job.hasPortraitEffectsConfiguration
             && (job.softwareApertureFNumber.map { SoftwareApertureRenderer.hasEffect(fNumber: $0) } ?? false)
+        // GLOW1114: the light effect needs a processed still too, with or without a look.
+        let lightEffect = codec == .raw ? nil : job.lightEffect
         let requiresDerivative = job.storagePolicy == .processedOnly || wantsLUT
-            || wantsSoftwareAperture || job.requiresPortraitRender
+            || wantsSoftwareAperture || job.requiresPortraitRender || lightEffect != nil
         if codec == .raw && wantsLUT {
             job.stage = .blocked
             job.failures["lut"] = DeferredPhotoProcessingError.unsupportedRawLUT.localizedDescription
@@ -722,18 +786,36 @@ extension DeferredPhotoProcessing {
                                                       context: CameraGPUResources.context(.background)) ?? data
             }
             let output: Data
+            // GLOW1114: the light effect is drawn in the same render as the look, or on its own when there is no
+            // look; either way after the look and before the stamp.
+            let lightStartedAt = ProcessInfo.processInfo.systemUptime
+            var lightApplied = false
             if !wantsLUT {
                 // PORTRA1003: keep horizon leveling and other native transforms
                 // while leaving the journal's original bytes/checkpoint intact.
-                output = withStamp(job.hasPortraitEffectsConfiguration ? processingInput : original)
+                let base = job.hasPortraitEffectsConfiguration ? processingInput : original
+                if let lightEffect,
+                   let lit = await renderer.applyLightEffect(lightEffect, to: base, stampFields: stampFields,
+                                                             usesSoftwareRenderer: usesSoftwareRenderer) {
+                    output = lit
+                    lightApplied = true
+                } else {
+                    output = withStamp(base)
+                }
             } else {
                 output = try await renderer.processSinglePhoto(
                     original: processingInput, cube: cube, intensity: intensity, codec: codec,
                     backgroundOnly: job.backgroundOnly, regionalLUT: job.regionalLUT,
                     depthData: auxiliaryGeometryMatches ? depthData : nil, depthIsDisparity: depthIsDisparity,
                     matteData: auxiliaryGeometryMatches ? matteData : nil, stampFields: stampFields,
-                    usesSoftwareRenderer: usesSoftwareRenderer
+                    lightEffect: lightEffect, usesSoftwareRenderer: usesSoftwareRenderer
                 )
+                lightApplied = lightEffect != nil
+            }
+            if let lightEffect {
+                Self.recordLightEffect(lightEffect, applied: lightApplied, takeID: job.takeID, output: "single",
+                                       withLook: wantsLUT, data: output,
+                                       milliseconds: (ProcessInfo.processInfo.systemUptime - lightStartedAt) * 1_000)
             }
             try Task.checkCancellation()
             reportProgress(job.takeID, 0.45)
@@ -808,6 +890,10 @@ extension DeferredPhotoProcessing {
                                 : "shotguide_deferred_identity")))
             ]
             derivativeMetadata.merge(portraitMetadata) { _, new in new }
+            // GLOW1114: only a still that has the effect says so; a still without it keeps today's fields.
+            if lightApplied, let lightEffect {
+                derivativeMetadata.merge(lightEffect.metadataFields) { _, new in new }
+            }
             var processed = Self.embedMetadata(
                 apertureOutput,
                 snapshot: job.metadataSnapshot,
@@ -1120,6 +1206,9 @@ extension DeferredPhotoProcessing {
             try Self.persist(job, at: directory)
             reportProgress(job.takeID, 0.1)
             try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
+            // AUDIT1113 B1: parked jobs stay failed (kept, retry by hand); others carry the marker while rendering.
+            guard await admitPhotoProcessingAttempt(&job, at: directory) else { return false }
+            defer { finishPhotoProcessingAttempt(at: directory) }
             try await process(
                 job: &job,
                 at: directory,
@@ -1157,7 +1246,9 @@ extension DeferredPhotoProcessing {
         let stage = job.stage == .completed ? "Completed" : active ? (savingOriginals ? "Saving Original" : "Processing Photo")
             : needsNewCapture ? "Capture Again"
             : job.stage == .blocked || reason != nil
-                ? CaptureProcessingRetryState<String>.failureStage(after: autoRetryAttempts.count(for: job.takeID)) : "Queued"
+                ? CaptureProcessingRetryState<String>.failureStage(after: Self.isParkedForInterruptions(job)
+                    ? CaptureProcessingRetryState<String>.maximumAttempts   // AUDIT1113 B1: no automatic retry follows
+                    : autoRetryAttempts.count(for: job.takeID)) : "Queued"
         return CaptureProcessingQueueItem(id: "photo:" + job.takeID, kind: "Photo", capturedAt: job.createdAt,
             originalsSaved: saved, stage: stage, reason: reason,
             canRetry: !active && !needsNewCapture && job.stage != .completed && (job.stage == .blocked || reason != nil), completed: job.stage == .completed,
@@ -1211,6 +1302,9 @@ extension DeferredPhotoProcessing {
         let job = try Self.loadJob(at: directory)
         if job.stage == .completed { return true }
         guard !job.requiresNewCapture else { return false }
+        // AUDIT1113 B1: the user's Retry/Start is the one way out of parking; an automatic retry never unparks.
+        if mode == .manual { resetPhotoProcessingAttempts(at: directory, takeID: id) }
+        if mode == .automaticRetry, photoJobIsParked(at: directory) { return false }
         if mode == .automaticRetry {
             guard queueItem(for: job).canRetry,
                   let attempt = autoRetryAttempts.reserveAttempt(for: id) else { return false }
@@ -1259,5 +1353,27 @@ extension DeferredPhotoProcessing {
             derivatives: derivatives.sorted(), capturedAt: job.createdAt,
             fullContractCompleted: complete, unavailableCompositionReason: unsupportedReason
         )
+    }
+}
+
+extension DeferredPhotoProcessing {
+    /// GLOW1114: one line per still that asked for the light effect. `milliseconds` is the step that drew it
+    /// (with the look when `withLook`, since the two share one render); the size is read from the file header.
+    static func recordLightEffect(_ effect: CameraLightEffect, applied: Bool, takeID: String, output: String,
+                                  withLook: Bool, data: Data, milliseconds: Double) {
+        var fields = effect.diagnosticFields
+        fields["take_id"] = takeID
+        fields["output"] = output
+        fields["with_look"] = String(withLook)
+        fields["render_ms"] = String(Int(milliseconds.rounded()))
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = properties[kCGImagePropertyPixelWidth] as? Int,
+           let height = properties[kCGImagePropertyPixelHeight] as? Int {
+            fields["pixel_width"] = String(width)
+            fields["pixel_height"] = String(height)
+            fields["orientation"] = String((properties[kCGImagePropertyOrientation] as? Int) ?? 1)
+        }
+        CameraDiagnostics.shared.record(applied ? "light_effect_applied" : "light_effect_failed", fields: fields)
     }
 }

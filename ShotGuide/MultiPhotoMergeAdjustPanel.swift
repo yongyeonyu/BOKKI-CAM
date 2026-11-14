@@ -42,7 +42,8 @@ struct MultiPhotoMergeAdjustPanel: View {
     static let identifierPrefix = "shotguide.multi-photo.merge-adjust"
 
     private enum Metrics {
-        static let rowHeight: CGFloat = 30
+        // MERGEADJ1113 (11/13, user): the − / + buttons meet the design system's minimum touch size (was 30 pt).
+        static let rowHeight: CGFloat = BokkiHitTarget.minimum
         static let stepWidth: CGFloat = BokkiHitTarget.minimum
         static let valueWidth: CGFloat = 68
         static let labelWidth: CGFloat = 84

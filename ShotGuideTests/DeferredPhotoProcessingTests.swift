@@ -379,6 +379,53 @@ final class DeferredPhotoProcessingTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: sentinel), Data([1, 2, 3]))
     }
 
+    // AUDIT1113 B1: a job that two earlier launches died in is parked: failed, kept, not retried automatically,
+    // and run again only by the user's Retry, which resets the counter.
+    func testAUDIT1113ParkedPhotoJobStaysFailedUntilManualRetry() async throws {
+        let processing = DeferredPhotoProcessing()
+        let id = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: makeTestImageData(), mode: .photo),
+            lutCube: LUTCatalog.identity3D(size: 2), intensity: 0, codec: .jpeg,
+            backgroundOnly: false, metadataSnapshot: nil, saveToPhotos: false)
+        defer { removeJobDirectory(id) }
+        let directory = try jobDirectory(id)
+        let parkedBefore = await processing.photoJobIsParked(at: directory)
+        XCTAssertFalse(parkedBefore, "a manifest written before AUDIT1113 has no sidecar and runs")
+        // One death already counted, and the marker of a second launch that died mid-render.
+        try CaptureProcessingAttemptStore.write(CaptureProcessingAttemptRecord(
+            attempts: 2, interruptions: 1, inFlightLaunchID: "AUDIT1113-earlier-launch"), in: directory)
+        let parked = await processing.photoJobIsParked(at: directory)
+        XCTAssertTrue(parked)
+
+        let backgroundFinished = try await processing.runQueueJob(id, mode: .background)
+        XCTAssertFalse(backgroundFinished)
+        var manifest = try readManifest(id)
+        XCTAssertEqual(manifest["stage"] as? String, "blocked")
+        XCTAssertEqual((manifest["failures"] as? [String: String])?["processing"],
+                       DeferredPhotoProcessing.interruptedJobReason)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent(
+            try XCTUnwrap((manifest["originalFiles"] as? [String: String])?["original"])).path), "original kept")
+        XCTAssertEqual(CaptureProcessingAttemptStore.read(in: directory).interruptions,
+                       CaptureProcessingCrashGuard.maximumInterruptedAttempts)
+
+        let automatic = try await processing.runQueueJob(id, mode: .automaticRetry)
+        XCTAssertFalse(automatic, "an automatic retry never unparks")
+        XCTAssertEqual(try readManifest(id)["stage"] as? String, "blocked")
+        let snapshot = await processing.queueSnapshot()
+        let item = try XCTUnwrap(snapshot.first { $0.id == "photo:" + id })
+        XCTAssertTrue(item.canRetry)
+        XCTAssertEqual(item.stage, "Failed")
+        XCTAssertEqual(item.reason, DeferredPhotoProcessing.interruptedJobReason)
+
+        let manual = try await processing.runQueueJob(id, mode: .manual)
+        XCTAssertTrue(manual)
+        manifest = try readManifest(id)
+        XCTAssertNotEqual(manifest["stage"] as? String, "blocked")
+        let record = CaptureProcessingAttemptStore.read(in: directory)
+        XCTAssertEqual(record.interruptions, 0, "the user's retry resets the counter")
+        XCTAssertNil(record.inFlightLaunchID, "a run that ended normally clears its marker")
+    }
+
     @MainActor
     func testQUECTL1003StageUIQueueFixture() async throws {
         guard ProcessInfo.processInfo.environment["SHOTGUIDE_QUEUE_UI_FIXTURE"] == "1" else {

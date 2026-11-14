@@ -201,22 +201,21 @@ public enum AirPodsMovieAudio {
             throw RenderError("No AirPods samples overlap this video.")
         }
         let sampleRate = airPods.segments.first?.sampleRate ?? 48_000
-        let pcm: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false
-        ]
+        try? FileManager.default.removeItem(at: destination)
+        let writer = try AVAssetWriter(outputURL: destination, fileType: .wav)
+        // AUDIT1113 (B2): the one validated audio writer path. A recorded rate the writer cannot take
+        // (zero, non-finite) becomes 48 kHz; the reader resamples to the same settings.
+        guard let pcm = AudioWriterSettingsResolver.resolve(
+            source: .init(sampleRate: sampleRate, channelCount: 1),
+            codec: .linearPCM(bitDepth: 16), writer: writer
+        )?.settings else {
+            throw RenderError("The AirPods WAV settings are not supported.")
+        }
         let reader = try AVAssetReader(asset: composition)
         reader.timeRange = CMTimeRange(start: .zero, duration: duration)
         let output = AVAssetReaderAudioMixOutput(audioTracks: [target], audioSettings: pcm)
         guard reader.canAdd(output) else { throw RenderError("Cannot read the AirPods audio.") }
         reader.add(output)
-        try? FileManager.default.removeItem(at: destination)
-        let writer = try AVAssetWriter(outputURL: destination, fileType: .wav)
         let input = AVAssetWriterInput(mediaType: .audio, outputSettings: pcm)
         input.expectsMediaDataInRealTime = false
         guard writer.canAdd(input) else { throw RenderError("Cannot write the AirPods WAV.") }

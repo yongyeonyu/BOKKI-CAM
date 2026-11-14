@@ -23,6 +23,32 @@ public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
     case roleDeviceMismatch(role: String, deviceID: String)
     case noSupportedFormat(String)
     case captureFailed(String)
+    /// AUDIT1113 (D4): one lens's photo delegate failed. The AVFoundation error's domain and code are
+    /// kept (they used to be flattened into a string), so a media-services reset (-11819) is
+    /// recognised and retried once, and the log says which lens failed and why.
+    case lensFailed(role: MultiCameraRole, domain: String, code: Int, message: String)
+
+    public static func lensFailure(role: MultiCameraRole, error: Error) -> MultiPhotoCaptureError {
+        if let existing = error as? MultiPhotoCaptureError { return existing }
+        let nsError = error as NSError
+        return .lensFailed(role: role, domain: nsError.domain, code: nsError.code,
+                           message: nsError.localizedDescription)
+    }
+
+    /// The underlying AVFoundation error, when this failure came from one.
+    public var underlyingDomain: String? {
+        if case .lensFailed(_, let domain, _, _) = self { return domain }
+        return nil
+    }
+
+    public var underlyingCode: Int? {
+        if case .lensFailed(_, _, let code, _) = self { return code }
+        return nil
+    }
+
+    public var isMediaServicesReset: Bool {
+        MediaServicesResetPolicy.isMediaServicesReset(domain: underlyingDomain, code: underlyingCode)
+    }
 
     public var errorDescription: String? {
         switch self {
@@ -42,6 +68,7 @@ public enum MultiPhotoCaptureError: Error, LocalizedError, Sendable {
         case .roleDeviceMismatch(let role, let id): return "The camera role and sensor do not match: \(role), \(id)"
         case .noSupportedFormat(let id): return "There is no MultiCam-supported format: \(id)"
         case .captureFailed(let message): return message
+        case .lensFailed(_, _, _, let message): return message
         }
     }
 }

@@ -40,8 +40,10 @@ final class WideExtendedCompositionPolicyTests: XCTestCase {
     }
 
     func testCanvasIsCappedAt64MegapixelsWithProportionalScale() throws {
+        // AUDIT1113: the ceiling is named, since the default now follows the host's memory class.
         let canvas = try XCTUnwrap(WideExtendedCompositionPolicy.canvas(
-            wide: MultiPhotoDimensions(width: 8064, height: 6048), zoomRatio: 2
+            wide: MultiPhotoDimensions(width: 8064, height: 6048), zoomRatio: 2,
+            maximumPixels: WideExtendedCompositionPolicy.ceilingOutputPixels
         ))
         XCTAssertLessThanOrEqual(canvas.dimensions.pixelCount, 64_000_000)
         XCTAssertGreaterThan(canvas.dimensions.pixelCount, 63_000_000)
@@ -55,6 +57,62 @@ final class WideExtendedCompositionPolicyTests: XCTestCase {
         XCTAssertNil(WideExtendedCompositionPolicy.canvas(
             wide: MultiPhotoDimensions(width: 0, height: 3024), zoomRatio: 2
         ))
+    }
+
+    /// AUDIT1113 (B3): the cap by memory class, with what phones of each class report.
+    func testOutputCapFollowsTheMemoryClass() {
+        let gibibyte: UInt64 = 1_073_741_824
+        func cap(_ bytes: UInt64) -> Int64 { WideExtendedCompositionPolicy.maximumOutputPixels(physicalMemory: bytes) }
+        // Nominal sizes.
+        XCTAssertEqual(cap(3 * gibibyte), 36_000_000)
+        XCTAssertEqual(cap(4 * gibibyte), 52_000_000)
+        XCTAssertEqual(cap(6 * gibibyte), 64_000_000)
+        XCTAssertEqual(cap(8 * gibibyte), 64_000_000)
+        XCTAssertEqual(cap(12 * gibibyte), 64_000_000)
+        // A phone reports a little less than its nominal size (4 GB iPhone 11 Pro: about 3.7 GiB).
+        XCTAssertEqual(cap(2_950_000_000), 36_000_000)
+        XCTAssertEqual(cap(3_960_000_000), 52_000_000)
+        XCTAssertEqual(cap(5_900_000_000), 64_000_000)
+        XCTAssertEqual(cap(7_700_000_000), 64_000_000)
+        // The cap never rises above the agreed ceiling, and the host's own class is the default.
+        XCTAssertEqual(cap(64 * gibibyte), WideExtendedCompositionPolicy.ceilingOutputPixels)
+        XCTAssertEqual(
+            WideExtendedCompositionPolicy.maximumOutputPixels,
+            cap(ProcessInfo.processInfo.physicalMemory)
+        )
+    }
+
+    /// AUDIT1113: on a 4 GB phone the 12 MP wide keeps its native pixels at both ratios an iPhone 11 Pro /
+    /// Pro Max uses; only a canvas past 52 MP (the user's size correction) is scaled, and the plan and the
+    /// render read the same cap.
+    func testFourGigabyteCapKeepsTheIPhone11ProCanvasNative() throws {
+        let fourGB = WideExtendedCompositionPolicy.maximumOutputPixels(physicalMemory: 3_960_000_000)
+        let wide = MultiPhotoDimensions(width: 4032, height: 3024)
+        for ratio in [1.93, 2.065] {
+            let canvas = try XCTUnwrap(WideExtendedCompositionPolicy.canvas(wide: wide, zoomRatio: ratio, maximumPixels: fourGB))
+            XCTAssertEqual(canvas.appliedScale, 1, "\(ratio)")
+            XCTAssertEqual(canvas.wideDimensions, wide, "\(ratio)")
+        }
+        XCTAssertEqual(
+            WideExtendedCompositionPolicy.canvas(wide: wide, zoomRatio: 1.93, maximumPixels: fourGB)?.dimensions,
+            MultiPhotoDimensions(width: 7782, height: 5836)
+        )
+        let corrected = try XCTUnwrap(WideExtendedCompositionPolicy.canvas(wide: wide, zoomRatio: 2.3, maximumPixels: fourGB))
+        XCTAssertLessThan(corrected.appliedScale, 1)
+        XCTAssertLessThanOrEqual(corrected.dimensions.pixelCount, 52_000_000)
+        // The planned request uses the default cap, which is what the render's default options use.
+        let request = try XCTUnwrap(WideExtendedCompositionPolicy.request(
+            mode: .wideExtended, selectedRoles: [.backWide, .backUltraWide],
+            wideDimensions: wide, calibration: nil
+        ))
+        XCTAssertEqual(
+            request.outputDimensions,
+            WideExtendedCompositionPolicy.canvas(
+                wide: wide,
+                zoomRatio: WideExtendedCompositionPolicy.zoomRatio(calibration: nil),
+                maximumPixels: WideExtendedCompositionPolicy.maximumOutputPixels
+            )?.dimensions
+        )
     }
 
     func testZoomRatioComesFromCalibrationAndFallsBackToBaseline() {

@@ -23,62 +23,93 @@ extension CameraControlsView {
     var topBar: some View {
         // RESROW1003: resolution lives beside the bottom lens readback. The
         // action bar and trailing codec/status/settings retain their positions.
-        ZStack(alignment: .topLeading) {
-            // Full-width action/menu bar.
-            HStack(alignment: .center, spacing: 10) {
-                topStatusGroup
-                topActionCapsule
+        // AUDIT1113 (C2): without a notch/Island ear (home-button phones, iPad compatibility mode) the two
+        // capsules get a row of their own above the action row instead of being drawn off screen.
+        VStack(spacing: 0) {
+            if case .ownRow(let rowHeight) = topChromePlacement {
+                topCapsuleRow(rowHeight: rowHeight)
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: CameraUIControlMetrics.topActionRowHeight)
-            .padding(.horizontal, CameraUIControlMetrics.topBarContentHorizontalPadding)
-            .background(.black.opacity(0.42), in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
-            // FMTLEFT1101 (user): on notched iPhones the right band was too narrow and clipped the
-            // format, so the save format is its own capsule on the left of the notch/Island.
-            // FMTTAP1101 (user: "PNG / MOV·MP4 only switch the first time"): placed 46 pt up by layout
-            // (overlay + alignment guide), not by `.offset`. A Menu takes touches through a UIKit view
-            // at its layout frame, so an offset left that frame under the action row and taps on the
-            // drawn capsule went missing.
-            .overlay(alignment: .topLeading) {
-                topFormatLeadingCapsule
-                    .alignmentGuide(.top) { $0[.top] + 46 }
-            }
-
-            // Device status + settings: pinned top-trailing, lifted into the Dynamic Island band.
-            // CRLAYT1006: equal slots, equal gaps and symmetric capsule insets.
-
-            // FMTLEFT1101 (user): smaller and against the right edge, clear of the iPhone 11 notch.
-            HStack(alignment: .center, spacing: 2) {
-                resourceStatusButton
-                // Settings gear: rightmost item of the trailing Island widget.
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
-                } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .rotationEffect(.degrees(contentRotationDegrees))
-                        .frame(width: Self.compactStatusItemSize, height: Self.compactStatusItemSize)
-                        .contentShape(Rectangle())
+            ZStack(alignment: .topLeading) {
+                // Full-width action/menu bar.
+                HStack(alignment: .center, spacing: 10) {
+                    topStatusGroup
+                    topActionCapsule
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isExpanded ? cameraUIString("camera.controls.hide") : cameraUIString("camera.controls.show"))
-                .accessibilityIdentifier("shotguide.camera.settings")
+                .frame(maxWidth: .infinity)
+                .frame(height: CameraUIControlMetrics.topActionRowHeight)
+                .padding(.horizontal, CameraUIControlMetrics.topBarContentHorizontalPadding)
+                .background(.black.opacity(0.42), in: Capsule())
+                .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                // FMTLEFT1101 (user): on notched iPhones the right band was too narrow and clipped the
+                // format, so the save format is its own capsule on the left of the notch/Island.
+                // FMTTAP1101 (user: "PNG / MOV·MP4 only switch the first time"): placed 46 pt up by layout
+                // (overlay + alignment guide), not by `.offset`. A Menu takes touches through a UIKit view
+                // at its layout frame, so an offset left that frame under the action row and taps on the
+                // drawn capsule went missing.
+                .overlay(alignment: .topLeading) {
+                    if case .liftedAboveActionRow(let lift) = topChromePlacement {
+                        topFormatLeadingCapsule(labelHeight: CameraUIControlMetrics.trailingStatusItemSize)
+                            .alignmentGuide(.top) { $0[.top] + lift }
+                    }
+                }
+
+                // Device status + settings: pinned top-trailing, lifted into the Dynamic Island band.
+                // CRLAYT1006: equal slots, equal gaps and symmetric capsule insets.
+
+                // FMTLEFT1101 (user): smaller and against the right edge, clear of the iPhone 11 notch.
+                if case .liftedAboveActionRow(let lift) = topChromePlacement {
+                    trailingStatusGroup(itemSize: Self.compactStatusItemSize)
+                        .offset(x: CameraUIControlMetrics.topBarOuterMargin - 2, y: -lift)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 4)
-            .background(.black.opacity(0.42), in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("shotguide.camera.trailingStatusGroup")
-            .offset(x: CameraUIControlMetrics.topBarOuterMargin - 2, y: -46)
-            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.top, 0)
         .padding(.horizontal, CameraUIControlMetrics.topBarOuterMargin)
         .padding(.bottom, CameraUIControlMetrics.topBarBottomSpacing)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.camera.topBar")
+    }
+
+    /// AUDIT1113 (C2): the same two capsules, same left/right order, laid out in place (no offset, so the
+    /// format Menu's touch frame is where it is drawn). Each control is at least the minimum touch target.
+    private func topCapsuleRow(rowHeight: CGFloat) -> some View {
+        let controlHeight = CameraTopChromePlacement.ownRowControlHeight
+        return HStack(alignment: .center, spacing: 0) {
+            topFormatLeadingCapsule(labelHeight: controlHeight)
+            Spacer(minLength: BokkiHitTarget.spacing)
+            trailingStatusGroup(itemSize: controlHeight)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: controlHeight)
+        .padding(.bottom, max(0, rowHeight - controlHeight))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.camera.topCapsuleRow")
+    }
+
+    private func trailingStatusGroup(itemSize: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: 2) {
+            resourceStatusButton(itemSize: itemSize)
+            // Settings gear: rightmost item of the trailing Island widget.
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .rotationEffect(.degrees(contentRotationDegrees))
+                    .frame(width: itemSize, height: itemSize)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isExpanded ? cameraUIString("camera.controls.hide") : cameraUIString("camera.controls.show"))
+            .accessibilityIdentifier("shotguide.camera.settings")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 4)
+        .background(.black.opacity(0.42), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shotguide.camera.trailingStatusGroup")
     }
 
     // Manual white-balance sliders shown directly under the top bar when the
@@ -173,17 +204,17 @@ extension CameraControlsView {
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    private var resourceStatusButton: some View {
+    private func resourceStatusButton(itemSize: CGFloat) -> some View {
         Button(action: onResourceStatus) {
             Image(systemName: resourceHealth.statusSymbolName)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(resourceStatusColor)
                 .rotationEffect(.degrees(contentRotationDegrees))
-                .frame(width: Self.compactStatusItemSize, height: Self.compactStatusItemSize)
+                .frame(width: itemSize, height: itemSize)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(width: Self.compactStatusItemSize, height: Self.compactStatusItemSize)
+        .frame(width: itemSize, height: itemSize)
         .accessibilityIdentifier("shotguide.resource.status")
         .accessibilityLabel("Device status")
         .accessibilityValue(resourceHealth.accessibilityValue)
@@ -230,11 +261,11 @@ extension CameraControlsView {
     /// Save format, its own capsule left of the notch/Island (FMTLEFT1101). Video picks the movie container (MP4/MOV);
     /// photo picks HEIC/PNG/JPG/RAW. The codec (HEVC/H.264) stays in the settings menu.
     @ViewBuilder
-    private var topFormatTrailingControl: some View {
+    private func topFormatTrailingControl(labelHeight: CGFloat) -> some View {
         if mode.requiresVideoRecording {
             // All video-recording modes (video, creator, multi-camera) share the container choice.
             let container: CaptureVideoContainer = settings.videoCodec == .proRes422 ? .mov : settings.videoContainer
-            saveFormatMenu(title: container.title) {
+            saveFormatMenu(title: container.title, labelHeight: labelHeight) {
                 ForEach(CaptureVideoContainer.allCases, id: \.self) { choice in
                     Button(choice.title) {
                         settings.videoContainerChoice = choice
@@ -244,7 +275,7 @@ extension CameraControlsView {
                 }
             }
         } else if mode.isPhotoMode {
-            saveFormatMenu(title: photoSaveFormatTitle) {
+            saveFormatMenu(title: photoSaveFormatTitle, labelHeight: labelHeight) {
                 Button("HEIC") { selectPhotoSaveFormat(codec: .heif, png: false) }
                     .disabled(!capability.photoQuality.supportsHEIF)
                 Button("PNG") { selectPhotoSaveFormat(codec: capability.photoQuality.supportsHEIF ? .heif : .jpeg, png: true) }
@@ -264,9 +295,9 @@ extension CameraControlsView {
     }
 
     @ViewBuilder
-    private var topFormatLeadingCapsule: some View {
+    private func topFormatLeadingCapsule(labelHeight: CGFloat) -> some View {
         if mode.requiresVideoRecording || mode.isPhotoMode {
-            topFormatTrailingControl
+            topFormatTrailingControl(labelHeight: labelHeight)
                 .padding(.horizontal, CameraUIControlMetrics.trailingStatusHorizontalPadding)
                 .background(.black.opacity(0.42), in: Capsule())
                 .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
@@ -274,7 +305,8 @@ extension CameraControlsView {
         }
     }
 
-    private func saveFormatMenu<Items: View>(title: String, @ViewBuilder items: () -> Items) -> some View {
+    private func saveFormatMenu<Items: View>(title: String, labelHeight: CGFloat,
+                                             @ViewBuilder items: () -> Items) -> some View {
         Menu {
             items()
         } label: {
@@ -286,7 +318,7 @@ extension CameraControlsView {
                 .minimumScaleFactor(0.72)
                 .foregroundStyle(.white)
                 .rotationEffect(.degrees(contentRotationDegrees))
-                .frame(minWidth: 44, minHeight: CameraUIControlMetrics.trailingStatusItemSize)
+                .frame(minWidth: 44, minHeight: labelHeight)
                 .contentShape(Rectangle())
         }
         .disabled(isRecording)

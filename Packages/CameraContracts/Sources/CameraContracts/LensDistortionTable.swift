@@ -355,11 +355,17 @@ public enum LensDistortionGeometry {
     /// The model on an upright picture of `imageWidth` x `imageHeight`. The picture is taken to be the
     /// reference frame scaled to fill it and cropped about the middle, so a resized or
     /// aspect-cropped photo keeps the same lens geometry.
+    ///
+    /// MERGEHZ1113: a picture Horizon levelled (`leveling`) is not the reference frame scaled to fill: it
+    /// is the picture before levelling, at the same pixel scale, turned about its centre and cut smaller.
+    /// The scale (and so the radius) then comes from the size before levelling, and a distortion centre
+    /// away from the middle is turned with the picture. `nil` = as before.
     public static func placement(
         _ distortion: ResolvedLensDistortion,
         imageWidth: Double,
         imageHeight: Double,
-        exifOrientation: Int = 1
+        exifOrientation: Int = 1,
+        leveling: MultiPhotoHorizonLeveling? = nil
     ) -> LensDistortionPlacement? {
         guard imageWidth > 1, imageHeight > 1, distortion.referenceWidth > 1, distortion.referenceHeight > 1 else {
             return nil
@@ -368,13 +374,22 @@ public enum LensDistortionGeometry {
         // Reference size as it appears in the upright picture.
         let referenceWidth = Double(swapsAxes ? distortion.referenceHeight : distortion.referenceWidth)
         let referenceHeight = Double(swapsAxes ? distortion.referenceWidth : distortion.referenceHeight)
-        let scale = max(imageWidth / referenceWidth, imageHeight / referenceHeight)
+        let usableLeveling = leveling.flatMap { $0.isUsable ? $0 : nil }
+        let source = usableLeveling?.uprightSourceSize(exifOrientation: exifOrientation)
+            ?? (width: imageWidth, height: imageHeight)
+        let scale = max(source.width / referenceWidth, source.height / referenceHeight)
         let centre = orientedPoint(x: distortion.centerX, y: distortion.centerY, exifOrientation: exifOrientation)
         let radius = max(referenceWidth, referenceHeight) * scale
         guard scale.isFinite, scale > 0, radius >= 1 else { return nil }
+        var offset = (x: (centre.x - 0.5) * referenceWidth * scale, y: (centre.y - 0.5) * referenceHeight * scale)
+        if let usableLeveling {
+            offset = MultiPhotoHorizonLeveling.levelledUprightVector(
+                x: offset.x, y: offset.y, rollRadians: usableLeveling.rollRadians, exifOrientation: exifOrientation
+            )
+        }
         return LensDistortionPlacement(
-            centerX: imageWidth / 2 + (centre.x - 0.5) * referenceWidth * scale,
-            centerY: imageHeight / 2 + (centre.y - 0.5) * referenceHeight * scale,
+            centerX: imageWidth / 2 + offset.x,
+            centerY: imageHeight / 2 + offset.y,
             radius: radius
         )
     }

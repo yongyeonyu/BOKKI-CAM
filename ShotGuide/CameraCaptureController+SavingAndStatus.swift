@@ -29,6 +29,7 @@ import struct CameraCore.CaptureGraphSignature
 import struct CameraCore.CaptureReadiness
 import enum CameraCore.CaptureResourceReadiness
 import enum CameraCore.MultiCameraRole
+import enum CameraCore.MediaServicesResetPolicy
 import struct CameraCore.CaptureClock
 import struct CameraCore.MultiPhotoLUTConfiguration
 import struct CameraCore.MultiPhotoCapturePlan
@@ -489,7 +490,19 @@ extension CameraCaptureController {
                         )
                     } ?? false
                     if !isHorizonGraphError, let runtimeError {
-                        self.publishError(runtimeError)
+                        // AUDIT1113 (D4): a media-services reset is recovered on its own
+                        // (`recoverFromRuntimeError`), so it gets the status pill, not an alert.
+                        switch MediaServicesResetPolicy.runtimeErrorPresentation(
+                            isMediaServicesReset: MediaServicesResetPolicy.isMediaServicesReset(runtimeError)
+                        ) {
+                        case .notice:
+                            CameraDiagnostics.shared.record("media_services_reset_notice_shown", fields: [
+                                "audit": "AUDIT1113", "mode": self.settings.mode.rawValue, "source": "session_runtime_error"
+                            ])
+                            self.publishDiagnosticsStatus(Self.mediaServicesResetNotice)
+                        case .alert:
+                            self.publishError(runtimeError)
+                        }
                     }
                     Task { await self.captureService.invalidateSensorRegistry(reason: "runtime_error") }
                     self.recoverFromRuntimeError(horizonGraphError: isHorizonGraphError, runtimeError: runtimeError)
@@ -542,6 +555,9 @@ extension CameraCaptureController {
             }
         ]
     }
+
+    /// AUDIT1113 (D4): status-pill text when iOS restarted its media services under the camera.
+    nonisolated static let mediaServicesResetNotice = "The camera restarted. Try again if a shot is missing."
 
     nonisolated static func shouldRecoverVideoAfterHorizonGraphError(
         error: NSError,

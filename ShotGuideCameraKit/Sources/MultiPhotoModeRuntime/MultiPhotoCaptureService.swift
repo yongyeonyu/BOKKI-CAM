@@ -11,6 +11,7 @@ import ImageIO
 import ImagePipeline
 import LUTKit
 import MultiPhotoModeKit
+import simd
 
 
 /// Public-API AVFoundation service for the multi-photo capability and capture
@@ -350,24 +351,24 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     /// Apply roll leveling to one sensor's encoded image when a shutter roll was
     /// captured. Falls back to the original bytes if no roll or leveling fails.
-    static func horizonLevelled(
+    ///
+    /// MERGEHZ1113: the levelled bytes and what was done to them (`nil` = left as captured, also when
+    /// levelling failed), which the wide + ultra-wide merge needs to place and straighten the pair.
+    static func horizonLevelledPhoto(
         _ data: Data, rollRadians: Double?, fixedCropRadians: Double? = nil, isHEIF: Bool
-    ) -> Data {
-        if let fixed = fixedCropRadians {
-            // LEVELFIX1030: one fixed size for every shot; the corrected tilt stops at the fixed angle.
-            let roll = HorizonLeveling.clampedRoll(
-                rollRadians.flatMap { $0.isFinite ? $0 : nil } ?? 0, fixedCropRadians: fixed)
-            return HorizonLeveling.level(
-                data, rollRadians: roll, fixedCropRadians: fixed, outputFormat: isHEIF ? .heic : .jpeg
-            ) ?? data
-        }
-        guard let roll = rollRadians, roll.isFinite,
-              abs(roll) > (0.5 * .pi / 180) else { return data }
-        return HorizonLeveling.level(
-            data,
-            rollRadians: roll,
-            outputFormat: isHEIF ? .heic : .jpeg
-        ) ?? data
+    ) -> (data: Data, leveling: MultiPhotoHorizonLeveling?) {
+        // LEVELFIX1030: one fixed size for every shot; the corrected tilt stops at the fixed angle.
+        guard let roll = HorizonLeveling.appliedRoll(
+            rollRadians: rollRadians, fixedCropRadians: fixedCropRadians
+        ), let levelled = HorizonLeveling.level(
+            data, rollRadians: roll, fixedCropRadians: fixedCropRadians, outputFormat: isHEIF ? .heic : .jpeg
+        ) else { return (data, nil) }
+        // The stored raster's own size, as `HorizonLeveling.level` read it.
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int else { return (levelled, nil) }
+        return (levelled, MultiPhotoHorizonLeveling(rollRadians: roll, sourceWidth: width, sourceHeight: height))
     }
 
     static func resizedPhotoData(_ data: Data, requested: MultiPhotoDimensions?) throws
@@ -1080,18 +1081,161 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
+    // MARK: - DEVCAL1113: what this phone itself reports about its lenses
+
+    /// A feed's intrinsic matrix is read this often; the focal length only moves with focus.
+    private static let lensGeometryReadIntervalNanoseconds: UInt64 = 250_000_000
+    private let lensGeometryLock = NSLock()
+    /// Guarded by `lensGeometryLock`, so the controller reads it without waiting for the session queue.
+    private var lensGeometry = DeviceLensGeometrySnapshot()
+    private var lensGeometryLastReadUptime: [MultiCameraRole: UInt64] = [:]
+    private var lensExtrinsicsRead = false
+
+    /// The latest intrinsic values of each running rear preview feed and the fixed angles and distances
+    /// between the lenses. Readings carry `ProcessInfo.systemUptime`; an old one means the feed stopped.
+    public func lensGeometrySnapshot() -> DeviceLensGeometrySnapshot {
+        lensGeometryLock.withLock { lensGeometry }
+    }
+
+    /// Per preview frame this is one dictionary lookup and a compare; the attachment is read four times
+    /// a second per lens.
+    private func recordLensGeometryOnQueue(role: MultiCameraRole, sampleBuffer: CMSampleBuffer, now: UInt64) {
+        if let last = lensGeometryLastReadUptime[role],
+           now &- last < Self.lensGeometryReadIntervalNanoseconds { return }
+        guard role != .front else { return }
+        lensGeometryLastReadUptime[role] = now
+        // matrix_float3x3, column-major: (fx, 0, 0), (0, fy, 0), (cx, cy, 1).
+        guard let data = CMGetAttachment(
+            sampleBuffer, key: kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix, attachmentModeOut: nil
+        ) as? Data,
+            data.count >= MemoryLayout<matrix_float3x3>.size,
+            let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let matrix = data.withUnsafeBytes { $0.loadUnaligned(as: matrix_float3x3.self) }
+        let device = configuredPreviewInputs.first(where: { $0.role == role })?.device
+        let reading = LensIntrinsicsReading(
+            focalLengthX: Double(matrix.columns.0.x),
+            focalLengthY: Double(matrix.columns.1.y),
+            principalPointX: Double(matrix.columns.2.x),
+            principalPointY: Double(matrix.columns.2.y),
+            frameWidth: CVPixelBufferGetWidth(buffer),
+            frameHeight: CVPixelBufferGetHeight(buffer),
+            lensPosition: device.map { Double($0.lensPosition) },
+            uptimeSeconds: ProcessInfo.processInfo.systemUptime
+        )
+        // The factory angles and distances do not change; they are read once per session graph.
+        var extrinsics: (ultraWide: LensExtrinsics?, telephoto: LensExtrinsics?)?
+        if !lensExtrinsicsRead {
+            lensExtrinsicsRead = true
+            extrinsics = readLensExtrinsics()
+        }
+        lensGeometryLock.withLock {
+            lensGeometry.setIntrinsics(reading, for: role)
+            if let extrinsics {
+                lensGeometry.ultraWideToWide = extrinsics.ultraWide
+                lensGeometry.telephotoToWide = extrinsics.telephoto
+            }
+        }
+    }
+
+    private func readLensExtrinsics() -> (ultraWide: LensExtrinsics?, telephoto: LensExtrinsics?) {
+        var devices: [MultiCameraRole: AVCaptureDevice] = [:]
+        for device in makeDiscoverySession().devices where device.constituentDevices.isEmpty {
+            guard let role = role(for: device), devices[role] == nil else { continue }
+            devices[role] = device
+        }
+        guard let wide = devices[.backWide] else { return (nil, nil) }
+        // matrix_float4x3, column-major: three rotation columns, then the translation in millimetres;
+        // X_to = R * X_from + t.
+        func extrinsics(from role: MultiCameraRole) -> LensExtrinsics? {
+            guard let device = devices[role],
+                  let data = AVCaptureDevice.extrinsicMatrix(from: device, to: wide),
+                  data.count >= MemoryLayout<matrix_float4x3>.size else { return nil }
+            let columns = data.withUnsafeBytes { $0.loadUnaligned(as: matrix_float4x3.self) }.columns
+            return LensExtrinsics(columnMajor: [
+                columns.0.x, columns.0.y, columns.0.z,
+                columns.1.x, columns.1.y, columns.1.z,
+                columns.2.x, columns.2.y, columns.2.z,
+                columns.3.x, columns.3.y, columns.3.z
+            ].map(Double.init))
+        }
+        return (extrinsics(from: .backUltraWide), extrinsics(from: .backTelephoto))
+    }
+
+    /// A preview feed is being (re)built: its old reading no longer describes it.
+    private func resetLensGeometryOnQueue(role: MultiCameraRole) {
+        lensGeometryLastReadUptime.removeValue(forKey: role)
+        lensExtrinsicsRead = false
+        lensGeometryLock.withLock { lensGeometry.setIntrinsics(nil, for: role) }
+    }
+
+    // `-camera.multiPhoto.calibrationProbe YES`: one `lens_calibration_probe` line per feed per preview
+    // configuration, with the raw numbers.
+    private static let calibrationProbeEnabled = UserDefaults.standard.bool(forKey: "camera.multiPhoto.calibrationProbe")
+    private var calibrationProbeLoggedRoles: Set<MultiCameraRole> = []
+
+    private func emitCalibrationProbe(role: MultiCameraRole, sampleBuffer: CMSampleBuffer) {
+        func floats(_ data: Data?) -> [Float] {
+            guard let data else { return [] }
+            return data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        }
+        func text(_ values: [Float]) -> String { values.map { String(format: "%.5f", $0) }.joined(separator: ",") }
+        let devices = Dictionary(
+            makeDiscoverySession().devices.compactMap { device -> (MultiCameraRole, AVCaptureDevice)? in
+                guard device.constituentDevices.isEmpty, let role = self.role(for: device) else { return nil }
+                return (role, device)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var fields: [String: String] = ["role": role.rawValue]
+        if let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
+            fields["buffer"] = "\(CVPixelBufferGetWidth(buffer))x\(CVPixelBufferGetHeight(buffer))"
+        }
+        // 3x3, column-major, columns padded to four floats: fx 0 0 _ | 0 fy 0 _ | cx cy 1 _
+        let intrinsic = floats(CMGetAttachment(
+            sampleBuffer, key: kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix, attachmentModeOut: nil
+        ) as? Data)
+        fields["intrinsic_raw"] = intrinsic.isEmpty ? "none" : text(intrinsic)
+        if intrinsic.count >= 10 {
+            fields["fx"] = String(format: "%.3f", intrinsic[0])
+            fields["fy"] = String(format: "%.3f", intrinsic[5])
+            fields["cx"] = String(format: "%.3f", intrinsic[8])
+            fields["cy"] = String(format: "%.3f", intrinsic[9])
+        }
+        if let device = devices[role] {
+            let format = device.activeFormat
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            fields["format"] = "\(dimensions.width)x\(dimensions.height)"
+            fields["fov"] = String(format: "%.3f", format.videoFieldOfView)
+            fields["fov_corrected"] = String(format: "%.3f", format.geometricDistortionCorrectedVideoFieldOfView)
+            fields["correction_supported"] = String(device.isGeometricDistortionCorrectionSupported)
+            fields["correction_enabled"] = String(device.isGeometricDistortionCorrectionEnabled)
+            fields["lens_position"] = String(format: "%.4f", device.lensPosition)
+            // 4x3, column-major: rotation columns, then translation in millimetres, from this lens to the wide.
+            if role != .backWide, let wide = devices[.backWide] {
+                let extrinsic = floats(AVCaptureDevice.extrinsicMatrix(from: device, to: wide))
+                fields["extrinsic_to_wide"] = extrinsic.isEmpty ? "none" : text(extrinsic)
+            }
+        }
+        emit("lens_calibration_probe", fields)
+    }
+
     private func recordPreviewFrameOnQueue(
         role: MultiCameraRole,
         sourceGeneration: UInt64,
         sampleBuffer: CMSampleBuffer
     ) {
         guard previewFrameSourceGenerations[role] == sourceGeneration else { return }
+        if Self.calibrationProbeEnabled, !calibrationProbeLoggedRoles.contains(role) {
+            calibrationProbeLoggedRoles.insert(role)
+            emitCalibrationProbe(role: role, sampleBuffer: sampleBuffer)
+        }
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         guard timestamp.isValid else { return }
         let seconds = timestamp.seconds
         guard seconds.isFinite else { return }
         let clock = CaptureClock(seconds: seconds)
         let now = DispatchTime.now().uptimeNanoseconds
+        recordLensGeometryOnQueue(role: role, sampleBuffer: sampleBuffer, now: now)
         var statistics = previewFrameStatistics[role] ?? PreviewFrameStatistics(
             firstUptime: now,
             lastReportedUptime: now
@@ -1444,7 +1588,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
         var didUseSequentialFallback = false
         var currentPhase: MultiPhotoCapturePhase?
-        while true {
+        // AUDIT1113 (A4/D4): lenses that failed in this take, and whether the one reset retry was used.
+        var roleFailures: [MultiPhotoRoleFailure] = []
+        var didRetryAfterMediaServicesReset = false
+        captureLoop: while true {
             do {
                 try validate(operation)
                 let phaseIndexBase = phaseTimings.count
@@ -1509,7 +1656,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         )
                     ])
                     let phaseStart = hostClock()
-                    let captured = try await capturePhase(
+                    let outcome = try await capturePhase(
                         phase: phase,
                         preferredCaptureRole: preferredCaptureRole,
                         fallbackTimestamp: phaseStart,
@@ -1520,12 +1667,32 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     try await stopSession()
                     canReusePreparedFirstPhase = false
 
-                    for item in captured {
-                        retainedBytes += item.data.count
-                        guard retainedBytes <= maxInMemoryBytes else {
-                            throw MultiPhotoCaptureError.memoryLimitExceeded
+                    var captured: [CapturedPhoto] = []
+                    for item in outcome.photos {
+                        // AUDIT1113: a photo over the byte cap costs that lens only.
+                        guard retainedBytes + item.data.count <= maxInMemoryBytes else {
+                            roleFailures.append(MultiPhotoRoleFailure(role: item.role, error: .memoryLimitExceeded))
+                            continue
                         }
+                        retainedBytes += item.data.count
+                        captured.append(item)
                         capturedPhotos.append(item)
+                    }
+                    roleFailures.append(contentsOf: outcome.failures)
+                    for failure in outcome.failures {
+                        emit("photo_lens_failed_take_continues", [
+                            "audit": "AUDIT1113",
+                            "operation_id": operation.id.uuidString,
+                            "role": failure.role.rawValue,
+                            "error": failure.error.localizedDescription,
+                            "error_domain": failure.error.underlyingDomain ?? "none",
+                            "error_code": failure.error.underlyingCode.map { String($0) } ?? "none",
+                            "kept_photo_count": String(capturedPhotos.count)
+                        ])
+                    }
+                    if outcome.failures.contains(where: { if case .captureTimedOut = $0.error { return true }; return false }) {
+                        // A lens that never answered still owns its delegate; let it drain before the next phase.
+                        try? await waitForDelegatesToDrain(timeout: .seconds(4))
                     }
                     if let first = captured.map(\.presentationTimestamp).min(by: {
                         $0.nanoseconds < $1.nanoseconds
@@ -1542,6 +1709,34 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     completedPhases.append(phase)
                     currentPhase = nil
                 }
+                // AUDIT1113 (D4): lenses that failed with a media-services reset (-11819) are taken ONCE
+                // more; the loop restarts the session for them (stop → configure → start → ready).
+                let retryRoles = MediaServicesResetPolicy.rolesToRetry(
+                    failures: roleFailures.map { ($0.role, $0.error.isMediaServicesReset) },
+                    alreadyRetried: didRetryAfterMediaServicesReset
+                ).filter { role in !capturedPhotos.contains { $0.role == role } }
+                if !retryRoles.isEmpty {
+                    didRetryAfterMediaServicesReset = true
+                    roleFailures.removeAll { retryRoles.contains($0.role) }
+                    let retryPlan = MultiPhotoCapturePriorityPolicy.prioritizing(
+                        self.plan(for: retryRoles), preferredRole: preferredCaptureRole)
+                    emit("multi_photo_media_services_reset_retry", [
+                        "audit": "AUDIT1113",
+                        "operation_id": operation.id.uuidString,
+                        "roles": retryRoles.map(\.rawValue).joined(separator: ","),
+                        "kept_photo_count": String(capturedPhotos.count),
+                        "actual_plan": capturePlanDescription(retryPlan)
+                    ])
+                    if retryPlan.kind != .unavailable {
+                        // Give the media server a moment to come back before the session restarts.
+                        try await Task.sleep(for: .milliseconds(500))
+                        plan = retryPlan
+                        continue captureLoop
+                    }
+                    roleFailures.append(contentsOf: retryRoles.map {
+                        MultiPhotoRoleFailure(role: $0, error: .noSupportedPlan)
+                    })
+                }
                 break
             } catch let captureError {
                 try? await stopSession()
@@ -1557,7 +1752,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         "drain_error": drainError.localizedDescription
                     ])
                 }
-                let completedRoles = Set(capturedPhotos.map(\.role))
+                // AUDIT1113: a lens that already failed in this take is not taken again by the fallback.
+                let completedRoles = Set(capturedPhotos.map(\.role)).union(roleFailures.map(\.role))
                 let remainingRoles = roles.filter { !completedRoles.contains($0) }
                 let canFallback = shouldFallBackToSequential(captureError)
                     && !isSingleRoleHardwareBudgetFailure(captureError, phase: currentPhase)
@@ -1575,9 +1771,19 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         "exact_simultaneous": String(plan.isExactSimultaneous),
                         "unsupported_single_role_hardware_cost": String(
                             isSingleRoleHardwareBudgetFailure(captureError, phase: currentPhase)
-                        )
+                        ),
+                        "kept_photo_count": String(capturedPhotos.count)
                     ])
-                    throw captureError
+                    // AUDIT1113 (A4): photos already received are saved; the lenses still to come are
+                    // reported missing. A cancelled take (mode left) keeps nothing, as before.
+                    guard !capturedPhotos.isEmpty, !(captureError is CancellationError),
+                          captureOperation.isOperationValid(operation) else {
+                        throw captureError
+                    }
+                    let failure = MultiPhotoCaptureError.lensFailure(
+                        role: remainingRoles.first ?? currentPhase?.roles.first ?? .backWide, error: captureError)
+                    roleFailures.append(contentsOf: remainingRoles.map { MultiPhotoRoleFailure(role: $0, error: failure) })
+                    break captureLoop
                 }
                 didUseSequentialFallback = true
                 previewMaximumPhotoPixelCount = maximumPhotoPixelCount
@@ -1628,13 +1834,21 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
         guard let presentationStart = orderedCapturedPhotos.map(\.presentationTimestamp.nanoseconds).min()
             .map(CaptureClock.init(nanoseconds:)) else {
-            throw MultiPhotoCaptureError.captureFailed("There is no capture result.")
+            // AUDIT1113 (D4): every lens failed; report the first lens error with its domain/code.
+            throw roleFailures.first?.error ?? MultiPhotoCaptureError.captureFailed("There is no capture result.")
         }
         var assets: [MultiPhotoAsset] = []
         var dataByAssetID: [String: Data] = [:]
         var appliedDimensions: [MultiCameraRole: MultiPhotoDimensions] = [:]
         for item in orderedCapturedPhotos {
             let assetID = "\(takeID)-\(item.role.rawValue)"
+            var leveling: MultiPhotoHorizonLeveling?
+            defer {
+                // MERGEHZ1113: what Horizon did to this picture travels with its asset.
+                if let leveling, let index = assets.lastIndex(where: { $0.id == assetID }) {
+                    assets[index] = assets[index].withHorizonLeveling(leveling)
+                }
+            }
             assets.append(MultiPhotoAsset(
                 id: assetID,
                 role: item.role,
@@ -1649,15 +1863,19 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             let requested = requestedPhotoDimensionsByRole[item.role] ?? requestedPhotoDimensions
             do {
                 let output = try Self.resizedPhotoData(item.data, requested: requested)
-                dataByAssetID[assetID] = Self.horizonLevelled(
+                let levelled = Self.horizonLevelledPhoto(
                     output.data, rollRadians: horizonRollRadians, fixedCropRadians: horizonFixedCropRadians, isHEIF: horizonOutputIsHEIF
                 )
+                dataByAssetID[assetID] = levelled.data
+                leveling = levelled.leveling
                 appliedDimensions[item.role] = output.dimensions
             } catch {
                 // Preserve the captured image if encoding the smaller copy fails.
-                dataByAssetID[assetID] = Self.horizonLevelled(
+                let levelled = Self.horizonLevelledPhoto(
                     item.data, rollRadians: horizonRollRadians, fixedCropRadians: horizonFixedCropRadians, isHEIF: horizonOutputIsHEIF
                 )
+                dataByAssetID[assetID] = levelled.data
+                leveling = levelled.leveling
                 appliedDimensions[item.role] = item.appliedPhotoDimensions
                 emit("photo_resize_failed", ["role": item.role.rawValue, "error": error.localizedDescription])
             }
@@ -1683,11 +1901,20 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             nativeCaptureTimestamps: capturedPhotos.map {
                 $0.hasNativeCaptureTimestamp ? $0.presentationTimestamp.nanoseconds : nil
             })
+        // AUDIT1113 (A4): the take carries which lens is missing and why; it travels with the deferred job.
+        let captureFailures = roleFailures.map { failure in
+            MultiPhotoManifestError(
+                assetID: "\(takeID)-\(failure.role.rawValue)", role: failure.role, stage: "capture",
+                message: failure.error.localizedDescription
+                    + (failure.error.underlyingCode.map { " (\(failure.error.underlyingDomain ?? "") \($0))" } ?? "")
+            )
+        }
         let take = MultiPhotoTake(
             takeID: takeID,
             plan: measuredPlan,
             commonStart: commonStart,
-            assets: assets
+            assets: assets,
+            captureFailures: captureFailures
         )
         let staged = MultiPhotoStagedResult(
             take: take,
@@ -1698,6 +1925,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             "operation_id": operation.id.uuidString,
             "take_id": takeID,
             "asset_count": String(assets.count),
+            "missing_roles": roleFailures.map(\.role.rawValue).joined(separator: ","),
+            "reset_retry_used": String(didRetryAfterMediaServicesReset),
             "bytes": String(dataByAssetID.values.reduce(0) { $0 + $1.count })
         ])
         return staged
@@ -1735,7 +1964,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 derivedAssets: derivativeResult.derivedAssets,
                 derivatives: derivativeResult.dataByDerivedAssetID
             )
-            var errors = derivativeResult.errors
+            // AUDIT1113 (A4): a lens that delivered no photo is reported in the manifest by role.
+            var errors = staged.take.captureFailures + derivativeResult.errors
             var compositionAssets: [MultiPhotoCompositionAsset] = []
             var dataByCompositionAssetID: [String: Data] = [:]
             var fusionProvenance: RearUltraWideFusionProvenance?
@@ -1752,6 +1982,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     maximumBytes: maximumBytes
                 )
                 emitEvent(outcome.event, outcome.fields)
+                // DEVCAL1113: the phone's own prediction next to the measurement.
+                if let check = outcome.deviceCheckFields {
+                    emitEvent("wide_extended_device_check", check)
+                }
                 if let asset = outcome.asset, let data = outcome.data {
                     compositionAssets.append(asset)
                     dataByCompositionAssetID[asset.id] = data
@@ -1766,11 +2000,15 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     requestedRoles: requiredRoleOrder,
                     capturedRoles: capturedRoles
                 ) || !staged.take.plan.isExactSimultaneous {
+                    let missing = staged.take.missingRoles
                     errors.append(MultiPhotoManifestError(
                         assetID: staged.take.takeID,
-                        role: .backWide,
+                        role: missing.first ?? .backWide,
                         stage: "composition",
-                        message: "The rear three-camera result was not an exact simultaneous capture, so it was not composited."
+                        message: missing.isEmpty
+                            ? "The rear three-camera result was not an exact simultaneous capture, so it was not composited."
+                            // AUDIT1113: name the lens instead of blaming the timing.
+                            : "Composite skipped: the \(missing.map(\.rawValue).joined(separator: ", ")) photo was not captured. The other photos were saved."
                     ))
                 } else if lutConfiguration.identifier?.isEmpty == false,
                           !Self.hasCompleteCompositionLUTInputs(
@@ -2022,6 +2260,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         var provenance: MultiPhotoFusionProvenance?
         var event = "wide_extended_composition_failed"
         var fields: [String: String] = [:]
+        var deviceCheckFields: [String: String]?
     }
 
     /// WIDEBIG1112: the same merge the deferred queue runs, for takes processed in memory.
@@ -2041,6 +2280,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             )
             outcome.fields["reason"] = message
             return outcome
+        }
+        // AUDIT1113 (A4): a Merge take that lost one of its two lenses keeps the lens it has and
+        // skips only the merge, with a reason that names the missing lens.
+        let missingMergeRoles = WideExtendedCompositionPolicy.requiredRoles.filter { role in
+            !staged.take.assets.contains { $0.role == role }
+        }
+        if !missingMergeRoles.isEmpty {
+            outcome.event = "wide_extended_composition_blocked"
+            outcome.fields["missing_roles"] = missingMergeRoles.map(\.rawValue).joined(separator: ",")
+            return fail("Merge skipped: the \(missingMergeRoles.map(\.rawValue).joined(separator: ", ")) photo was not captured. The other photo was saved.")
         }
         if let reason = WideExtendedCompositionPolicy.blockReason(for: staged.take) {
             outcome.event = "wide_extended_composition_blocked"
@@ -2072,6 +2321,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             outcome.event = "wide_extended_composition_completed"
             outcome.fields.merge(diagnostics.fields) { current, _ in current }
             outcome.fields["bytes"] = String(result.data.count)
+            outcome.deviceCheckFields = diagnostics.deviceCheckFields?
+                .merging(["take_id": staged.take.takeID]) { current, _ in current }
             outcome.provenance = MultiPhotoFusionProvenance(
                 algorithmVersion: WideExtendedCompositionCore.algorithmVersion,
                 appliedOutcome: diagnostics.usedRegistration ? "merged" : "merged_unregistered",
@@ -2474,6 +2725,13 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 throw MultiPhotoCaptureError.cannotAddOutput(deviceID)
             }
             session.addConnection(dataConnection)
+            // DEVCAL1113: every preview feed is asked for this phone's own intrinsic matrix (focal length
+            // and optical centre). It arrives as an attachment on frames that are delivered anyway.
+            if dataConnection.isCameraIntrinsicMatrixDeliverySupported {
+                dataConnection.isCameraIntrinsicMatrixDeliveryEnabled = true
+            }
+            resetLensGeometryOnQueue(role: role)
+            calibrationProbeLoggedRoles.remove(role)
             previewFrameSourceGeneration &+= 1
             let sourceGeneration = previewFrameSourceGeneration
             previewFrameTimestamps.removeValue(forKey: role)
@@ -4664,7 +4922,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                         // recording FPS. Match the existing MultiPhoto preview
                         // reservation while retaining native still dimensions
                         // and balanced quality. Adding the input clears the cap.
-                        input.videoMinFrameDurationOverride = CMTime(value: 1, timescale: 15)
+                        // MERGESYNC1113: one or two lenses feed the capture graph at 30 fps, three keep 15. The photos
+                        // are taken from frames already in hand; at 15 fps the ultra-wide's was about 0.25 s old and
+                        // the wide's 0.01-0.12 s, at 30 fps 0.14 s and 0.06-0.09 s, so the two shutters are 0.06-0.08 s
+                        // apart instead of 0.12-0.25 s (iPhone 11 Pro, 11/13). The two-lens graph costs 0.69 instead
+                        // of 0.45; three lenses at 30 fps were not tried and could pass the budget.
+                        // Probe: `-camera.multiPhoto.captureInputFPS 15|30` forces either.
+                        let forcedInputFPS = UserDefaults.standard.integer(forKey: "camera.multiPhoto.captureInputFPS")
+                        let inputFPS: Int32 = forcedInputFPS == 15 || forcedInputFPS == 30
+                            ? Int32(forcedInputFPS) : (phase.roles.count <= 2 ? 30 : 15)
+                        input.videoMinFrameDurationOverride = CMTime(value: 1, timescale: inputFPS)
 
                         let output = AVCapturePhotoOutput()
                         guard self.session.canAddOutput(output) else {
@@ -4963,7 +5230,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         fallbackTimestamp: CaptureClock,
         operation: OperationToken,
         maximumAdditionalBytes: Int
-    ) async throws -> [CapturedPhoto] {
+    ) async throws -> MultiPhotoPhaseOutcome<CapturedPhoto> {
         let submissionGate = MultiPhotoCaptureSubmissionGate()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -4999,15 +5266,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                     }
                     let coordinatorID = UUID()
                     let coordinator = CapturePhaseCoordinator(
-                        expectedCount: outputs.count,
+                        expectedRoles: outputs.map(\.role),
                         maxBytes: maximumAdditionalBytes
                     ) { result in
                         self.captureOperation.clearActivePhaseCoordinator(id: coordinatorID)
                         continuation.resume(with: result)
                     }
                     self.captureOperation.setActivePhaseCoordinator(coordinator, id: coordinatorID, submissionGate: submissionGate)
+                    // AUDIT1113 (A4): the deadline keeps the photos that arrived; silent lenses are reported.
                     self.queue.asyncAfter(deadline: .now() + 15) {
-                        coordinator.cancel(with: MultiPhotoCaptureError.captureTimedOut)
+                        coordinator.timeOut()
                     }
                     // MPFAST1005: prepare the whole group before submitting any
                     // shutter request. No diagnostic callback belongs between
@@ -5061,14 +5329,18 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                                         "processing_callback_timestamp_ns": String(photo.hostTimestamp.nanoseconds)
                                     ])
                                 case .failure(let error):
+                                    let lensError = MultiPhotoCaptureError.lensFailure(role: configured.role, error: error)
                                     self.emit("photo_delegate_failed", [
                                         "operation_id": operation.id.uuidString,
                                         "role": configured.role.rawValue,
                                         "device": configured.deviceID,
-                                        "error": error.localizedDescription
+                                        "error": error.localizedDescription,
+                                        "error_domain": lensError.underlyingDomain ?? "none",
+                                        "error_code": lensError.underlyingCode.map { String($0) } ?? "none",
+                                        "media_services_reset": String(lensError.isMediaServicesReset)
                                     ])
                                 }
-                                coordinator.receive(result)
+                                coordinator.receive(role: configured.role, result)
                             }
                         }
                         self.activeDelegates[delegateID] = delegate

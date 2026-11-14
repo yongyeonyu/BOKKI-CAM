@@ -1035,7 +1035,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ask your MDM administrator to allow BOKKI CAM camera access."
+            "value": "Camera access is restricted on this iPhone. Check Screen Time or device management settings."
           }
         }
       }
@@ -1045,7 +1045,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "You can explore modes and settings without camera access. Preview and capture are unavailable; options shown here are for UI testing."
+            "value": "You can look through modes and settings without camera access. Preview and capture are unavailable until you allow the camera in Settings."
           }
         }
       }
@@ -2518,6 +2518,127 @@
           "stringUnit": {
             "state": "translated",
             "value": "Wide"
+          }
+        }
+      }
+    },
+    "camera.light.angle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Angle"
+          }
+        }
+      }
+    },
+    "camera.light.glow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Glow"
+          }
+        }
+      }
+    },
+    "camera.light.intensity": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Intensity"
+          }
+        }
+      }
+    },
+    "camera.light.length": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Length"
+          }
+        }
+      }
+    },
+    "camera.light.off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        }
+      }
+    },
+    "camera.light.photoModesOnly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Photo modes only"
+          }
+        }
+      }
+    },
+    "camera.light.points": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Points"
+          }
+        }
+      }
+    },
+    "camera.light.preview": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Light preview"
+          }
+        }
+      }
+    },
+    "camera.light.sample": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sample picture"
+          }
+        }
+      }
+    },
+    "camera.light.starlight": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starlight"
+          }
+        }
+      }
+    },
+    "camera.light.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Light"
           }
         }
       }

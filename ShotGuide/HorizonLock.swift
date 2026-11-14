@@ -66,11 +66,15 @@ protocol HorizonLockMediaSink: AnyObject, Sendable {
     var didApplyFinalAspectCrop: Bool { get }
     /// OISAU1014A: source-clock zero must survive buffering for external audio alignment.
     var videoTimelineOriginSeconds: Double? { get }
+    /// AUDIT1113: after `finish`, true when audio was requested but none arrived, so the saved
+    /// movie is silent by circumstance (readback must not demand an audio track).
+    var finishedWithoutAudio: Bool { get }
 }
 
 extension HorizonLockMediaSink {
     var didApplyFinalAspectCrop: Bool { false }
     var videoTimelineOriginSeconds: Double? { nil }
+    var finishedWithoutAudio: Bool { false }
 }
 
 
@@ -103,4 +107,5 @@ final class HorizonCompanionMediaSink: HorizonLockMediaSink, @unchecked Sendable
     }
     var didApplyFinalAspectCrop: Bool { primary.didApplyFinalAspectCrop }
     var videoTimelineOriginSeconds: Double? { primary.videoTimelineOriginSeconds }
+    var finishedWithoutAudio: Bool { primary.finishedWithoutAudio }
 }

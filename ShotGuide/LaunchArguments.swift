@@ -99,6 +99,7 @@ enum LaunchFlag {
     case uiTestMenuProbe
     case uiTestDistortionProbe
     case uiTestMergeAdjustPanel
+    case uiTestLightPanel
     case uiTestMergeAdjustZoom
     case uiTestMergeAdjustZoomCenter
     case uiTestPurgeCaptureStaging
@@ -256,6 +257,8 @@ enum LaunchFlag {
         case .uiTestDistortionProbe: "-ShotGuideUITestDistortionProbe"
         // MERGEADJ1113: opens the merge adjust panel at launch, for screenshots without a tap.
         case .uiTestMergeAdjustPanel: "-ShotGuideUITestMergeAdjustPanel"
+        // GLOW1114: opens the look picker with the Light panel shown, for screenshots without a tap.
+        case .uiTestLightPanel: "-ShotGuideUITestLightPanel"
         // MERGEZOOM1113: `<scale>` and `<x,y>` (0…1 in the ultra-wide picture) for the merge preview zoom.
         case .uiTestMergeAdjustZoom: "-ShotGuideUITestMergeAdjustZoom"
         case .uiTestMergeAdjustZoomCenter: "-ShotGuideUITestMergeAdjustZoomCenter"

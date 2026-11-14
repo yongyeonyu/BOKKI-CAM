@@ -773,7 +773,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
 
     // MARK: Formats
 
-    private struct FormatPlan {
+    struct FormatPlan {
         let luma: MTLPixelFormat
         let chroma: MTLPixelFormat
         let sixteenBit: Bool
@@ -782,7 +782,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
 
     /// Texel value to Y' and C. 10-bit planes store the code in the top bits of 16, so a texel is
     /// code * 64 / 65535.
-    private static func plan(for format: OSType) -> FormatPlan? {
+    static func plan(for format: OSType) -> FormatPlan? {
         let tenBit: Float = 65535 / 64
         switch format {
         case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
@@ -802,7 +802,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         }
     }
 
-    private static func matrixCoefficients(of buffer: CVPixelBuffer) -> SIMD2<Float>? {
+    static func matrixCoefficients(of buffer: CVPixelBuffer) -> SIMD2<Float>? {
         let matrix = CVBufferCopyAttachment(buffer, kCVImageBufferYCbCrMatrixKey, nil) as? String
         if matrix == nil || matrix == (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String) { return SIMD2(0.2126, 0.0722) }
         if matrix == (kCVImageBufferYCbCrMatrix_ITU_R_2020 as String) { return SIMD2(0.2627, 0.0593) }
@@ -872,41 +872,79 @@ enum LiveLUTPolicy {
 }
 
 /// SAVEHW1101: a plain take's frames on their way to the writer. The viewfinder keeps the sensor frame.
+/// LIGHTVID1114: the Light effect is drawn after the look, or alone on a take with no look.
 final class LiveLUTFrameGrader: @unchecked Sendable {
-    private let grader: LiveLUTMetalGrader
+    private let grader: LiveLUTMetalGrader?
+    private let light: LiveLightTrailRenderer?
     private let lock = NSLock()
     private var graded = 0
     private var missed = 0
+    private var lit = 0
+    private var unlit = 0
     private var pool: CVPixelBufferPool?
     private var poolSignature: String?
     private var format: CMVideoFormatDescription?
 
-    init(grader: LiveLUTMetalGrader) { self.grader = grader }
+    init(grader: LiveLUTMetalGrader?, light: LiveLightTrailRenderer? = nil) {
+        self.grader = grader
+        self.light = light
+    }
 
+    /// Frames that took the look, and frames that should have and did not.
     var counts: (graded: Int, missed: Int) { lock.withLock { (graded, missed) } }
+    /// LIGHTVID1114: frames that took the Light effect, and frames that should have and did not.
+    var lightCounts: (lit: Int, unlit: Int)? { light == nil ? nil : lock.withLock { (lit, unlit) } }
 
-    /// The graded copy of a frame; the frame itself when it cannot be graded, which is counted.
+    /// The frame with the look and the Light effect; a stage that cannot be drawn is skipped and counted.
     func grade(_ sample: CMSampleBuffer) -> CMSampleBuffer {
-        guard let source = CMSampleBufferGetImageBuffer(sample),
-              let destination = makeBuffer(like: source),
-              grader.render(source: source, destination: destination, faces: grader.liveFaces(in: source),
-                            faceColors: grader.liveFaceColors) || renderOnCoreImage(source, to: destination),
-              let output = makeSample(destination, matching: sample, source: source) else {
-            lock.withLock { missed += 1 }
+        guard let source = CMSampleBufferGetImageBuffer(sample) else {
+            lock.withLock { missed += grader == nil ? 0 : 1; unlit += light == nil ? 0 : 1 }
             return sample
         }
-        lock.withLock { graded += 1 }
+        var current = source
+        if let grader {
+            if let destination = makeBuffer(like: source),
+               grader.render(source: source, destination: destination, faces: grader.liveFaces(in: source),
+                             faceColors: grader.liveFaceColors) || renderOnCoreImage(grader, source, to: destination) {
+                propagate(from: source, to: destination)
+                current = destination
+                lock.withLock { graded += 1 }
+            } else {
+                lock.withLock { missed += 1 }
+            }
+        }
+        if let light {
+            if let destination = makeBuffer(like: current) {
+                // The renderer reads the frame's colour tags; a pooled buffer has none until they are copied.
+                propagate(from: source, to: destination)
+                if light.render(source: current, destination: destination) {
+                    current = destination
+                    lock.withLock { lit += 1 }
+                } else {
+                    lock.withLock { unlit += 1 }
+                }
+            } else {
+                lock.withLock { unlit += 1 }
+            }
+        }
+        guard current !== source, let output = makeSample(current, matching: sample) else { return sample }
         return output
     }
 
     /// A frame the GPU pass could not serve still takes the look, so the file has no ungraded frames in it.
-    private func renderOnCoreImage(_ source: CVPixelBuffer, to destination: CVPixelBuffer) -> Bool {
+    private func renderOnCoreImage(_ grader: LiveLUTMetalGrader, _ source: CVPixelBuffer, to destination: CVPixelBuffer) -> Bool {
         let image = CIImage(cvPixelBuffer: source)
         guard let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3),
               let graded = CameraLUTRenderer.filteredImage(image, item: grader.item, intensity: grader.amount,
                                                            colorSpace: space) else { return false }
         CameraGPUResources.context(.realtime).render(graded, to: destination, bounds: image.extent, colorSpace: space)
         return true
+    }
+
+    private func propagate(from source: CVPixelBuffer, to buffer: CVPixelBuffer) {
+        if let attachments = CVBufferCopyAttachments(source, .shouldPropagate) {
+            CVBufferSetAttachments(buffer, attachments, .shouldPropagate)
+        }
     }
 
     private func makeBuffer(like source: CVPixelBuffer) -> CVPixelBuffer? {
@@ -930,10 +968,7 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
         return buffer
     }
 
-    private func makeSample(_ buffer: CVPixelBuffer, matching sample: CMSampleBuffer, source: CVPixelBuffer) -> CMSampleBuffer? {
-        if let attachments = CVBufferCopyAttachments(source, .shouldPropagate) {
-            CVBufferSetAttachments(buffer, attachments, .shouldPropagate)
-        }
+    private func makeSample(_ buffer: CVPixelBuffer, matching sample: CMSampleBuffer) -> CMSampleBuffer? {
         if format == nil {
             guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer,
                                                                formatDescriptionOut: &format) == noErr else { return nil }

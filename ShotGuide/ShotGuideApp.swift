@@ -68,7 +68,12 @@ struct ShotGuideApp: App {
         // STORCLR1106: a launch that starts recording before the sweep tries again each minute until the camera rests.
         Task.detached(priority: .utility) {
             try? await Task.sleep(for: .seconds(20))
+            // AUDIT1113 A5: development builds only. Documents is open in the Files app, and the sweep goes by the
+            // shape of a name (capitals and digits), so in a customer's hands it could remove their own `TRIP2025`
+            // or `GH6-sunset.mov`. A release build writes no reports (the launch flags are compiled out).
+            #if DEBUG
             if !LaunchArguments.hasAnyUITestArgument { CaptureStorageCleanupPolicy.removeTestReports() }
+            #endif
             for _ in 0..<30 {
                 if !CameraProcessingActivity.shared.isCaptureActive {
                     _ = await DeferredCaptureProcessing.shared.cleanUpStorage(includingUnsaved: false)

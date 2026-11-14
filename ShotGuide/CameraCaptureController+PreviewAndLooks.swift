@@ -366,7 +366,8 @@ extension CameraCaptureController {
     /// whatever the storage setting; stabilization then stays off the lookahead rungs (`stabilizationAvoidsLookahead`).
     /// A live-graded plain take writes one file, with no original before the LUT.
     func liveLUTRecordingWanted(_ settings: ShotGuideCaptureSettings) -> Bool {
-        liveLUTGradingEligible(settings) && lutIntensity > 0 && !settings.horizonLockMode.isEnabled
+        (liveLUTGradingEligible(settings) && lutIntensity > 0 && !settings.horizonLockMode.isEnabled)
+            || activeVideoLightEffect(settings) != nil   // LIGHTVID1114
     }
 
     private func syncLiveLUTRecording() {
@@ -780,7 +781,8 @@ extension CameraCaptureController {
     /// `lut_preview_deferred` diagnostic cannot drift apart.
     private func lutPreviewFramesRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
         VideoModeStabilizationPolicy.lutPreviewFramesRequired(
-            lutRequiresFrames: selectedLUTRequiresPreviewFrames,
+            // LIGHTVID1114: the viewfinder draws a Video take's Light effect from frames, like a look.
+            lutRequiresFrames: selectedLUTRequiresPreviewFrames || activeVideoLightEffect(configuration) != nil,
             sharesHighRateMovieData: configuration.sharesHighRateMovieData,
             intent: stabilizationOnHasNoEffect(configuration) ? .off : configuration.effectiveVideoStabilizationIntent,
             recordingPreference: configuration.lookaheadCheckPreference
@@ -845,7 +847,8 @@ extension CameraCaptureController {
             horizonLockEnabled: configuration.horizonLockMode.isEnabled,
             lutRequiresFrames: lutPreviewFramesRequired(for: configuration),
             qualityLabEnabled: qualityLabEnabled,
-            analysisOverlaysEnabled: analysisEnabled,
+            // GLOW1114: the Light panel takes one frame from the preview, then gives the tap back.
+            analysisOverlaysEnabled: analysisEnabled || lightPanelRequestsPreviewFrame,
             portraitLightingEnabled: portraitLightingEnabled,
             softwareApertureEnabled: apertureEnabled,
             stabilizedVideoPreviewEnabled: configuration.stabilizedSingleCameraPreviewEnabled,

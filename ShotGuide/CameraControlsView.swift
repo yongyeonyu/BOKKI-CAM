@@ -65,6 +65,10 @@ struct CameraControlsView: View {
     let appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration?
     let outputIsPortrait: Bool
     let layoutSize: CGSize?
+    /// AUDIT1113 (C2): lifted into the notch/Island ear, or a row of its own when the screen has none.
+    let topChromePlacement: CameraTopChromePlacement
+    /// AUDIT1113 (C2): points the bottom group is drawn higher; 0 with a home indicator (`CameraBottomControlsLift`).
+    let bottomControlsLift: CGFloat
     let contentRotationDegrees: Double
     let recentThumbnail: Image?
     let recentResult: CaptureResult?
@@ -196,6 +200,8 @@ struct CameraControlsView: View {
         appliedDualVideoConfiguration: DualCaptureAppliedVideoConfiguration? = nil,
         outputIsPortrait: Bool = false,
         layoutSize: CGSize? = nil,
+        topChromePlacement: CameraTopChromePlacement = .standardLift,
+        bottomControlsLift: CGFloat = 0,
         contentRotationDegrees: Double = 0,
         recentThumbnail: Image? = nil,
         recentResult: CaptureResult? = nil,
@@ -267,6 +273,8 @@ struct CameraControlsView: View {
         self.appliedDualVideoConfiguration = appliedDualVideoConfiguration
         self.outputIsPortrait = outputIsPortrait
         self.layoutSize = layoutSize
+        self.topChromePlacement = topChromePlacement
+        self.bottomControlsLift = bottomControlsLift
         self.contentRotationDegrees = contentRotationDegrees
         self.recentThumbnail = recentThumbnail
         self.recentResult = recentResult
@@ -325,9 +333,10 @@ struct CameraControlsView: View {
         GeometryReader { proxy in
             let width = layoutSize?.width ?? proxy.size.width
             let height = layoutSize?.height ?? proxy.size.height
+            // AUDIT1113 (C2): an own capsule row takes its height from the panel's budget (0 on notch/Island phones).
             let expandedHeight = CameraUIControlMetrics.expandedPanelHeight(
                 availableWidth: width,
-                availableHeight: height
+                availableHeight: height - topChromePlacement.addedChromeHeight
             )
             VStack(spacing: 0) {
                 topBar
@@ -763,7 +772,8 @@ struct CameraControlsView: View {
     }
 
     var bottomControlsVerticalOffset: CGFloat {
-        CameraUIControlMetrics.bottomControlsVerticalOffset + 14
+        // AUDIT1113 (C2): without a home indicator the group is drawn higher so the shutter ends on screen.
+        CameraUIControlMetrics.bottomControlsVerticalOffset + 14 - bottomControlsLift
     }
 
     var recordingControlTitle: String? {

@@ -177,6 +177,8 @@ actor CameraCaptureService {
     var horizonLiveLUT: (item: CameraLUTItem, intensity: Double)?
     var horizonLiveLUTActive = false
     var liveLUTFrameGrader: LiveLUTFrameGrader?
+    /// LIGHTVID1114: the Light effect the next plain Video take draws on its frames; nil for none.
+    var liveLightEffect: CameraLightEffect?
 
     var horizonLockAudioDelegate: HorizonLockAudioSampleBufferDelegate?
     var horizonLockTransformObserver: (@Sendable (HorizonLockTransform) -> Void)?
@@ -229,8 +231,18 @@ actor CameraCaptureService {
         let delegate: PhotoCaptureDelegate
         let continuation: CheckedContinuation<CaptureResult, Error>
         let timeout: Task<Void, Never>
+        /// AUDIT1113: the shot is meant to reach Photos (directly, or through the effects job).
+        var savesLateDelivery = true
     }
     var photoRequests: [Int64: PhotoRequest] = [:]
+    /// AUDIT1113 (A4): shots already reported as ended (timeout, graph reset, task cancel) whose camera
+    /// callback may still arrive. The delegate is retained so a late photo is delivered, not dropped.
+    struct EndedPhotoRequest {
+        let delegate: PhotoCaptureDelegate
+        let reason: LatePhotoDeliveryPolicy.EndReason
+        let savesLateDelivery: Bool
+    }
+    var endedPhotoRequests: [Int64: EndedPhotoRequest] = [:]
     var photosInFlight: Int { photoRequests.count }
     var focusContinuation: CheckedContinuation<Void, Error>?
     var focusTimeoutTask: Task<Void, Never>?
@@ -386,6 +398,8 @@ actor CameraCaptureService {
     var airPodsVideoOrigin: Double?
     /// AIRPODS1028: false while the AirPods recorder owns the audio of the current take.
     var recordingMovieCarriesCaptureAudio = true
+    /// AUDIT1113 (C3): this take's microphone plan (set at start; read by the stop notice).
+    var recordingAudioPlan: RecordingAudioPlan?
     var savesSystemEndedTake = false
     var airPodsCorrectedVideoOrigin: Double?
 

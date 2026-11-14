@@ -128,6 +128,8 @@ extension DeferredCaptureProcessing {
             try applyFileProtection(to: url)
         }
         try writeJournal(job)
+        // AUDIT1113 A2: the journal now owns the take; the pre-journal marker has done its job.
+        Self.removeTakeMarker(in: job.directory)
         if job.pipConfiguration != nil, !job.awaitsFinishApproval { scheduledCompositionJobs.insert(job.id) }
     }
 
@@ -547,6 +549,12 @@ extension DeferredCaptureProcessing {
                 identifiers: originals.compactMap { job.photoIdentifiers[$0.url.path] })
             return PriorityRunResult(job: job, targets: originals, savedURLs: originals.map(\.url))
         }
+        // AUDIT1113 B1: the originals are in Photos (or were offered); the render carries the crash marker.
+        // A take with nothing to render (an adopted take, a plain take) is never guarded: a kill there is not a
+        // crash the job caused, and parking it would stop the only retry its originals get.
+        if Self.rendersSomething(job) { try await admitProcessingAttempt(job) }
+        let attemptDirectory = job.directory
+        defer { finishProcessingAttempt(in: attemptDirectory) }
         activeQueueJob = job.id
         activeQueueStartedAt = Date()
         activeQueueStage = "Preparing"
@@ -715,6 +723,10 @@ extension DeferredCaptureProcessing {
         _ priority: PriorityRunResult
     ) async throws -> (job: DeferredCaptureJob, targets: [VideoTarget]) {
         var job = priority.job
+        // AUDIT1113 B1: composition (PiP, HUD, Dual Aspect, audio) is the other heavy pass.
+        if !job.idleCompleted, Self.rendersSomething(job) { try await admitProcessingAttempt(job) }
+        let attemptDirectory = job.directory
+        defer { finishProcessingAttempt(in: attemptDirectory) }
         activeQueueJob = job.id
         activeQueueStartedAt = Date()
         activeQueueStage = "Composing"

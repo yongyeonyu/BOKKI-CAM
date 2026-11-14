@@ -472,8 +472,33 @@ final class CameraCaptureController {
             )
         }
     }
+    // DEVCAL1113: this phone's own lens values for Merge (size ratio, centre offset): the reading of the
+    // running preview, or the last one stored until the first frame arrives. The preview and the merge
+    // request both read this one value.
+    var multiPhotoDeviceLens: MultiPhotoDeviceLensBase? = loadStoredMultiPhotoDeviceLens()
+    /// The reading last logged (and stored) this session.
+    @ObservationIgnored var multiPhotoDeviceLensLastRecorded: DeviceLensDefaults?
     /// MERGEADJ1113: the adjust panel is open over the merge preview.
     var isMultiPhotoMergeAdjusting = LaunchArguments.has(.uiTestMergeAdjustPanel)
+    // GLOW1114: the "Light" setting for saved photos (Off / Glow / Starlight, each with its own values).
+    // `-camera.photo.light.*` launch arguments set it for a run, like the other `camera.*` values.
+    var photoLightEffect: CameraLightEffectSettings = loadPhotoLightEffect() {
+        didSet {
+            guard photoLightEffect != oldValue,
+                  Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
+            photoLightEffect.save(to: .standard)
+        }
+    }
+    /// GLOW1114: the Light panel is open inside the look picker.
+    var isLightPanelOpen = LaunchArguments.has(.uiTestLightPanel)
+    /// GLOW1114: the panel's still with the effect drawn; nil while the frame is being grabbed.
+    var lightPanelStill: UIImage?
+    /// GLOW1114: true while the panel waits for one preview frame from a preview that normally sends none.
+    var lightPanelRequestsPreviewFrame = false
+    @ObservationIgnored var lightPanelSource: CameraLightPanelSource?
+    @ObservationIgnored var lightPanelGrabTask: Task<Void, Never>?
+    @ObservationIgnored var lightPanelRendering = false
+    @ObservationIgnored var lightPanelRenderRevision = 0
     @ObservationIgnored var multiPhotoMergeAdjustLogTask: Task<Void, Never>?
     var multiPhotoPlan: MultiPhotoCapturePlan?
     var multiPhotoPreviewPlan: MultiPhotoPreviewPlan?
@@ -642,6 +667,8 @@ final class CameraCaptureController {
         return action != .normalCapture && action != .ignore
     }
     var recordingWantsPhotoLibrarySave = false
+    /// AUDIT1113 (C3): the current take's microphone plan (silent when the microphone is declined).
+    @ObservationIgnored var recordingAudioPlan: RecordingAudioPlan?
     var airPodsRecordingStatus: String?
     var completedAirPodsAudioPlan: AirPodsMovieAudioPlan?
     var airPodsOwningGraph: ActiveCaptureGraph = .none
@@ -847,13 +874,29 @@ final class CameraCaptureController {
     /// MERGEPV1113: wide / ultra-wide size ratio for the merge preview; `nil` while the merge preview is off.
     var multiPhotoMergePreviewZoomRatio: Double? {
         guard multiPhotoEffectiveRoles.lockedToMergePair else { return nil }
-        return WideExtendedCompositionPolicy.zoomRatio(calibration: multiPhotoCalibrationProfile)
+        // DEVCAL1113: the phone's own reading first; the same value the merge request carries.
+        guard let deviceLens = multiPhotoDeviceLens else {
+            return WideExtendedCompositionPolicy.zoomRatio(calibration: multiPhotoCalibrationProfile)
+        }
+        return WideExtendedCompositionPolicy.zoomRatio(
+            calibration: (multiPhotoCalibrationProfile ?? .baseline).withDeviceLens(deviceLens)
+        )
+    }
+
+    /// DEVCAL1113: where the merge preview draws the wide: the user's adjustment, on top of the phone's
+    /// own centre offset when `camera.multiPhoto.deviceCentreOffset` is on.
+    var multiPhotoMergePreviewPlacementAdjustment: MultiPhotoMergeAdjustment {
+        multiPhotoDeviceLens?.placement(adding: multiPhotoMergeAdjustment) ?? multiPhotoMergeAdjustment
     }
 
     /// The profile the wide + ultra-wide merge runs with.
     var multiPhotoMergeCalibrationProfile: MultiPhotoCalibrationProfile? {
         // DISTTABLE1112: lens values the device delivered since the profile was built.
-        let profile = multiPhotoCalibrationProfile.map(multiPhotoCaptureService.applyingLiveLensDistortion(to:))
+        var profile = multiPhotoCalibrationProfile.map(multiPhotoCaptureService.applyingLiveLensDistortion(to:))
+        // DEVCAL1113: the phone's own lens values travel with the profile as well.
+        if let deviceLens = multiPhotoDeviceLens {
+            profile = (profile ?? .baseline).withDeviceLens(deviceLens)
+        }
         // MERGEADJ1113: the adjustment travels with the profile. A phone without the three-lens profile
         // merges on the baseline one, so the adjustment is put on that; untouched, nothing changes.
         guard !multiPhotoMergeAdjustment.isIdentity else { return profile }

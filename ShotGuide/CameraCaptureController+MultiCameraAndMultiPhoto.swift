@@ -29,6 +29,7 @@ import struct CameraCore.CaptureGraphSignature
 import struct CameraCore.CaptureReadiness
 import enum CameraCore.CaptureResourceReadiness
 import enum CameraCore.MultiCameraRole
+import enum CameraCore.MediaServicesResetPolicy
 import struct CameraCore.CaptureClock
 import struct CameraCore.MultiPhotoLUTConfiguration
 import struct CameraCore.MultiPhotoCapturePlan
@@ -747,7 +748,9 @@ extension CameraCaptureController {
         portraitDepthReview = nil
     }
 
-    func capturePhoto() {
+    /// `isMediaServicesResetRetry`: AUDIT1113 (D4) the one automatic retake of a shot that iOS's
+    /// media-services reset (-11819) failed before its exposure; the timer is not run again.
+    func capturePhoto(isMediaServicesResetRetry: Bool = false) {
         guard accessState == .ready, !isBusy, !isModeTransitioning else {
             rejectCapture(for: settings.mode, reason: "photo_gate_not_ready")
             return
@@ -763,11 +766,17 @@ extension CameraCaptureController {
         sensorRAWReviewTask?.cancel()
         sensorRAWReview = nil
         isBusy = true
-        let captureSettings = settings
+        let captureSettings: ShotGuideCaptureSettings = {
+            var snapshot = settings
+            if isMediaServicesResetRetry { snapshot.timerDuration = 0 }
+            return snapshot
+        }()
         let colorEffectSnapshot = currentLUTSelectionSnapshot(
             allowsCreativeEffect: settings.photoCodec != .raw
         )
         let regionalLUTSnapshot = activeRegionalLUT
+        // GLOW1114: the Light effect chosen now goes with this shot; it counts as processing like a look.
+        let lightEffectSnapshot = activePhotoLightEffect(codec: captureSettings.photoCodec)
         // APRALL2801: software depth-of-field for Photo/Portrait stills. nil when
         // off or in Cinematic (Cinematic uses the hardware simulated aperture).
         let softwareApertureFNumber = activeSoftwareApertureFNumber
@@ -826,7 +835,8 @@ extension CameraCaptureController {
                 let selectedPhotoLUT = colorEffectSnapshot.item
                 let shouldSaveFinalPhoto = request.saveToPhotos
                 let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(
-                    hasProcessing: regionalLUTSnapshot?.hasEffect == true, storagePolicy: request.outputStoragePolicy)
+                    hasProcessing: regionalLUTSnapshot?.hasEffect == true || lightEffectSnapshot != nil,
+                    storagePolicy: request.outputStoragePolicy)
                 let defersPhotoEffects = shouldSaveFinalPhoto && request.photoCodec != .raw
                     && (originalPublicationIntent != nil || softwareApertureFNumber != nil || portraitRenderingRequired)
                 // TFIX1026A: Apple's deferred delivery returns a proxy that Photos
@@ -837,7 +847,7 @@ extension CameraCaptureController {
                 // (re)configured inside it.
                 let bakesEffects = photoBakesEffects(
                     lut: selectedPhotoLUT,
-                    hasProcessing: regionalLUTSnapshot?.hasEffect == true,
+                    hasProcessing: regionalLUTSnapshot?.hasEffect == true || lightEffectSnapshot != nil,
                     softwareApertureFNumber: softwareApertureFNumber,
                     portraitRenderingRequired: portraitRenderingRequired,
                     settings: request
@@ -926,7 +936,8 @@ extension CameraCaptureController {
                             softwareApertureFNumber: softwareApertureFNumber,
                             portraitEffects: portraitEffects,
                             portraitLightingEffect: portraitEffects != nil ? captureSettings.portraitLightingEffect : nil,
-                            portraitLightingIntensity: portraitEffects != nil ? Double(captureSettings.portraitLightingIntensity) : nil
+                            portraitLightingIntensity: portraitEffects != nil ? Double(captureSettings.portraitLightingIntensity) : nil,
+                            lightEffect: lightEffectSnapshot   // GLOW1114
                         )
                     } catch {
                         CameraDiagnostics.shared.record(error: error, event: "photo_enqueue_failed")
@@ -1033,12 +1044,71 @@ extension CameraCaptureController {
                 ])
             } catch is CancellationError {
                 return
+            } catch let reset as PhotoCaptureMediaServicesResetError {
+                // AUDIT1113 (D4): the camera graph recovers on its own (runtime-error observer), so this
+                // is a notice, not an alert. A shot that was never exposed is taken once more.
+                let action = MediaServicesResetPolicy.photoFailureAction(
+                    isMediaServicesReset: true, wasExposed: reset.wasExposed, isRetry: isMediaServicesResetRetry)
+                CameraDiagnostics.shared.record("photo_media_services_reset", fields: [
+                    "audit": "AUDIT1113", "was_exposed": String(reset.wasExposed),
+                    "is_retry": String(isMediaServicesResetRetry), "action": "\(action)",
+                    "mode": captureSettings.mode.rawValue
+                ])
+                setCaptureReliabilityFailure(for: captureSettings.mode)
+                if action == .retryAfterRecovery {
+                    publishDiagnosticsStatus("The camera restarted. Taking the photo again.")
+                    retryPhotoAfterMediaServicesReset()
+                } else {
+                    publishDiagnosticsStatus("The camera restarted. The photo was not saved.")
+                }
             } catch {
                 guard ownsResult() else { return }
                 setCaptureReliabilityFailure(for: settings.mode)
                 publishError(error)
             }
         })
+    }
+
+    /// AUDIT1113 (D4): waits (bounded) for `recoverCameraGraph(source: "media_services_reset")` to bring
+    /// the graph back, then takes the shot once more. Gives up quietly if the camera is not ready
+    /// in time or the user changed mode; the notice already said the shot is being retaken.
+    private func retryPhotoAfterMediaServicesReset() {
+        let mode = settings.mode
+        Task { @MainActor [weak self] in
+            let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+            // Let the runtime-error observer start the recovery first.
+            try? await Task.sleep(for: .milliseconds(300))
+            while let self, ContinuousClock.now < deadline {
+                if self.accessState == .ready, self.hasActiveCaptureSession, !self.isGraphRecoveryInProgress,
+                   !self.isModeTransitioning, !self.isBusy {
+                    guard self.settings.mode == mode else { break }
+                    CameraDiagnostics.shared.record("photo_media_services_reset_retry", fields: [
+                        "audit": "AUDIT1113", "mode": mode.rawValue
+                    ])
+                    self.capturePhoto(isMediaServicesResetRetry: true)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            CameraDiagnostics.shared.record("photo_media_services_reset_retry_skipped", fields: [
+                "audit": "AUDIT1113", "mode": mode.rawValue,
+                "reason": self?.settings.mode == mode ? "camera_not_ready_in_8s" : "mode_changed"
+            ])
+            self?.publishDiagnosticsStatus("The camera restarted. The photo was not saved.")
+        }
+    }
+
+    /// AUDIT1113: the status-pill text for a Multi Photo take saved without some lenses.
+    nonisolated static func multiPhotoMissingLensNotice(_ missing: [MultiCameraRole]) -> String {
+        let names = missing.map { role -> String in
+            switch role {
+            case .backUltraWide: "Ultra Wide"
+            case .backWide: "Wide"
+            case .backTelephoto: "Telephoto"
+            default: role.rawValue
+            }
+        }
+        return "Saved without the \(names.joined(separator: " and ")) photo."
     }
 
     /// PHSAVE1025: downsample instead of handing the full-resolution payload to
@@ -1196,8 +1266,12 @@ extension CameraCaptureController {
             allowsCreativeEffect: settings.photoCodec != .raw
         )
         let colorEffectLibrary = LUTLibrary(availableLUTs.map(\.cube))
+        // GLOW1114: drawn on every lens's still and once on the Merge.
+        let lightEffectSnapshot = activePhotoLightEffect(codec: settings.photoCodec)
         let shouldSaveToPhotos = settings.saveToPhotos && !skipsPhotoSaveForUITesting
         refreshMultiPhotoSupportedResolutions()
+        // DEVCAL1113: the lens values of this moment, shared by the preview and the merge request.
+        refreshMultiPhotoDeviceLens(forCapture: true)
         let compositionRequest = multiPhotoCompositionRequest
         let generation = lifecycleGeneration
         let captureGeneration = captureTaskCoordinator.generation
@@ -1250,7 +1324,7 @@ extension CameraCaptureController {
                         : 0
                 )
                 let originalPublicationIntent = colorEffectSnapshot.originalPublicationIntent(
-                    hasProcessing: false, storagePolicy: settings.outputStoragePolicy)
+                    hasProcessing: lightEffectSnapshot != nil, storagePolicy: settings.outputStoragePolicy)
                 let outputFormat: MultiPhotoOutputFormat = settings.photoCodec == .jpeg ? .jpeg : .heif
                 await applyMultiPhotoResolutionOverrides()
                 // Horizon Lock in multi-photo: level every sensor's image by the
@@ -1342,10 +1416,25 @@ extension CameraCaptureController {
                     let failure = await multiPhotoCaptureService.setCaptureTorch(false)
                     CameraDiagnostics.shared.record("multi_photo_torch", fields: ["state": "released", "failure": failure ?? "none"])
                 }
-                guard MultiPhotoProductionResultPolicy.accepts(
+                // AUDIT1113 (A4): a take that lost a lens is saved with the lenses it has; the pill names
+                // the missing one. Only a result outside the request (or with no photo) is rejected.
+                switch MultiPhotoProductionResultPolicy.delivery(
                     requestedRoles: captureRoles,
                     capturedRoles: staged.take.assets.map(\.role)
-                ) else {
+                ) {
+                case .complete:
+                    break
+                case .partial(let missing):
+                    CameraDiagnostics.shared.record("multi_photo_saved_without_lens", fields: [
+                        "audit": "AUDIT1113",
+                        "take_id": staged.take.takeID,
+                        "missing_roles": missing.map(\.rawValue).joined(separator: ","),
+                        "reasons": staged.take.captureFailures.map { "\($0.role.rawValue): \($0.message)" }
+                            .joined(separator: " | "),
+                        "merge_requested": String(compositionRequest != nil)
+                    ])
+                    publishDiagnosticsStatus(Self.multiPhotoMissingLensNotice(missing))
+                case .rejected:
                     throw CaptureError.captureFailed("The rear multi-photo capture result does not match the requested camera configuration.")
                 }
                 CameraDiagnostics.shared.record("multi_photo_originals_staged", fields: [
@@ -1368,7 +1457,8 @@ extension CameraCaptureController {
                             compositionRequest: compositionRequest,
                             metadataSnapshot: metadataSnapshot,
                             storagePolicy: originalPublicationIntent == false ? .processedOnly : settings.outputStoragePolicy,
-                            publishOriginalToPhotos: originalPublicationIntent
+                            publishOriginalToPhotos: originalPublicationIntent,
+                            lightEffect: lightEffectSnapshot
                         )
                     } catch {
                         CameraDiagnostics.shared.record(error: error, event: "multi_photo_enqueue_failed")

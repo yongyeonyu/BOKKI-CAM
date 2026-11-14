@@ -2010,6 +2010,15 @@ extension ShotGuideCaptureSettings {
         return result
     }
 
+    /// AUDIT1113 (C3): this take's settings snapshot under its microphone plan. Applied after
+    /// `enforceAudioPolicy` (which turns audio back on for every video mode); the receiver, the
+    /// user's stored settings, is left as it is.
+    func applyingRecordingAudioPlan(_ plan: RecordingAudioPlan) -> ShotGuideCaptureSettings {
+        var result = self
+        if plan.silentBecauseMicrophoneUnavailable { result.includeAudio = false }
+        return result
+    }
+
     var resolvedNByNGridDimension: Int? {
         guard let nByNGridDimension,
               nByNGridDimension >= CameraGridLayerKind.minimumDimension else { return nil }

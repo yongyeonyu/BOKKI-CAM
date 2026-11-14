@@ -83,10 +83,15 @@ extension CameraCaptureService {
             await drainCaptureCallbackQueue(audioWaveformQueue)
             // LUTLIVE1101: the sink is detached and drained; read the take's live-grade counts, then clear.
             let liveLUTCounts = horizonLiveLUTActive ? (liveLUTFrameGrader?.counts ?? processor?.liveLUTCounts) : nil
+            if let light = liveLUTFrameGrader?.lightCounts {
+                CameraDiagnostics.shared.record("light_video_take_finished", fields: [
+                    "lit": String(light.lit), "unlit": String(light.unlit)])
+            }
             processor?.setLiveLUT(nil, intensity: 0)
             liveLUTFrameGrader = nil
             horizonLiveLUTActive = false
             horizonLiveLUT = nil
+            liveLightEffect = nil
             guard recordingLifecycleGeneration == recorderGeneration,
                   horizonLockRecorder === recorder,
                   horizonLockProcessor === processor else {
@@ -122,11 +127,23 @@ extension CameraCaptureService {
                         forceLandscape: settings.singleCameraMode == .video && settings.forcesLandscapeVideoOutput
                     )
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
+                // AUDIT1113 (A4): a take whose audio never arrived is a saved, silent take.
+                let savedWithoutAudio = recorder.finishedWithoutAudio
                 var metadata = try await Self.validateRecordingTrackReadback(
                     at: url,
-                    expectsAudio: settings.includeAudio && recordingMovieCarriesCaptureAudio
+                    expectsAudio: RecordingMicrophonePolicy.readbackRequiresAudio(
+                        plan: recordingAudioPlan,
+                        modeExpectsAudio: settings.includeAudio && recordingMovieCarriesCaptureAudio && !savedWithoutAudio)
                 )
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
+                if savedWithoutAudio {
+                    metadata["recordingSavedWithoutAudio"] = "true"
+                }
+                // AUDIT1113 (C3): one sound notice per take; a take planned silent was told at its start.
+                if let notice = RecordingMicrophonePolicy.stopNotice(
+                    plan: recordingAudioPlan, savedWithoutAudio: savedWithoutAudio) {
+                    CameraUserNotice.post(notice)
+                }
                 metadata["horizonLockMode"] = settings.horizonLockMode.rawValue
                 metadata["horizonLockPerFrame"] = String(settings.horizonLockMode.isEnabled)
                 if !settings.horizonLockMode.isEnabled { metadata["videoCaptureTransport"] = "shared_video_data" }
@@ -253,7 +270,9 @@ extension CameraCaptureService {
         }
         guard movieOutput.isRecording else { throw CaptureError.notRecording }
         let shouldSave = recordingSettings?.saveToPhotos == true
-        let expectsAudio = recordingSettings?.includeAudio == true
+        // AUDIT1113 (C3): a take planned silent (microphone declined) never requires an audio track.
+        let expectsAudio = RecordingMicrophonePolicy.readbackRequiresAudio(
+            plan: recordingAudioPlan, modeExpectsAudio: recordingSettings?.includeAudio == true)
         let metadataSnapshot = recordingMetadataSnapshot
         let pendingURL = recordingURL
         let stoppedSettings = recordingSettings ?? currentSettings

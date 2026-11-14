@@ -582,6 +582,28 @@ extension MultiCamCaptureService {
         return (frontURL, backURL, exportedAudioURL, frontHorizonURL, backHorizonURL)
     }
 
+    /// AUDIT1113 (A4): the take is saved; the status pill names what is shorter or un-aligned in it.
+    nonisolated static func noticePartialSides(
+        _ partial: [DualCaptureCameraSide: String],
+        alignmentSkipped: [String: String]
+    ) {
+        if !partial.isEmpty {
+            CameraDiagnostics.shared.record("multicam_take_saved_with_partial_side", fields: [
+                "audit": "AUDIT1113",
+                "partial_sides": partial.keys.map(\.rawValue).sorted().joined(separator: ","),
+                "reasons": partial.sorted { $0.key.rawValue < $1.key.rawValue }.map(\.value).joined(separator: " | ")
+            ])
+            CameraUserNotice.post("Video saved. One of the two videos ends early.")
+        }
+        if !alignmentSkipped.isEmpty {
+            CameraDiagnostics.shared.record("multicam_take_saved_unaligned_movie", fields: [
+                "audit": "AUDIT1113",
+                "sides": alignmentSkipped.keys.sorted().joined(separator: ","),
+                "reasons": alignmentSkipped.sorted { $0.key < $1.key }.map(\.value).joined(separator: " | ")
+            ])
+        }
+    }
+
     func setExternalAudioSessionManaged(_ managed: Bool) {
         session.usesApplicationAudioSession = true
         session.automaticallyConfiguresApplicationAudioSession = !managed
@@ -697,13 +719,24 @@ extension MultiCamCaptureService {
         }
         let frameTotals = frameTelemetry.totals()
         var stagingAudioFilesByRouteID = recorder.stagingAudioFilesByRouteID()
-        let manifest: DualCaptureSyncManifest
+        var manifest: DualCaptureSyncManifest
         do {
-            let finishedManifest = try await recorder.finish().syncManifest
-            let alignment = try await MultiCamCaptureAudioAlignment.align(
-                manifest: finishedManifest, stagingFiles: stagingAudioFilesByRouteID)
-            manifest = alignment.manifest
-            stagingAudioFilesByRouteID = alignment.stagingFiles
+            let finished = try await recorder.finish()
+            manifest = finished.syncManifest
+            // AUDIT1113 (A4): a side that failed during the take ends early; both movies are kept.
+            Self.noticePartialSides(finished.partialSideReasons, alignmentSkipped: finished.alignmentSkippedReasons)
+            // AUDIT1113 (A4, review A7): both movies are finished at this point. A failed WAV-stem
+            // alignment keeps the take with its raw (longer) stems instead of discarding it.
+            do {
+                let alignment = try await MultiCamCaptureAudioAlignment.align(
+                    manifest: manifest, stagingFiles: stagingAudioFilesByRouteID)
+                manifest = alignment.manifest
+                stagingAudioFilesByRouteID = alignment.stagingFiles
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "multicam_take_kept_unaligned", fields: [
+                    "audit": "AUDIT1113", "movies_kept": "true", "raw_stems_kept": "true"
+                ])
+            }
             lastAirPodsVideoOrigin = recordingAudioHostOrigin(sourceSeconds: manifest.commonStartSeconds)
         } catch {
             realtimeRecorder?.cancel()

@@ -1,5 +1,6 @@
 import Accelerate
 @preconcurrency import AVFoundation
+import CameraMediaProcessing
 import CameraQualityCore
 import CoreGraphics
 import CoreText
@@ -714,15 +715,13 @@ actor AudioCompanionMovieProcessor {
                 kCVPixelBufferIOSurfacePropertiesKey as String: [:]
             ]
         )
-        let writerAudioSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: 48_000,
-            AVNumberOfChannelsKey: 2,
-            AVLinearPCMBitDepthKey: 24,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false
-        ]
+        // AUDIT1113 (B2): the one validated audio writer path (48 kHz stereo 24-bit PCM, as before).
+        guard let writerAudioSettings = AudioWriterSettingsResolver.resolve(
+            source: .init(sampleRate: 48_000, channelCount: 2),
+            codec: .linearPCM(bitDepth: 24), writer: writer
+        )?.settings else {
+            throw CaptureError.captureFailed("The \(context) audio writer settings are not supported.")
+        }
         let audioInput = AVAssetWriterInput(
             mediaType: .audio,
             outputSettings: writerAudioSettings

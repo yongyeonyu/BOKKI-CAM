@@ -321,7 +321,9 @@ actor CameraPhotoLibraryImporter {
             kind: .photo,
             payloadFilename: payloadFilename,
             pairedVideoFilename: pairedFilename,
-            originalFilename: PendingLibraryName.make(metadataSnapshot, kind: pairedVideoURL == nil ? "Photo" : "LivePhoto", ext: fileExtension),
+            originalFilename: PendingLibraryName.make(
+                metadataSnapshot, kind: pairedVideoURL == nil ? "Photo" : "LivePhoto", ext: fileExtension, unique: id
+            ),
             isDeferredProxy: isDeferredProxy,
             metadataSnapshot: metadataSnapshot
         )
@@ -362,7 +364,7 @@ actor CameraPhotoLibraryImporter {
             kind: .video,
             payloadFilename: payloadFilename,
             pairedVideoFilename: nil,
-            originalFilename: PendingLibraryName.make(metadataSnapshot, kind: "Video", ext: extensionName),
+            originalFilename: PendingLibraryName.make(metadataSnapshot, kind: "Video", ext: extensionName, unique: id),
             isDeferredProxy: false,
             metadataSnapshot: metadataSnapshot
         )
@@ -661,9 +663,16 @@ enum PendingLibraryName {
         return formatter
     }()
 
-    static func make(_ snapshot: CaptureMetadataSnapshot?, kind: String, ext: String) -> String {
+    /// AUDIT1113 A3: `unique` is the pending job's own ID. Two files of one shot (original and processed photo,
+    /// the two clips of a Multi Camera take) share the capture time and the kind, so they had the same name; a
+    /// retry then found the first one in Photos by name, took the second for saved and removed its only copy.
+    static func make(_ snapshot: CaptureMetadataSnapshot?, kind: String, ext: String, unique: String? = nil) -> String {
         var parts = [formatter.string(from: snapshot?.capturedAt ?? Date()), kind]
         if snapshot?.mediaFields["horizon"] == "1", kind != "Video" { parts.append("Horizon") }
+        if let unique {
+            let tag = unique.filter { $0.isLetter || $0.isNumber }.prefix(4)
+            if !tag.isEmpty { parts.append(String(tag)) }
+        }
         return parts.joined(separator: "_") + ".\(ext)"
     }
 }

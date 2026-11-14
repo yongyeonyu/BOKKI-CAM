@@ -679,7 +679,8 @@ extension CameraCaptureService {
                     guard !Task.isCancelled else { return }
                     await self?.photoCaptureTimedOut(id: requestID)
                 }
-                photoRequests[requestID] = PhotoRequest(delegate: delegate, continuation: continuation, timeout: timeout)
+                photoRequests[requestID] = PhotoRequest(delegate: delegate, continuation: continuation, timeout: timeout,
+                    savesLateDelivery: settings.saveToPhotos || bakesPhotoEffects)
                 // PHAPQ01010: count native shutter submissions independently of Photos outputs.
                 CameraDiagnostics.shared.record("photo_native_request_begin", fields: [
                     "request_id": String(photoSettings.uniqueID),
@@ -1286,7 +1287,9 @@ extension CameraCaptureService {
         bakesEffects: Bool = false,
         // REVIEW1111: the controller turns `saveToPhotos` off to save through its queue. A take the system ends has no
         // stop for that queue to act on, so the service saves it itself.
-        savesSystemEndedTake: Bool = false
+        savesSystemEndedTake: Bool = false,
+        // AUDIT1113 (C3): the controller's plan for this take; callers without one derive it here.
+        audioPlan: RecordingAudioPlan? = nil
     ) async throws {
         var requested = settings ?? currentSettings
         requested.enforceAudioPolicy()
@@ -1309,16 +1312,33 @@ extension CameraCaptureService {
         guard horizonSupport.isSupported else {
             throw CaptureError.unsupported(horizonSupport.reason ?? "Horizon Lock")
         }
-        if requested.includeAudio && requested.mode != .timeLapse {
-            guard await requestMicrophoneAuthorization() else {
-                throw CaptureError.microphoneDenied
-            }
+        // AUDIT1113 (C3): a declined microphone records this take without sound (the time-lapse
+        // path) instead of refusing to record. Applied after `enforceAudioPolicy`, which would turn
+        // audio back on, and only to this take's snapshot; the stored settings are not touched.
+        let takeAudioPlan: RecordingAudioPlan
+        if let audioPlan {
+            takeAudioPlan = audioPlan
+        } else {
+            takeAudioPlan = await RecordingMicrophonePolicy.resolve(
+                audioPlanned: requested.includeAudio && requested.mode != .timeLapse
+            ) { await CameraHardwareDiscovery.requestAuthorization(for: .audio) }
+        }
+        recordingAudioPlan = takeAudioPlan
+        requested = requested.applyingRecordingAudioPlan(takeAudioPlan)
+        if takeAudioPlan.silentBecauseMicrophoneUnavailable {
+            CameraDiagnostics.shared.record("recording_audio_plan", fields: takeAudioPlan.diagnosticFields
+                .merging(["mode": requested.mode.rawValue, "service": "single"]) { current, _ in current })
         }
 
         let requestedGraph = CaptureGraphDescriptor.forSettings(requested)
         let expectedPosition: AVCaptureDevice.Position = requested.position == .front ? .front : .back
         var requestedSessionSettings = requested
         requestedSessionSettings.saveToPhotos = currentSettings.saveToPhotos
+        // AUDIT1113 (C3): the graph has no microphone without the permission either way, so a silent
+        // take reuses the running session instead of rebuilding it for the `includeAudio` difference.
+        if takeAudioPlan.silentBecauseMicrophoneUnavailable {
+            requestedSessionSettings.includeAudio = currentSettings.includeAudio
+        }
         let canReuseSession = isConfigured
             && activeGraph == requestedGraph
             // TFIX1026A: a reused session keeps the photo pipeline it was built
@@ -1371,6 +1391,10 @@ extension CameraCaptureService {
                   AVVideoHeightKey: Int(nativeDimensions?.height ?? 0)]
             // SAVEHW1101: baked before the writer's timeline starts, so the bake is not a hole at its head.
             let liveGrader = requested.videoCodec == .proRes422 ? nil : horizonLiveLUT.flatMap { makeLiveLUTGrader($0) }
+            // LIGHTVID1114: the Light effect is drawn on the same frames, after the look.
+            let lightRenderer = requested.videoCodec == .proRes422 ? nil : liveLightEffect.flatMap {
+                LiveLightTrailRenderer(effect: $0, displayRotationDegrees: Double(effectiveCaptureRotationAngle()))
+            }
             // OISAU1014A: this helper already removes the data connection's
             // applied rotation. Subtracting again rotates portrait samples twice.
             let remainingAngle = effectiveCaptureRotationAngle()
@@ -1387,7 +1411,7 @@ extension CameraCaptureService {
             var compression = encodingSettings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
             compression[AVVideoAllowFrameReorderingKey] = false
             // APICAM1105: frames written untouched can keep the camera's HDR metadata instead of the encoder recomputing it.
-            let keepsHDRMetadata = requested.hdrEnabled && liveGrader == nil
+            let keepsHDRMetadata = requested.hdrEnabled && liveGrader == nil && lightRenderer == nil
             videoDataOutput.preservesDynamicHDRMetadata = keepsHDRMetadata
             if keepsHDRMetadata { compression[kVTCompressionPropertyKey_PreserveDynamicHDRMetadata as String] = true }
             encodingSettings[AVVideoCompressionPropertiesKey] = compression
@@ -1442,11 +1466,20 @@ extension CameraCaptureService {
             }
             horizonLockRecorder = bufferedSink
             // SAVEHW1101: the take grades on the GPU on its way to the writer instead of after Stop.
-            if let liveGrader {
-                let frameGrader = LiveLUTFrameGrader(grader: liveGrader)
+            if liveGrader != nil || lightRenderer != nil {
+                let frameGrader = LiveLUTFrameGrader(grader: liveGrader, light: lightRenderer)
                 liveLUTFrameGrader = frameGrader
                 videoDataMultiplexer.setLiveGrader(frameGrader)
-                horizonLiveLUTActive = true
+                horizonLiveLUTActive = liveGrader != nil
+            }
+            if let effect = liveLightEffect {
+                var fields = effect.diagnosticFields
+                fields["drawn"] = String(lightRenderer != nil)
+                fields["width"] = String(format.width)
+                fields["height"] = String(format.height)
+                fields["rotation"] = String(Int(effectiveCaptureRotationAngle()))
+                fields["with_look"] = String(liveGrader != nil)
+                CameraDiagnostics.shared.record("light_video_take_started", fields: fields)
             }
             videoDataMultiplexer.setHorizonLock(processor: nil, sink: bufferedSink, transformObserver: nil)
             configureAudioWaveformDelegate()

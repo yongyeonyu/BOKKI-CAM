@@ -87,6 +87,8 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     private var paused = false
     private var didFinish = false
     private var writerAppliedFinalAspectCrop = false
+    /// AUDIT1113: the take finished as a silent movie although audio was requested.
+    private var finishedWithoutAudioValue = false
 
     init(
         outputURL: URL,
@@ -116,6 +118,14 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         self.forceLandscape = forceLandscape
         self.sourceTimelineOriginProvider = sourceTimelineOriginProvider
         self.maximumPendingVideoBytes = maximumPendingVideoBytes
+    }
+
+    deinit {
+        // AUDIT1113: released without finish or cancel (for example a Horizon companion whose
+        // primary failed): hand the fragmented bytes off under the recovery name.
+        if let writer, writtenVideoFrames > 0, writer.status == .writing || writer.status == .failed {
+            _ = CaptureCallbackDeadline.preservedIncompleteOutput(at: outputURL)
+        }
     }
 
     func appendVideo(_ sampleBuffer: CMSampleBuffer) {
@@ -176,11 +186,13 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     }
 
     private var audioOutputChannels: Int?
+    /// AUDIT1113 (B2): no valid writer setting for this microphone; the take is silent.
+    private var audioWriterUnavailable = false
 
     func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String) {
         lock.lock()
         defer { lock.unlock() }
-        guard includeAudio, !didFinish, failure == nil, !paused,
+        guard includeAudio, !audioWriterUnavailable, !didFinish, failure == nil, !paused,
               CMSampleBufferGetNumSamples(sampleBuffer) > 0,
               let sourceSeconds = timestampSeconds(from: sampleBuffer) else {
             if !didFinish, !paused { droppedAudioSamples += 1 }
@@ -275,7 +287,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
                case .alreadyFinished = recorderError {
                 throw error
             }
-            cleanup()
+            await cleanupFinishingWriter()
             throw error
         }
 
@@ -287,14 +299,14 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             }
             if !pending { break }
             if let failure = lock.withLock({ failure }) {
-                cleanup()
+                await cleanupFinishingWriter()
                 throw failure
             }
             do {
                 try await Task.sleep(nanoseconds: 10_000_000)
             } catch {
                 // REVIEW1111: `didFinish` is already set, so `cancel()` would no longer close the writer.
-                cleanup()
+                await cleanupFinishingWriter()
                 throw error
             }
         }
@@ -302,19 +314,31 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             (failure, writtenVideoFrames, writtenAudioSamples, !pendingVideo.isEmpty || !pendingAudio.isEmpty)
         }
         if let failure = finalState.0 {
-            cleanup()
+            await cleanupFinishingWriter()
             throw failure
         }
-        guard finalState.1 > 0 else {
-            cleanup()
+        // AUDIT1113 (A4): only a take without a single video frame fails. A take whose audio never
+        // arrived (microphone route died) is a finished, silent movie and is saved as such.
+        let acceptance = RecordingTakeAcceptancePolicy.outcome(
+            writtenVideoFrames: finalState.1, writtenAudioSamples: finalState.2, audioRequested: includeAudio)
+        guard acceptance != .failedNoVideo else {
+            cleanup()   // No video was written: nothing playable to keep.
             throw HorizonLockRecorderError.missingVideo
         }
-        guard !includeAudio || finalState.2 > 0 else {
-            cleanup()
-            throw HorizonLockRecorderError.missingAudio
+        if acceptance == .silent {
+            let audioCounts = lock.withLock { () -> (Int, Int) in
+                finishedWithoutAudioValue = true
+                return (receivedAudioSamples, droppedAudioSamples)
+            }
+            CameraDiagnostics.shared.record("horizon_lock_take_saved_without_audio", fields: [
+                "audit": "AUDIT1113",
+                "received_audio_samples": String(audioCounts.0),
+                "dropped_audio_samples": String(audioCounts.1),
+                "written_video_frames": String(finalState.1)
+            ])
         }
         guard !finalState.3 else {
-            cleanup()
+            await cleanupFinishingWriter()
             throw HorizonLockRecorderError.pendingMedia
         }
 
@@ -371,6 +395,10 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         lock.withLock { writerAppliedFinalAspectCrop }
     }
 
+    var finishedWithoutAudio: Bool {
+        lock.withLock { finishedWithoutAudioValue }
+    }
+
     var videoTimelineOriginSeconds: Double? {
         lock.withLock { originSourceSeconds }
     }
@@ -404,6 +432,8 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         try? FileManager.default.removeItem(at: outputURL)
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         writer.metadata = metadata
+        // AUDIT1113: Horizon, live LUT and 4K60/crop shared-movie takes survive a killed process.
+        RecordingMovieFragments.apply(to: writer)
         var settings = requestedVideoSettings
         var writerDimensions = CGSize(
             width: CGFloat(outputDimensions.width),
@@ -451,19 +481,22 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         if includeAudio {
             // AIRCRASH1018A: validated first; invalid AAC settings for the active microphone
             // (for example AirPods) used to raise an exception and abort the app.
+            // AUDIT1113 (B2): settings follow the first queued microphone sample when there is one;
+            // with no valid setting the take is recorded without sound (A4 silent take).
             let resolvedAudioSettings = SafeAudioWriterSettings.resolve(
                 requested: requestedAudioSettings,
-                fallback: [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVSampleRateKey: 48_000,
-                    AVNumberOfChannelsKey: 2,
-                    AVEncoderBitRateKey: 192_000
-                ],
+                sourceFormat: pendingAudio.first.flatMap { CMSampleBufferGetFormatDescription($0.sampleBuffer) },
                 writer: writer, label: "horizon_lock")
-            audioOutputChannels = resolvedAudioSettings[AVNumberOfChannelsKey] as? Int
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: resolvedAudioSettings)
-            input.expectsMediaDataInRealTime = true
-            audioInput = input
+            if let resolvedAudioSettings {
+                audioOutputChannels = resolvedAudioSettings[AVNumberOfChannelsKey] as? Int
+                let input = AVAssetWriterInput(mediaType: .audio, outputSettings: resolvedAudioSettings)
+                input.expectsMediaDataInRealTime = true
+                audioInput = input
+            } else {
+                audioWriterUnavailable = true
+                pendingAudio.removeAll()
+                audioInput = nil
+            }
         } else {
             audioInput = nil
         }
@@ -714,7 +747,26 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
 
     private func cleanup() {
         // RVWAP1015A: preserve failed takes; user cancel still removes its transient output.
-        let failedWriter = lock.withLock {
+        RecordingWriterFinishOwner.cancelPreservingOutput(detachWriter())
+    }
+
+    /// AUDIT1113: the recorder (not the writer) gave up after `didFinish` stopped every append.
+    /// A writer still `.writing` is finished into a complete movie before the recovery hand-off;
+    /// a `.failed` one keeps its fragmented bytes. The take is still reported as failed.
+    private func cleanupFinishingWriter() async {
+        let writer = detachWriter()
+        let status = writer.map { String($0.status.rawValue) } ?? "none"
+        let recovery = await RecordingWriterFinishOwner.finishPreservingOutput(writer)
+        CameraDiagnostics.shared.record("horizon_lock_take_abandoned", fields: [
+            "audit": "AUDIT1113",
+            "writer_status_before": status,
+            "writer_status_after": writer.map { String($0.status.rawValue) } ?? "none",
+            "recovery_file": recovery?.lastPathComponent ?? "none"
+        ])
+    }
+
+    private func detachWriter() -> AVAssetWriter? {
+        lock.withLock {
             let retained = writer
             writer = nil
             videoInput = nil
@@ -724,7 +776,6 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             pendingAudio.removeAll()
             return retained
         }
-        RecordingWriterFinishOwner.cancelPreservingOutput(failedWriter)
     }
 
     private static func retainedVideoBytes(_ sample: CMSampleBuffer) -> Int {
@@ -821,6 +872,8 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
     private var paused = false
     private var repeatedVideoFrames = 0
     private var uniqueVideoFrames = 0
+    private var keptSourceGaps = 0
+    private var longestKeptSourceGapSeconds = 0.0
     // HFRDR1024E: a frame that cannot be copied is dropped and counted, not
     // turned into a whole-take failure.
     private var droppedVideoFrames = 0
@@ -939,7 +992,11 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
         if let error = state.0 {
             // RVWAP1015A: finish the already-admitted media for local recovery.
             // The queue error still wins, so a truncated take is never published.
-            _ = try? await recorder.finish()
+            // AUDIT1113: the complete movie moves to the recovery name that adoption looks for.
+            if let finished = try? await recorder.finish(),
+               CaptureCallbackDeadline.preservedIncompleteOutput(at: finished) != nil {
+                try? FileManager.default.removeItem(at: finished)
+            }
             throw error
         }
         return try await recorder.finish()
@@ -952,10 +1009,17 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
 
     var didApplyFinalAspectCrop: Bool { recorder.didApplyFinalAspectCrop }
     var videoTimelineOriginSeconds: Double? { recorder.videoTimelineOriginSeconds }
+    var finishedWithoutAudio: Bool { recorder.finishedWithoutAudio }
 
     var completedPacingMetadata: [String: String] {
-        ["uniqueSourceVideoFrames": String(uniqueVideoFrames),
-         "heldVideoFrames": String(repeatedVideoFrames)]
+        var fields = ["uniqueSourceVideoFrames": String(uniqueVideoFrames),
+                      "heldVideoFrames": String(repeatedVideoFrames)]
+        // AUDIT1113: source pauses longer than the pacing limit that were kept as gaps.
+        if keptSourceGaps > 0 {
+            fields["keptSourceGapCount"] = String(keptSourceGaps)
+            fields["longestKeptSourceGapSeconds"] = String(format: "%.3f", longestKeptSourceGapSeconds)
+        }
+        return fields
     }
 
     private func appendPacedVideo(_ sample: CMSampleBuffer) {
@@ -970,6 +1034,21 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
         switch plan {
         case .invalid:
             lock.withLock { failure = HorizonLockRecorderError.writer("Shared movie source gap exceeds its pacing limit.") }
+        case .resume(let gapSeconds, let current):
+            // AUDIT1113 (A4): a pause longer than the pacing limit (camera stalled, still shutter, thermal
+            // throttle) stays a gap in the movie instead of failing the whole take; audio is untouched.
+            keptSourceGaps += 1
+            longestKeptSourceGapSeconds = max(longestKeptSourceGapSeconds, gapSeconds)
+            CameraDiagnostics.shared.record("shared_movie_source_gap_kept", fields: [
+                "audit": "AUDIT1113",
+                "gap_seconds": String(format: "%.3f", gapSeconds),
+                "kept_gap_count": String(keptSourceGaps),
+                "pacing_limit_seconds": "1"
+            ])
+            guard let currentSample = pacedCopy(sample, at: current, duration: pacing.frameDuration) else { return }
+            recorder.appendVideo(currentSample)
+            uniqueVideoFrames += 1
+            lastVideo = sample
         case .skip:
             break
         case .emit(let repeatedStart, let count, let current):

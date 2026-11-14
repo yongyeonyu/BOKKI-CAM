@@ -1,6 +1,9 @@
 import DeviceHealthKit
 import enum CameraCore.PhotoLibraryPaging
 import enum CameraCore.RecordingPhotoLibraryPolicy
+import enum CameraCore.CaptureProcessingCrashGuard
+import enum CameraCore.CaptureCallbackDeadline
+import struct CameraCore.CaptureProcessingAttemptRecord
 import CameraModesKit
 import CameraHardwareKit
 import AVFoundation
@@ -54,7 +57,48 @@ import MultiPhotoModeKit
 @testable import ShotGuide
 @testable import SingleCameraModeRuntime
 
+/// AUDIT1113: recordings the tests leave behind must not look like a user's lost take. The launch-time
+/// adoption saves every playable journal-less movie to Photos; on 11/13 one ordinary launch after a test
+/// run put 27 test clips into the test phone's library. What this bundle created is removed when it ends.
+final class TestLeftoverCleanup: NSObject, XCTestObservation {
+    static let shared = TestLeftoverCleanup()
+    private let startedAt = Date()
+    private var registered = false
+
+    func registerOnce() {
+        guard !registered else { return }
+        registered = true
+        XCTestObservationCenter.shared.addTestObserver(self)
+    }
+
+    func testBundleDidFinish(_ testBundle: Bundle) {
+        let files = FileManager.default
+        func created(_ url: URL) -> Date? {
+            (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+        }
+        // Journal-less recordings in tmp, as the recorders name them.
+        let tmp = files.temporaryDirectory
+        for url in (try? files.contentsOfDirectory(at: tmp, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        where url.lastPathComponent.hasPrefix("ShotGuide-") && ["mov", "mp4"].contains(url.pathExtension.lowercased()) {
+            if let date = created(url), date >= startedAt { try? files.removeItem(at: url) }
+        }
+        // Take folders that never got a journal.
+        if let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            let takes = support.appendingPathComponent("ShotGuide/DualCaptures", isDirectory: true)
+            for url in (try? files.contentsOfDirectory(at: takes, includingPropertiesForKeys: [.creationDateKey])) ?? []
+            where !files.fileExists(atPath: url.appendingPathComponent("deferred-processing.json").path) {
+                if let date = created(url), date >= startedAt { try? files.removeItem(at: url) }
+            }
+        }
+    }
+}
+
 final class CameraFeatureModelsTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        TestLeftoverCleanup.shared.registerOnce()
+    }
+
     func testSHMUTE1005MuteRespectsOutputSupportAndPreservesPhotoSettings() throws {
         let output = AVCapturePhotoOutput()
         var rows: [[String: String]] = []
@@ -697,6 +741,311 @@ final class CameraFeatureModelsTests: XCTestCase {
         for name in ["AirPods Audio", "Notes", "IMG_0001.HEIC", "BOKKI", "2025-06-trip.mov", "2026", "CALIB1101"] {
             XCTAssertFalse(CaptureStorageCleanupPolicy.isTestReport(name), name)
         }
+    }
+
+    // AUDIT1113 A2: what the app promised to keep is never age-swept.
+    func testAUDIT1113JournalLessTakesAreKeptOrAdoptedNotSwept() {
+        func kind(marked: Bool = false, complete: Bool = false, age: TimeInterval = 7_200) -> CaptureStorageCleanupKind {
+            CaptureStorageCleanupPolicy.classify(hasJournal: false, journalReadable: false, isBusy: false, finished: false,
+                failed: false, originalsInPhotos: false, hasPendingManifest: false, ageSeconds: age,
+                takeMarked: marked, holdsCompleteMovie: complete)
+        }
+        XCTAssertEqual(kind(complete: true), .keep, "a playable take the adoption has not queued yet")
+        XCTAssertEqual(kind(complete: true, age: 30 * 86_400), .keep)
+        XCTAssertEqual(kind(marked: true), .unsaved, "Stop had begun or a failed Stop preserved it")
+        XCTAssertEqual(kind(marked: true, age: 60), .unsaved)
+        XCTAssertEqual(kind(), .removable, "nothing playable, no marker: the existing age rule")
+        XCTAssertEqual(kind(age: 60), .keep)
+        // A journal still decides when there is one.
+        XCTAssertEqual(CaptureStorageCleanupPolicy.classify(hasJournal: true, journalReadable: true, isBusy: false,
+            finished: true, failed: false, originalsInPhotos: true, hasPendingManifest: false, ageSeconds: 7_200,
+            takeMarked: true, holdsCompleteMovie: true), .removable)
+
+        func loose(named: Bool = false, preserved: Bool = false, complete: Bool = false,
+                   age: TimeInterval = 7_200) -> CaptureStorageCleanupKind {
+            CaptureStorageCleanupPolicy.classifyLoose(namedByLiveJournal: named, preservedAfterFailure: preserved,
+                                                      holdsCompleteMovie: complete, ageSeconds: age)
+        }
+        XCTAssertEqual(loose(preserved: true), .unsaved, "recording_staging_preserved_after_failure")
+        XCTAssertEqual(loose(complete: true), .keep)
+        XCTAssertEqual(loose(named: true), .keep)
+        XCTAssertEqual(loose(), .removable, "unreadable scratch older than an hour")
+        XCTAssertEqual(loose(age: 600), .keep)
+    }
+
+    func testAUDIT1113TmpRecordingNamesFollowTheCodeThatWritesThem() {
+        let id = "0F3C2B8E-6C55-4E0D-9A36-1B2C3D4E5F60", link = "11111111-2222-3333-4444-555555555555"
+        for (name, stem) in [("ShotGuide-\(id).mov", "ShotGuide-\(id)"),
+                             ("ShotGuide-\(id).horizon.mov", "ShotGuide-\(id)"),
+                             ("ShotGuide-\(id).original.mov", "ShotGuide-\(id)"),
+                             ("ShotGuide-\(id).unfinished-\(link).mov", "ShotGuide-\(id)"),
+                             ("ShotGuide-slowMotion-\(id).mov", "ShotGuide-slowMotion-\(id)")] {
+            XCTAssertEqual(DeferredCaptureProcessing.tmpRecordingStem(name), stem, name)
+        }
+        for name in ["ShotGuide-Live-\(id).mov", "ShotGuide-\(id)-\(link).mp4", "shotguide-picker-\(id).mov",
+                     "RideHUDMap-\(id)", "engv2-run.mov", "ShotGuide-\(id).json", "IMG_0001.MOV", "ShotGuide-abc.mov"] {
+            XCTAssertNil(DeferredCaptureProcessing.tmpRecordingStem(name), name)
+        }
+        XCTAssertEqual(DeferredCaptureProcessing.segmentSide(URL(fileURLWithPath: "/t/front.segment-0003.mov")), "front")
+        XCTAssertEqual(DeferredCaptureProcessing.segmentSide(
+            URL(fileURLWithPath: "/t/back.segment-0000.unfinished-\(link).mov")), "back")
+        XCTAssertNil(DeferredCaptureProcessing.segmentSide(URL(fileURLWithPath: "/t/front.mov")))
+        XCTAssertNil(DeferredCaptureProcessing.segmentSide(URL(fileURLWithPath: "/t/front-horizon.mov")))
+        // Device-shaped paths: iOS hands out `/private/var/mobile/…/tmp` and resolves existing files to
+        // `/var/mobile/…`. Both spellings, of files that do and do not exist, must land in the same tmp item.
+        let tmpPath = DeferredCaptureProcessing.canonicalPath(FileManager.default.temporaryDirectory)
+        XCTAssertFalse(tmpPath.hasPrefix("/private/"))
+        for base in [URL(fileURLWithPath: tmpPath, isDirectory: true),
+                     URL(fileURLWithPath: "/private" + tmpPath, isDirectory: true),
+                     FileManager.default.temporaryDirectory,
+                     FileManager.default.temporaryDirectory.resolvingSymlinksInPath()] {
+            XCTAssertEqual(DeferredCaptureProcessing.preservedKey(for: base.appendingPathComponent("ShotGuide-\(id).mov")),
+                           "tmp/ShotGuide-\(id).mov", base.path)
+            XCTAssertEqual(DeferredCaptureProcessing.preservedKey(for: base.appendingPathComponent("RideHUDMap-x/inner.png")),
+                           "tmp/RideHUDMap-x", base.path)
+        }
+        let existing = FileManager.default.temporaryDirectory.appendingPathComponent("AUDIT1113-key-\(UUID().uuidString)")
+        try? Data([1]).write(to: existing)
+        defer { try? FileManager.default.removeItem(at: existing) }
+        XCTAssertEqual(DeferredCaptureProcessing.preservedKey(for: existing.resolvingSymlinksInPath()),
+                       "tmp/" + existing.lastPathComponent)
+        let device = "/var/mobile/Containers/Data/Application/7A1D/tmp"
+        XCTAssertEqual(DeferredCaptureProcessing.canonicalPath(URL(fileURLWithPath: "/private" + device + "/")), device)
+        XCTAssertEqual(DeferredCaptureProcessing.topLevelChild(of: URL(fileURLWithPath: device),
+            containing: URL(fileURLWithPath: "/private" + device + "/a/b.mov"))?.lastPathComponent, "a")
+        XCTAssertNil(DeferredCaptureProcessing.topLevelChild(of: URL(fileURLWithPath: device),
+            containing: URL(fileURLWithPath: device + "-other/a.mov")))
+        XCTAssertEqual(DeferredCaptureProcessing.canonicalPath(URL(fileURLWithPath: "/private/tmpx/a")), "/private/tmpx/a")
+    }
+
+    // AUDIT1113 A2 (writer contract): a recovery link and its original-name twin are one recording, adopted once;
+    // a fragment-truncated movie is adopted; a file that does not open as a movie is not.
+    func testAUDIT1113RecoveryLinkAndTwinAreAdoptedOnceAndUnreadableIsNot() async throws {
+        let take = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AUDIT1113-take-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: take, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: take) }
+        let segment = take.appendingPathComponent("front.segment-0000.mov")
+        try await Self.writeAUDIT1113Movie(to: segment, seconds: 1)
+        let link = take.appendingPathComponent("front.segment-0000.unfinished-\(UUID().uuidString).mov")
+        try FileManager.default.linkItem(at: segment, to: link)
+        XCTAssertTrue(CaptureCallbackDeadline.isIncompleteOutputRecovery(link))
+        let unreadable = take.appendingPathComponent("back.mov")
+        try Data(repeating: 0x5A, count: 4_096).write(to: unreadable)
+
+        let unreadableIsComplete = await DeferredCaptureProcessing.isCompleteMovie(unreadable)
+        XCTAssertFalse(unreadableIsComplete)
+        let adopted = await DeferredCaptureProcessing.completeMovies(in: take)
+        XCTAssertEqual(adopted.map(\.lastPathComponent), ["front.segment-0000.mov"],
+                       "one inode, adopted once under the writer's own name; the unreadable file is left out")
+
+        // Only the recovery link left (the writer's name was unlinked): it is still adopted, once.
+        try FileManager.default.removeItem(at: segment)
+        let linkOnly = await DeferredCaptureProcessing.completeMovies(in: take)
+        XCTAssertEqual(linkOnly.map(\.lastPathComponent), [link.lastPathComponent])
+    }
+
+    func testAUDIT1113FragmentTruncatedMovieIsAdopted() async throws {
+        let take = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AUDIT1113-cut-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: take, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: take) }
+        // A kill mid-recording: the file as it is on disk while the writer is still writing (header + fragments, no
+        // final movie atom), then cut inside a fragment. `finishWriting` would rewrite it into one self-contained movie
+        // with its `moov` at the end, which is not what a killed recording leaves (the first version of this test did
+        // that and cut the trailing `moov` off, so the file was rightly unreadable).
+        let movie = take.appendingPathComponent("ShotGuide-\(UUID().uuidString).mov")
+        try await Self.writeAUDIT1113Movie(to: movie, seconds: 4, fragmentSeconds: 0.5, snapshotWhileWriting: true)
+        let handle = try FileHandle(forWritingTo: movie)
+        let size = try handle.seekToEnd()
+        try handle.truncate(atOffset: size * 3 / 4)
+        try handle.close()
+        let fragmented = try await AVURLAsset(url: movie).load(.containsFragments)
+        XCTAssertTrue(fragmented, "the snapshot is the fragmented layout a killed recording leaves")
+        let complete = await DeferredCaptureProcessing.isCompleteMovie(movie)
+        XCTAssertTrue(complete, "readable up to its last complete fragment")
+        let adopted = await DeferredCaptureProcessing.completeMovies(in: take)
+        XCTAssertEqual(adopted.map(\.lastPathComponent), [movie.lastPathComponent])
+
+        // What goes to Photos is a clean, unfragmented copy with the source's date; the untouched file stays.
+        let copy = await DeferredCaptureProcessing.selfContainedMovie(for: movie)
+        XCTAssertNotEqual(copy, movie)
+        XCTAssertTrue(DeferredCaptureProcessing.isRecoveredCopy(copy))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: movie.path))
+        let copyAsset = AVURLAsset(url: copy)
+        let copyFragmented = try await copyAsset.load(.containsFragments)
+        let copyPlayable = try await copyAsset.load(.isPlayable)
+        XCTAssertFalse(copyFragmented)
+        XCTAssertTrue(copyPlayable)
+        // A later pass does not count the copy as a second recording.
+        let again = await DeferredCaptureProcessing.completeMovies(in: take)
+        XCTAssertEqual(again.map(\.lastPathComponent), [movie.lastPathComponent])
+
+        // A finished movie cut before its trailing `moov` is unreadable and is not adopted.
+        let finished = take.appendingPathComponent("finished.mov")
+        try await Self.writeAUDIT1113Movie(to: finished, seconds: 2)
+        let finishedHandle = try FileHandle(forWritingTo: finished)
+        let finishedSize = try finishedHandle.seekToEnd()
+        try finishedHandle.truncate(atOffset: finishedSize * 3 / 4)
+        try finishedHandle.close()
+        let cutFinished = await DeferredCaptureProcessing.isCompleteMovie(finished)
+        XCTAssertFalse(cutFinished)
+    }
+
+    /// A small H.264 movie, written with movie fragments like the capture writers.
+    // AUDIT1113 A2 (device regression): adoption inspection runs off the processing actor. With a slow inspector in
+    // flight, the queue panel's snapshot still answers at once.
+    func testAUDIT1113QueueSnapshotDoesNotWaitForAdoptionInspection() async throws {
+        let (staging, tmp) = try Self.makeAUDIT1113AdoptionRoots()
+        defer { try? FileManager.default.removeItem(at: staging.deletingLastPathComponent()) }
+        for _ in 0..<3 {
+            let movie = tmp.appendingPathComponent("ShotGuide-\(UUID().uuidString).mov")
+            try Data(repeating: 1, count: 1_024).write(to: movie)
+            try Self.ageAUDIT1113(movie)
+        }
+        var environment = DeferredCaptureProcessing.OrphanAdoptionEnvironment(
+            staging: staging, tmp: tmp, launchedAt: Date())
+        environment.isComplete = { _ in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)   // a slow AVFoundation open, per file
+            return false
+        }
+        let started = Date()
+        let inspection = Task { await DeferredCaptureProcessing.prepareOrphanAdoption(environment) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let asked = Date()
+        _ = await DeferredCaptureProcessing.shared.queueSnapshot()
+        XCTAssertLessThan(Date().timeIntervalSince(asked), 1.0, "queueSnapshot waited for adoption inspection")
+        let plan = await inspection.value
+        XCTAssertTrue(plan.takes.isEmpty)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 3.0, "the slow inspector really ran")
+    }
+
+    // AUDIT1113 A2: a kill after any step of a tmp adoption leaves a take the next launch adopts exactly once.
+    func testAUDIT1113KillDuringTmpAdoptionLeavesARecoverableTake() async throws {
+        for step in [DeferredCaptureProcessing.OrphanAdoptionStep.folderCreated, .markerWritten, .moved, .remuxed] {
+            let (staging, tmp) = try Self.makeAUDIT1113AdoptionRoots()
+            defer { try? FileManager.default.removeItem(at: staging.deletingLastPathComponent()) }
+            let movie = tmp.appendingPathComponent("ShotGuide-\(UUID().uuidString).mov")
+            // A recording a kill cut short: fragmented, so the adoption also makes a `.recovered` copy.
+            try await Self.writeAUDIT1113Movie(to: movie, seconds: 3, fragmentSeconds: 0.5, snapshotWhileWriting: true)
+            try Self.ageAUDIT1113(movie)
+            var killed = DeferredCaptureProcessing.OrphanAdoptionEnvironment(
+                staging: staging, tmp: tmp, launchedAt: Date())
+            killed.isInPhotos = { _ in false }
+            killed.stopAfter = step
+            let interrupted = await DeferredCaptureProcessing.prepareOrphanAdoption(killed)
+            XCTAssertTrue(interrupted.takes.isEmpty, "\(step): the killed run committed nothing")
+
+            var next = DeferredCaptureProcessing.OrphanAdoptionEnvironment(
+                staging: staging, tmp: tmp, launchedAt: Date().addingTimeInterval(1))
+            next.launchID = "AUDIT1113-next-launch"
+            next.isInPhotos = { _ in false }
+            let plan = await DeferredCaptureProcessing.prepareOrphanAdoption(next)
+            XCTAssertEqual(plan.takes.count, 1, "\(step): adopted once")
+            let take = try XCTUnwrap(plan.takes.first)
+            XCTAssertEqual(take.originals.count, 1, "\(step)")
+            for original in take.originals {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: original.path), "\(step): \(original.lastPathComponent)")
+                XCTAssertEqual(DeferredCaptureProcessing.canonicalPath(original.deletingLastPathComponent()),
+                               DeferredCaptureProcessing.canonicalPath(take.directory), "\(step): media in the take folder")
+                let readable = await DeferredCaptureProcessing.isCompleteMovie(original)
+                XCTAssertTrue(readable, "\(step)")
+            }
+            let leftInTmp = (try FileManager.default.contentsOfDirectory(atPath: tmp.path)).filter { $0.hasSuffix(".mov") }
+            XCTAssertTrue(leftInTmp.isEmpty, "\(step): nothing left to adopt twice: \(leftInTmp)")
+            let folders = try FileManager.default.contentsOfDirectory(atPath: staging.path)
+            let foldersWithMedia = try folders.filter { folder in
+                try FileManager.default.contentsOfDirectory(atPath: staging.appendingPathComponent(folder).path)
+                    .contains { $0.hasSuffix(".mov") }
+            }
+            XCTAssertEqual(foldersWithMedia.count, 1, "\(step): one folder holds the take: \(folders)")
+        }
+    }
+
+    // AUDIT1113 B1: an adopted take only saves originals; the crash guard never brackets it, so kills before its
+    // original reaches Photos leave it queued and retried, never parked.
+    func testAUDIT1113AdoptedTakeIsNotGuardedOrParked() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AUDIT1113-B1-\(UUID().uuidString)")
+        let adopted = DeferredCaptureJob(directory: directory, originalVideoURLs: [directory.appendingPathComponent("a.mov")],
+                                         storagePolicy: .originalAndProcessed, publishOriginalToPhotos: true)
+        XCTAssertFalse(DeferredCaptureProcessing.rendersSomething(adopted))
+        let graded = DeferredCaptureJob(directory: directory, originalVideoURLs: [directory.appendingPathComponent("a.mov")],
+                                        lutCube: LUTCatalog.identity3D(size: 2))
+        XCTAssertTrue(DeferredCaptureProcessing.rendersSomething(graded))
+        // Even a sidecar left by an earlier version after one death does not park it.
+        let once = CaptureProcessingCrashGuard.evaluate(CaptureProcessingAttemptRecord(
+            attempts: 1, interruptions: 0, inFlightLaunchID: "AUDIT1113-earlier"), launchID: "AUDIT1113-now")
+        XCTAssertEqual(once.decision, .run)
+    }
+
+    private static func makeAUDIT1113AdoptionRoots() throws -> (staging: URL, tmp: URL) {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("AUDIT1113-adopt-\(UUID().uuidString)")
+        let staging = base.appendingPathComponent("DualCaptures", isDirectory: true)
+        let tmp = base.appendingPathComponent("tmp", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        return (staging, tmp)
+    }
+
+    /// Written by an earlier launch.
+    private static func ageAUDIT1113(_ url: URL) throws {
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3_600)], ofItemAtPath: url.path)
+    }
+
+    /// `snapshotWhileWriting`: `url` ends up holding a byte copy of the output taken while the writer was still open
+    /// (as a kill leaves it), and the writer is then cancelled.
+    private static func writeAUDIT1113Movie(to url: URL, seconds: Int, fragmentSeconds: Double = 1,
+                                            snapshotWhileWriting: Bool = false) async throws {
+        let output = snapshotWhileWriting ? url.deletingLastPathComponent()
+            .appendingPathComponent("writing-\(UUID().uuidString).mov") : url
+        defer { if snapshotWhileWriting { try? FileManager.default.removeItem(at: output) } }
+        let writer = try AVAssetWriter(outputURL: output, fileType: .mov)
+        writer.movieFragmentInterval = CMTime(seconds: fragmentSeconds, preferredTimescale: 600)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 64])
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 64, kCVPixelBufferHeightKey as String: 64])
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for frame in 0..<(seconds * 30) {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, nil, &buffer)
+            let pixels = try XCTUnwrap(buffer)
+            CVPixelBufferLockBaseAddress(pixels, [])
+            memset(CVPixelBufferGetBaseAddress(pixels), Int32(frame * 7 % 255), CVPixelBufferGetDataSize(pixels))
+            CVPixelBufferUnlockBaseAddress(pixels, [])
+            XCTAssertTrue(adaptor.append(pixels, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: 30)))
+        }
+        if snapshotWhileWriting {
+            try await Task.sleep(nanoseconds: 500_000_000)   // let the last whole fragments reach the file
+            try FileManager.default.copyItem(at: output, to: url)
+            writer.cancelWriting()
+            return
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed, writer.error.map { String(describing: $0) } ?? "")
+    }
+
+    func testAUDIT1113TakeMarkerIsReadableAndAnUnreadableOneStillCounts() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AUDIT1113-A2-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        XCTAssertNil(DeferredCaptureProcessing.readTakeMarker(in: directory))
+        try DeferredCaptureProcessing.writeTakeMarker(in: directory, reason: "stopping", files: ["ShotGuide-x.mov"])
+        let marker = try XCTUnwrap(DeferredCaptureProcessing.readTakeMarker(in: directory))
+        XCTAssertEqual(marker.reason, "stopping")
+        XCTAssertEqual(marker.files, ["ShotGuide-x.mov"])
+        XCTAssertEqual(marker.launchID, CaptureProcessingCrashGuard.currentLaunchID)
+        try Data("{".utf8).write(to: directory.appendingPathComponent(DeferredCaptureProcessing.takeMarkerName))
+        XCTAssertNotNil(DeferredCaptureProcessing.readTakeMarker(in: directory), "a damaged marker still marks a take")
+        DeferredCaptureProcessing.removeTakeMarker(in: directory)
+        XCTAssertNil(DeferredCaptureProcessing.readTakeMarker(in: directory))
     }
 
     func testLITE1103TakeFieldsCarryWhatFilterNeeds() throws {
@@ -7231,7 +7580,13 @@ extension CameraFeatureModelsTests {
         XCTAssertEqual(pacing.plan(sourceSeconds: .nan), .invalid)
         _ = pacing.plan(sourceSeconds: 10)
         XCTAssertEqual(pacing.plan(sourceSeconds: 10), .skip)
-        XCTAssertEqual(pacing.plan(sourceSeconds: 20), .invalid)
+        // AUDIT1113 (A4): a pause longer than the limit no longer fails the take; recording resumes at the
+        // frame's own time and the movie keeps the gap.
+        guard case .resume(let gapSeconds, let current) = pacing.plan(sourceSeconds: 20) else {
+            return XCTFail("A long source gap must resume, not invalidate the take")
+        }
+        XCTAssertEqual(current, 20)
+        XCTAssertEqual(gapSeconds, 10 - 1.0 / 60, accuracy: 1e-6)
         var extreme = try XCTUnwrap(RegularVideoFramePacing(frameRate: Double.greatestFiniteMagnitude))
         _ = extreme.plan(sourceSeconds: 0)
         XCTAssertEqual(extreme.plan(sourceSeconds: 1), .invalid)
@@ -7316,5 +7671,39 @@ extension CameraFeatureModelsTests {
         XCTAssertEqual(AirPodsTrackRecorder.productName(fromPortName: "민수의 AirPods Max"), "AirPods Max")
         XCTAssertEqual(AirPodsTrackRecorder.productName(fromPortName: "Powerbeats Pro 2"), "Powerbeats Pro")
         XCTAssertEqual(AirPodsTrackRecorder.productName(fromPortName: "Jane's Speaker"), "bluetooth")
+    }
+}
+
+/// AUDIT1113 (C3): a declined microphone records the take without sound and leaves the stored settings alone.
+final class RecordingMicrophoneSettingsTests: XCTestCase {
+    func testDeclinedMicrophoneSilencesOnlyTheTakeSnapshot() {
+        for mode in [CameraMode.video, .cinematic, .slowMotion, .dualCapture, .dualAspect, .creator] {
+            var stored = ShotGuideCaptureSettings.default
+            stored.mode = mode
+            stored.enforceAudioPolicy()
+            XCTAssertTrue(stored.includeAudio, "\(mode)")
+            for microphone in [HardwareAuthorizationState.denied, .restricted] {
+                let plan = RecordingMicrophonePolicy.plan(audioPlanned: stored.includeAudio, microphone: microphone)
+                let take = stored.enforcingAudioPolicy().applyingRecordingAudioPlan(plan)
+                XCTAssertFalse(take.includeAudio, "\(mode) \(microphone)")
+                XCTAssertTrue(stored.includeAudio, "the stored preference is untouched")
+                XCTAssertEqual(plan.startNotice, RecordingMicrophonePolicy.microphoneUnavailableNotice)
+                // `enforceAudioPolicy` re-applied later would turn sound back on; the plan is applied after it.
+                XCTAssertTrue(take.enforcingAudioPolicy().includeAudio)
+            }
+            let granted = RecordingMicrophonePolicy.plan(audioPlanned: stored.includeAudio, microphone: .authorized)
+            XCTAssertTrue(stored.applyingRecordingAudioPlan(granted).includeAudio)
+            XCTAssertNil(granted.startNotice)
+        }
+    }
+
+    func testTimeLapseIsUnchangedByThePermission() {
+        var stored = ShotGuideCaptureSettings.default
+        stored.mode = .timeLapse
+        stored.enforceAudioPolicy()
+        let plan = RecordingMicrophonePolicy.plan(audioPlanned: stored.includeAudio, microphone: .denied)
+        XCTAssertFalse(plan.silentBecauseMicrophoneUnavailable)
+        XCTAssertNil(plan.startNotice)
+        XCTAssertEqual(stored.applyingRecordingAudioPlan(plan), stored)
     }
 }

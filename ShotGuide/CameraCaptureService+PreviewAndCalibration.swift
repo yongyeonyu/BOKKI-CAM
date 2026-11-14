@@ -238,6 +238,11 @@ extension CameraCaptureService {
         horizonLiveLUT = item.map { ($0, intensity) }
     }
 
+    /// LIGHTVID1114: the controller passes the effect only for a take written from the data output (plain Video).
+    func setLiveLightEffect(_ effect: CameraLightEffect?) {
+        liveLightEffect = effect.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     /// SAVEHW1101: bakes the look for the format the camera is delivering, before the take's first frame.
     func makeLiveLUTGrader(_ live: (item: CameraLUTItem, intensity: Double)) -> LiveLUTMetalGrader? {
         guard let grader = LiveLUTMetalGrader(item: live.item, intensity: live.intensity,
@@ -888,7 +893,9 @@ extension CameraCaptureService {
         if !photoRequests.isEmpty {
             CameraDiagnostics.shared.record("photo_capture_cancelled_for_graph_reset",
                                             fields: ["in_flight": String(photoRequests.count)])
-            for id in Array(photoRequests.keys) { completePhotoCapture(.failure(CaptureError.cancelled), id: id) }
+            for id in Array(photoRequests.keys) {
+                endPhotoRequestEarly(id: id, reason: .graphReset, error: CaptureError.cancelled)
+            }
         }
         if focusContinuation != nil {
             CameraDiagnostics.shared.record("focus_lock_cancelled_for_graph_reset")
@@ -913,6 +920,7 @@ extension CameraCaptureService {
         horizonLockRecorder?.cancel()
         horizonLockRecorder = nil
         horizonLockProcessor?.setLiveLUT(nil, intensity: 0)   // LUTLIVE1101
+        liveLightEffect = nil
         liveLUTFrameGrader = nil
         horizonLiveLUTActive = false
         horizonLiveLUT = nil

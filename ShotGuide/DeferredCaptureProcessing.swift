@@ -126,6 +126,8 @@ actor DeferredCaptureProcessing {
     }
 
     var removedAbandonedScratch = false
+    /// AUDIT1113 A2: the once-per-launch adoption of takes left without a journal.
+    var orphanAdoption: Task<Set<String>, Never>?
 
     #if SHOTGUIDE_RECORDING_ACCEPTANCE
     // Restored takes retain their original Photos creationDate. A physical

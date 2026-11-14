@@ -54,8 +54,14 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
     let portraitLightingEffect: PortraitLightingEffect?
     let portraitLightingIntensity: Double?
     let legacyOutputStoragePolicy: String?
+    /// GLOW1114: the Light effect (Glow or Starlight) chosen at the shutter; nil when off. Drawn right
+    /// after the look on every processed still of the job.
+    let lightEffect: CameraLightEffect?
 
     var derivativeFiles: [String: String]
+    /// GLOW1114: per-lens looked stills without the light effect, the Merge composite's inputs (the effect
+    /// is drawn once on the composite instead of on each lens).
+    var lightEffectBaseFiles: [String: String]
     var derivativePairedVideoFiles: [String: String]
     var compositionFiles: [String: String]
     var originalPhotoLibraryIdentifiers: [String: String]
@@ -110,6 +116,8 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
         portraitLightingEffect: PortraitLightingEffect? = nil,
         portraitLightingIntensity: Double? = nil,
         legacyOutputStoragePolicy: String? = nil,
+        lightEffect: CameraLightEffect? = nil,
+        lightEffectBaseFiles: [String: String] = [:],
         derivativeFiles: [String: String] = [:],
         derivativePairedVideoFiles: [String: String] = [:],
         compositionFiles: [String: String] = [:],
@@ -149,6 +157,8 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
             min(max($0.isFinite ? $0 : 0, 0), 1)
         }
         self.legacyOutputStoragePolicy = legacyOutputStoragePolicy
+        self.lightEffect = lightEffect.flatMap { $0.isEmpty ? nil : $0 }
+        self.lightEffectBaseFiles = lightEffectBaseFiles
         self.derivativeFiles = derivativeFiles
         self.derivativePairedVideoFiles = derivativePairedVideoFiles
         self.compositionFiles = compositionFiles
@@ -168,6 +178,7 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
         case storagePolicy, publishOriginalToPhotos, regionalLUT, legacyOutputStoragePolicy
         case softwareApertureFNumber, portraitEffects, portraitLightingEffect
         case portraitLightingIntensity
+        case lightEffect, lightEffectBaseFiles
         case derivativeFiles, derivativePairedVideoFiles, compositionFiles
         case originalPhotoLibraryIdentifiers, derivativePhotoLibraryIdentifiers
         case compositionPhotoLibraryIdentifiers, failures, stage, missingLUTIdentifier
@@ -221,6 +232,10 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
             String.self,
             forKey: .legacyOutputStoragePolicy
         )
+        // GLOW1114: absent in jobs written before the effect; a value this build cannot read is treated as off.
+        lightEffect = ((try? values.decodeIfPresent(CameraLightEffect.self, forKey: .lightEffect)) ?? nil)
+            .flatMap { $0.isEmpty ? nil : $0 }
+        lightEffectBaseFiles = try values.decodeIfPresent([String: String].self, forKey: .lightEffectBaseFiles) ?? [:]
         derivativeFiles = try values.decodeIfPresent([String: String].self, forKey: .derivativeFiles) ?? [:]
         derivativePairedVideoFiles = try values.decodeIfPresent(
             [String: String].self,
@@ -253,6 +268,7 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
         case .multiPhoto:
             guard let configuration = lutConfiguration else { return [] }
             return storagePolicy == .processedOnly || DeferredPhotoFilePolicy.requestsLUT(configuration)
+                || lightEffect != nil   // GLOW1114
                 ? originalKeys
                 : []
         case .singlePhoto:
@@ -270,6 +286,7 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
                 SoftwareApertureRenderer.hasEffect(fNumber: $0)
             } ?? false
             return storagePolicy == .processedOnly || requestsLUT || requiresPortraitRender || requestsAperture
+                || lightEffect != nil   // GLOW1114
                 ? ["processed"] : []
         }
     }

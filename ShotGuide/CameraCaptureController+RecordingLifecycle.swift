@@ -219,7 +219,10 @@ extension CameraCaptureController {
             guard let source = native.fileURL else {
                 throw CaptureError.saveFailed("There is no recording original file.")
             }
-            let staged = try await stageSingleVideoForDeferredSave(source, moveSource: true)
+            // AUDIT1113 A2: the take's marker is on disk before the movie leaves tmp (was a bare move, journal at enqueue).
+            let staged = try await Task.detached(priority: .userInitiated) {
+                try DeferredCaptureProcessing.stageSingleVideoBehindMarker(source)
+            }.value
             directory = staged.directory
             captureFields = native.metadata
             // LUTLIVE1101: the leveled movie already carries the LUT (graded in the Horizon render).
@@ -252,6 +255,15 @@ extension CameraCaptureController {
         }
         stagingDirectories.insert(directory)
         canDeleteStaging = false
+        // AUDIT1113 A2: a recorder-made take folder (Multi Camera, two-lens Dual Aspect) is marked before the awaits
+        // below (AirPods finish, route reads), so a kill before enqueue leaves a take the next launch adopts.
+        if usesIndependentDualAspect || recordingUsesMultiCam {
+            let markedDirectory = directory, markedFiles = originals + (correctedVideoURLs ?? [])
+                + [realtimeCompositionURL].compactMap { $0 }
+            await Task.detached(priority: .userInitiated) {
+                DeferredCaptureProcessing.markStoppedTake(in: markedDirectory, files: markedFiles)
+            }.value
+        }
         let sharedPlan: PendingDualAspectProcessingPlan?
         if recordingMode == .dualAspect, !usesIndependentDualAspect,
            let configuration = dualAspectConfigurationSnapshot {
@@ -288,6 +300,8 @@ extension CameraCaptureController {
         // but the take is saved without the extra voice-isolated copy.
         let voiceIsolation = recordingMode == .video && !recordingUsesMultiCam
             && settings.includeAudio && airPodsAudioPlan == nil && audioPlan == nil
+            // AUDIT1113 (C3): a take recorded silent (microphone declined) has no sound to isolate.
+            && recordingAudioPlan?.recordsAudio != false
             && settings.effectiveMicrophoneMode != .auto && settings.voiceClearEnabled
             && enhancedMicrophoneRoute && VoiceIsolationProcessor.isAvailable
         // POLICYPKG1112: LITE1103 / VIDLIVE1112 / FINISH1105 / DALIVE1107 — what the take saves and still renders is
@@ -1690,6 +1704,11 @@ extension CameraCaptureController {
                 "file_count": String(stagingFiles.count),
                 "directory_count": String(stagingDirectories.count)
             ])
+            // AUDIT1113 A2: "preserved" is now on disk too, so the hourly sweep keeps it as unsaved.
+            let preservedFiles = stagingFiles, preservedDirectories = stagingDirectories
+            await Task.detached(priority: .utility) {
+                DeferredCaptureProcessing.markPreservedAfterFailure(files: preservedFiles, directories: preservedDirectories)
+            }.value
         }
         if isLifecycleActive {
             setCaptureReliabilityFailure(for: recordingMode)

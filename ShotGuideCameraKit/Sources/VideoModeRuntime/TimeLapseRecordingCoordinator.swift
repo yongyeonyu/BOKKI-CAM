@@ -292,6 +292,8 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         try? FileManager.default.removeItem(at: outputURL)
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         writer.metadata = metadata
+        // AUDIT1113: a killed time-lapse keeps every fragment written so far.
+        RecordingMovieFragments.apply(to: writer, interval: fragmentInterval)
         let input = AVAssetWriterInput(
             mediaType: .video,
             outputSettings: videoSettings(for: format),
@@ -309,6 +311,12 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         writer.startSession(atSourceTime: .zero)
         self.writer = writer
         writerInput = input
+    }
+
+    /// AUDIT1113: media-time fragment interval bounding the real time a killed take loses.
+    public var fragmentInterval: CMTime {
+        RecordingMovieFragments.timeLapseInterval(
+            captureIntervalSeconds: captureIntervalSeconds, playbackFrameRate: playbackFrameRate)
     }
 
     private func appendCandidate(_ candidate: Candidate) -> AppendResult {

@@ -579,7 +579,9 @@ extension DeferredCaptureProcessing {
             : activeQueueJob == job.id ? activeQueueStage
             : mapPreparationTasks[job.id] != nil ? "Preparing Map"
             : scheduledCompositionJobs.contains(job.id) ? "Waiting for Background Processing"
-            : reason != nil ? (waiting ? "Waiting" : Self.failureStage(autoRetryAttempts.count(for: job.id))) : "Queued"
+            : reason != nil ? (waiting ? "Waiting" : Self.failureStage(job.blockedReason == Self.interruptedJobReason
+                ? CaptureProcessingRetryState<UUID>.maximumAttempts   // AUDIT1113 B1: parked, no automatic retry follows
+                : autoRetryAttempts.count(for: job.id))) : "Queued"
         return CaptureProcessingQueueItem(id: "video:" + job.id.uuidString, kind: "Video",
             capturedAt: job.metadataSnapshot?.capturedAt ?? job.originalVideoURLs.first.flatMap(fileDate) ?? .distantPast,
             originalsSaved: originalsSaved, stage: stage, reason: reason,
@@ -618,6 +620,9 @@ extension DeferredCaptureProcessing {
         guard queueItem(for: initial).canStart else { return false }
         // FINISH1105: starting it by hand from the queue is the same yes as the prompt's.
         if mode == .manual, initial.awaitsFinishApproval { _ = approveFinish(jobID: id) }
+        // AUDIT1113 B1: the user's Retry/Start is the one way out of parking; an automatic retry never unparks.
+        if mode == .manual { resetProcessingAttempts(initial) }
+        if mode == .automaticRetry, processingIsParked(initial) { return false }
         if mode == .automaticRetry {
             guard queueItem(for: initial).canRetry,
                   let attempt = autoRetryAttempts.reserveAttempt(for: id) else { return false }
@@ -662,7 +667,7 @@ extension DeferredCaptureProcessing {
     /// STORCLR1104 (user): finished and failed takes keep their working files after Photos has its copy.
     func storageCleanupSummary() async -> CaptureStorageCleanupSummary {
         var summary = CaptureStorageCleanupSummary()
-        for entry in await storageCleanupEntries() {
+        for entry in await storageCleanupEntries(adopting: false) {
             switch entry.kind {
             case .removable: summary.removableBytes += entry.bytes
             case .unsaved:
@@ -678,7 +683,7 @@ extension DeferredCaptureProcessing {
     func cleanUpStorage(includingUnsaved: Bool) async -> Int64 {
         guard !CameraProcessingActivity.shared.isCaptureActive else { return 0 }
         var removed: Int64 = await DeferredPhotoProcessing.shared.removeFinishedJobs()
-        for entry in await storageCleanupEntries()
+        for entry in await storageCleanupEntries(adopting: true)
         where entry.kind == .removable || (includingUnsaved && entry.kind == .unsaved) {
             // Off the actor: a take can be several GB. A job or take that started meanwhile is left alone.
             guard !CameraProcessingActivity.shared.isCaptureActive,
@@ -688,6 +693,14 @@ extension DeferredCaptureProcessing {
                 (try? FileManager.default.removeItem(at: url)) != nil
             }.value
             if deleted { removed += entry.bytes }
+            // AUDIT1113 A2: nothing without a journal goes unrecorded (it could not be opened as media, or it is
+            // scratch / a copy made for one save, by the age rule).
+            if deleted, entry.jobID == nil {
+                CameraDiagnostics.shared.record("AUDIT1113_unjournaled_item_removed", fields: [
+                    "name": entry.url.lastPathComponent, "bytes": String(entry.bytes),
+                    "parent": entry.url.deletingLastPathComponent().lastPathComponent,
+                    "kind": entry.kind == .unsaved ? "unsaved" : "removable"])
+            }
             if let id = entry.jobID, deleted {
                 autoRetryAttempts.reset(id)
                 journalURLsByJobID[id] = nil
@@ -736,11 +749,15 @@ extension DeferredCaptureProcessing {
     /// It read every take's journal and summed every file's size on this actor, 53 s on that phone,
     /// and the take's own save could not get back onto the actor until it ended. The scan now runs
     /// off the actor; only the busy-job set is read here, and removal still rechecks each job.
-    private func storageCleanupEntries() async -> [CaptureStorageCleanupEntry] {
+    /// AUDIT1113 A2: only the sweep (`cleanUpStorage`, started when capture is idle) adopts. The storage panel's
+    /// summary never waits for adoption; until it has run, anything it would consider counts as kept.
+    private func storageCleanupEntries(adopting: Bool) async -> [CaptureStorageCleanupEntry] {
+        let retained = adopting ? await adoptOrphanedTakesOnce() : []
+        let assumeAdoptable = !adopting && orphanAdoption == nil
         let busy = busyQueueJobIDs()
         let store = journalStore
         return await Task.detached(priority: .utility) {
-            Self.scanStorageCleanupEntries(store: store, busy: busy)
+            Self.scanStorageCleanupEntries(store: store, busy: busy, retained: retained, assumeAdoptable: assumeAdoptable)
         }.value
     }
 
@@ -752,7 +769,7 @@ extension DeferredCaptureProcessing {
     }
 
     private nonisolated static func scanStorageCleanupEntries(
-        store: DeferredCaptureJournalStore, busy: Set<UUID>
+        store: DeferredCaptureJournalStore, busy: Set<UUID>, retained: Set<String> = [], assumeAdoptable: Bool = false
     ) -> [CaptureStorageCleanupEntry] {
         let fileManager = FileManager.default
         func loadJob(at url: URL) throws -> DeferredCaptureJob {
@@ -773,27 +790,40 @@ extension DeferredCaptureProcessing {
             let journal = take.appendingPathComponent("deferred-processing.json")
             let hasJournal = fileManager.fileExists(atPath: journal.path)
             let job = hasJournal ? try? loadJob(at: journal) : nil
+            // AUDIT1113 A2: a marker written by this launch belongs to a Stop still in progress.
+            let marker = hasJournal ? nil : Self.readTakeMarker(in: take)
             let kind = CaptureStorageCleanupPolicy.classify(
                 hasJournal: hasJournal, journalReadable: job != nil,
-                isBusy: job.map { busy.contains($0.id) } ?? false,
+                isBusy: job.map { busy.contains($0.id) } ?? (marker?.launchID == CaptureProcessingCrashGuard.currentLaunchID),
                 finished: job?.idleCompleted ?? false,
                 failed: job.map { $0.blockedReason != nil || $0.lastError != nil } ?? false,
                 originalsInPhotos: job.map { job in job.originalVideoURLs.allSatisfy { job.photoIdentifiers[$0.path] != nil } } ?? false,
                 hasPendingManifest: fileManager.fileExists(atPath: take.appendingPathComponent("photo-library-pending.json").path),
-                ageSeconds: age(take), awaitsApproval: job?.awaitsFinishApproval ?? false)
+                ageSeconds: age(take), awaitsApproval: job?.awaitsFinishApproval ?? false,
+                takeMarked: marker != nil, holdsCompleteMovie: retained.contains(canonicalPath(take))
+                    || !hasJournal && assumeAdoptable && children(take).contains(where: isMovieFile))
             entries.append(.init(url: take, kind: kind, jobID: job?.id, bytes: Self.storageBytes(at: take, fileManager: fileManager)))
         }
         // STORCLR1106 (user: nothing should stay behind): render outputs, Dual Aspect pairs, AirPods and isolated-voice
         // audio, interrupted recordings and log uploads are copies of what a job or Photos holds. They go an hour after
         // their last write, unless a journal that has not finished still names them.
         let live = liveJournalText(root: root, store: store, loadJob: loadJob)
-        let loose = ["LUTVideos", "DualAspect", "AirPodsTakes", "OriginalAudio", "Diagnostics/Exports/PendingUploads"]
-            .flatMap { children(root.appendingPathComponent($0, isDirectory: true)) }
-            + children(fileManager.temporaryDirectory).filter { !$0.lastPathComponent.hasPrefix(".") }
-        for url in loose {
+        // AUDIT1113 A2: what a failed Stop kept is registered by relative key ("tmp/<name>", "LUTVideos/<name>").
+        let preserved = preservedRegistry()
+        let looseByKey = looseRoots.flatMap { base in
+            children(root.appendingPathComponent(base, isDirectory: true)).map { (base + "/" + $0.lastPathComponent, $0) }
+        } + children(fileManager.temporaryDirectory).filter { !$0.lastPathComponent.hasPrefix(".") }
+            .map { ("tmp/" + $0.lastPathComponent, $0) }
+        for (key, url) in looseByKey {
             let named = live.contains { $0.contains(url.lastPathComponent) }
                 || url.lastPathComponent.split(separator: "-").count >= 5 && live.contains { $0.contains(url.lastPathComponent.prefix(36)) }
-            let kind: CaptureStorageCleanupKind = !named && age(url) >= CaptureStorageCleanupPolicy.minimumAgeSeconds ? .removable : .keep
+            let kind = CaptureStorageCleanupPolicy.classifyLoose(
+                namedByLiveJournal: named, preservedAfterFailure: preserved.contains(key),
+                // A recording output written by this launch is adopted (or found to be a copy) at the next one.
+                holdsCompleteMovie: retained.contains(canonicalPath(url))
+                    || key.hasPrefix("tmp/") && tmpRecordingStem(url.lastPathComponent) != nil
+                        && (assumeAdoptable || latestModification(of: url) >= processStartDate),
+                ageSeconds: age(url))
             entries.append(.init(url: url, kind: kind, jobID: nil, bytes: Self.storageBytes(at: url, fileManager: fileManager)))
         }
         // Log packages older than a day: they were made to be shared, and the share has its own copy.
@@ -863,6 +893,7 @@ extension DeferredCaptureProcessing {
 
     func retryQueueJob(_ id: UUID, isUserInitiated: Bool = true) async throws {
         guard let job = loadNewJob(withID: id), queueItem(for: job).canRetry else { return }
+        if isUserInitiated { resetProcessingAttempts(job) }   // AUDIT1113 B1
         // processPriority reloads and checkpoints under the existing render slot.
         if job.pipConfiguration != nil && isUserInitiated {
             scheduledCompositionJobs.insert(id)

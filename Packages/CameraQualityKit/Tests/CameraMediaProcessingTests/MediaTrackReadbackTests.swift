@@ -199,6 +199,27 @@ final class MediaTrackReadbackTests: XCTestCase {
         XCTAssertFalse(MediaTrackReadback.acceptsAudioEndOverrun(-2.01))
     }
 
+    /// AUDIT1113 (C3): a take recorded without sound because the microphone was declined passes the
+    /// readback the services run (they pass `expectsAudio: false` for a planned silent take); the same
+    /// movie still fails when sound was required.
+    func testPlannedSilentTakeWithoutAudioTrackPassesReadback() async throws {
+        let rootURL = try makeTemporaryDirectory(named: "CameraMediaReadbackPlannedSilent")
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let movieURL = rootURL.appendingPathComponent("silent.mov")
+        try makeVideo(at: movieURL, duration: 1.0)
+
+        let readback = try await MediaTrackReadback.validateMovie(
+            at: movieURL, expectsAudio: false, label: "silent take")
+        XCTAssertEqual(readback.audio.count, 0)
+        XCTAssertGreaterThan(readback.video.sampleCount, 0)
+        do {
+            _ = try await MediaTrackReadback.validateMovie(at: movieURL, expectsAudio: true, label: "silent take")
+            XCTFail("A take that required sound must fail without an audio track")
+        } catch let error as MediaTrackReadbackError {
+            XCTAssertEqual(error, .missingTrack(kind: .audio, label: "silent take"))
+        }
+    }
+
     func testMovieWithoutVideoThrowsTypedError() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("CameraMediaReadbackMissingVideo-\(UUID().uuidString)", isDirectory: true)

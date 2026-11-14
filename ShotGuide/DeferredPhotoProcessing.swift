@@ -141,24 +141,37 @@ actor DeferredPhotoProcessing {
                                 backgroundOnly: Bool, regionalLUT: RegionLUTSnapshot?,
                                 depthData: Data?, depthIsDisparity: Bool, matteData: Data?,
                                 stampFields: [String: String],
+                                lightEffect: CameraLightEffect? = nil,
                                 usesSoftwareRenderer: Bool) throws -> Data {
             try Task.checkCancellation()
             if backgroundOnly || regionalLUT?.hasEffect == true {
                 // Jobs from before the regional look was removed still finish, with their own stamp pass.
                 let stamped = CameraFilmStampEncoder.stamped(original, fields: stampFields,
                                                              context: CameraGPUResources.context(.background)) ?? original
-                return try CinematicBackgroundLUTRenderer.apply(
+                let looked = try CinematicBackgroundLUTRenderer.apply(
                     CameraLUTItem(cube: cube), intensity: intensity, to: stamped,
                     depthData: depthData, depthIsDisparity: depthIsDisparity,
                     portraitEffectsMatte: matteData,
                     codec: DeferredPhotoProcessing.captureCodec(for: codec),
                     usesSoftwareRenderer: usesSoftwareRenderer, regionalLUT: regionalLUT
                 ).data
+                // GLOW1114: this legacy path has its stamp already; the effect goes over the look.
+                return lightEffect.flatMap {
+                    applyLightEffect($0, to: looked, stampFields: [:], usesSoftwareRenderer: usesSoftwareRenderer)
+                } ?? looked
             }
             let processor = usesSoftwareRenderer ? backgroundImageProcessor : imageProcessor
             return try processor.process(originalData: original, lut: cube, intensity: intensity,
                 outputFormat: DeferredPhotoProcessing.imageOutputFormat(for: codec),
-                stampFields: stampFields).data
+                stampFields: stampFields, lightEffect: lightEffect).data
+        }
+
+        /// GLOW1114: the light effect (and a pending stamp, drawn after it) on a still that has no look,
+        /// with this renderer's context. nil when the still cannot take it; the caller keeps its bytes.
+        func applyLightEffect(_ effect: CameraLightEffect, to data: Data, stampFields: [String: String],
+                              usesSoftwareRenderer: Bool) -> Data? {
+            CameraLightEffectEncoder.apply(effect, to: data, stampFields: stampFields,
+                                           context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext)
         }
 
         /// APRALL2801: apply the software depth-of-field blur to processed still
@@ -178,12 +191,14 @@ actor DeferredPhotoProcessing {
 
         func processMultiPhoto(originalData: Data, selection: MultiPhotoLUTSelection,
                                library: LUTLibrary, outputFormat: MultiPhotoOutputFormat,
+                               lightEffect: CameraLightEffect? = nil,
                                usesSoftwareRenderer: Bool) throws -> (data: Data, lutIdentifier: String, lutIntensity: Double) {
             try Task.checkCancellation()
             let processor = MultiPhotoImageProcessor(
                 processor: usesSoftwareRenderer ? backgroundImageProcessor : imageProcessor)
             let result = try processor.process(originalData: originalData, selection: selection,
-                                               library: library, outputFormat: outputFormat)
+                                               library: library, outputFormat: outputFormat,
+                                               lightEffect: lightEffect)
             return (result.data, result.lutIdentifier, result.lutIntensity)
         }
 
@@ -197,8 +212,11 @@ actor DeferredPhotoProcessing {
             if request.targetFOV == .wideExtended {
                 // WIDEBIG1112: wide + ultra-wide only; works on the baseline ratio too.
                 do {
+                    // AUDIT1113 B3: a context of the merge's own, with a memory budget and no intermediate
+                    // cache, released when the merge ends; the app's shared contexts have neither
+                    // (Mac, 45 MP: 1.97 GB peak with the shared context, 1.30 GB with its own).
                     let result = try WideExtendedCompositionCore(
-                        context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext
+                        usesSoftwareRenderer: usesSoftwareRenderer
                     ).process(
                         take: take,
                         dataByAssetID: dataByAssetID,
@@ -209,6 +227,11 @@ actor DeferredPhotoProcessing {
                     fields["take_id"] = take.takeID
                     fields["bytes"] = String(result.data.count)
                     CameraDiagnostics.shared.record("wide_extended_composition_completed", fields: fields)
+                    // DEVCAL1113: the phone's own prediction next to the measurement.
+                    if var check = result.diagnostics.deviceCheckFields {
+                        check["take_id"] = take.takeID
+                        CameraDiagnostics.shared.record("wide_extended_device_check", fields: check)
+                    }
                     return (result.data, result.asset, [
                         "wideExtendedScale": fields["applied_scale"] ?? "",
                         "wideExtendedZoomRatio": fields["zoom_ratio"] ?? "",

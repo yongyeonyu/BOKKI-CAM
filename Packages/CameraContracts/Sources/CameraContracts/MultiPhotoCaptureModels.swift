@@ -1189,6 +1189,9 @@ public struct MultiPhotoCalibrationProfile: Codable, Equatable, Sendable {
     /// MERGEADJ1113: the user's own correction for the wide + ultra-wide merge. `nil` (and absent from
     /// stored requests) when nothing was adjusted.
     public let mergeAdjustment: MultiPhotoMergeAdjustment?
+    /// DEVCAL1113: what this phone itself reported about its lenses (size ratio, centre offset) when the
+    /// shot was taken. `nil` (and absent from stored requests) = the per-model table / field of view.
+    public let deviceLens: MultiPhotoDeviceLensBase?
 
     public init(
         version: String,
@@ -1196,7 +1199,8 @@ public struct MultiPhotoCalibrationProfile: Codable, Equatable, Sendable {
         lenses: [MultiCameraRole: MultiPhotoLensCalibration],
         lensDistortion: [ResolvedLensDistortion]? = nil,
         lensDistortionStatus: [String: String]? = nil,
-        mergeAdjustment: MultiPhotoMergeAdjustment? = nil
+        mergeAdjustment: MultiPhotoMergeAdjustment? = nil,
+        deviceLens: MultiPhotoDeviceLensBase? = nil
     ) {
         self.version = version
         self.modelIdentifier = modelIdentifier
@@ -1204,6 +1208,23 @@ public struct MultiPhotoCalibrationProfile: Codable, Equatable, Sendable {
         self.lensDistortion = lensDistortion
         self.lensDistortionStatus = lensDistortionStatus
         self.mergeAdjustment = mergeAdjustment
+        self.deviceLens = deviceLens
+    }
+
+    /// DEVCAL1113: `nil` leaves the profile as it was.
+    public func withDeviceLens(_ deviceLens: MultiPhotoDeviceLensBase?) -> MultiPhotoCalibrationProfile {
+        MultiPhotoCalibrationProfile(
+            version: version, modelIdentifier: modelIdentifier, lenses: lenses,
+            lensDistortion: lensDistortion, lensDistortionStatus: lensDistortionStatus,
+            mergeAdjustment: mergeAdjustment, deviceLens: deviceLens
+        )
+    }
+
+    /// DEVCAL1113: where the merge places the wide: the device's centre offset (only when its switch is
+    /// on) plus the user's own. Without a device reading this is the user's adjustment.
+    public var mergePlacementAdjustment: MultiPhotoMergeAdjustment {
+        let adjustment = mergeAdjustment ?? .identity
+        return deviceLens?.placement(adding: adjustment) ?? adjustment
     }
 
     /// MERGEADJ1113: an untouched adjustment is stored as `nil`, so such a profile encodes as before.
@@ -1211,7 +1232,8 @@ public struct MultiPhotoCalibrationProfile: Codable, Equatable, Sendable {
         MultiPhotoCalibrationProfile(
             version: version, modelIdentifier: modelIdentifier, lenses: lenses,
             lensDistortion: lensDistortion, lensDistortionStatus: lensDistortionStatus,
-            mergeAdjustment: adjustment.flatMap { $0.isIdentity ? nil : $0 }
+            mergeAdjustment: adjustment.flatMap { $0.isIdentity ? nil : $0 },
+            deviceLens: deviceLens
         )
     }
 
@@ -1227,7 +1249,8 @@ public struct MultiPhotoCalibrationProfile: Codable, Equatable, Sendable {
             version: version, modelIdentifier: modelIdentifier, lenses: lenses,
             lensDistortion: distortion.isEmpty ? nil : distortion,
             lensDistortionStatus: status.isEmpty ? nil : status,
-            mergeAdjustment: mergeAdjustment
+            mergeAdjustment: mergeAdjustment,
+            deviceLens: deviceLens
         )
     }
 

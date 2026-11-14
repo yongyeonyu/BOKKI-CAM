@@ -131,8 +131,12 @@ final class WideExtendedCompositionTests: XCTestCase {
 
     func testSeamHasNoStepWhenRegistrationAndExposureCannotHelp() throws {
         // Two flat frames: nothing to register, and the gain clamp leaves a real difference.
+        // AUDIT1113: the ultra-wide was 0.3 against 0.8 (about 8.3 times darker in linear light) when the
+        // brightness map could lift three times (07310f9). SEAMGAIN1112 (c2b455d) raised the lift to eight
+        // times, which closes almost all of that gap (centre minus edge 4 levels), so the "> 40" check below
+        // no longer had a difference to test the feather on. 0.15 is about 52 times darker, beyond the lift.
         let wide = try flat(0.8, width: wideWidth, height: wideHeight)
-        let ultraWide = try flat(0.3, width: wideWidth, height: wideHeight)
+        let ultraWide = try flat(0.15, width: wideWidth, height: wideHeight)
         let composite = try WideExtendedCompositionCore(context: context).compose(
             wide: CIImage(cgImage: wide), ultraWide: CIImage(cgImage: ultraWide), zoomRatio: 2
         )
@@ -323,7 +327,8 @@ final class WideExtendedCompositionTests: XCTestCase {
             take: take, dataByAssetID: data, calibration: .baseline, outputFormat: .jpeg
         )
         XCTAssertEqual(withEmptyProfile.data, withoutProfile.data)
-        XCTAssertEqual(withEmptyProfile.diagnostics.fields, withoutProfile.diagnostics.fields)
+        // AUDIT1113: time and memory differ from run to run.
+        XCTAssertEqual(stable(withEmptyProfile.diagnostics.fields), stable(withoutProfile.diagnostics.fields))
         XCTAssertEqual(withoutProfile.diagnostics.fields["distortion_source"], "none")
     }
 
@@ -485,7 +490,7 @@ final class WideExtendedCompositionTests: XCTestCase {
             calibration: MultiPhotoCalibrationProfile.baseline.withMergeAdjustment(.identity), outputFormat: .jpeg
         )
         XCTAssertEqual(identity.data, plain.data)
-        XCTAssertEqual(identity.diagnostics.fields, plain.diagnostics.fields)
+        XCTAssertEqual(stable(identity.diagnostics.fields), stable(plain.diagnostics.fields))
         XCTAssertEqual(plain.diagnostics.fields["adjust_offset_x"], "0.0000")
         XCTAssertEqual(plain.diagnostics.fields["adjust_offset_y"], "0.0000")
         XCTAssertEqual(plain.diagnostics.fields["adjust_scale"], "1.000")
@@ -568,6 +573,459 @@ final class WideExtendedCompositionTests: XCTestCase {
         XCTAssertNotEqual(plain.data, result.data)
     }
 
+    // MARK: DEVCAL1113 the phone's own lens values
+
+    private func deviceLens(usesCentreOffset: Bool) -> MultiPhotoDeviceLensBase {
+        // The wide looks 10 px right and 6 px down of the ultra-wide's centre: 5 and 3 ultra-wide pixels,
+        // as a fraction of the ultra-wide's long side (240).
+        MultiPhotoDeviceLensBase(
+            defaults: DeviceLensDefaults(
+                zoomRatio: 2, offsetX: 5.0 / 240, offsetY: 3.0 / 240, deviceModel: "test", readAt: 0
+            ),
+            origin: .live, usesCentreOffset: usesCentreOffset
+        )
+    }
+
+    func testDeviceCheckPutsThePredictionNextToTheMeasurement() throws {
+        let take = makeTake(skewMilliseconds: 0)
+        let data = [
+            "take-wide": try jpeg(try makeWide(shiftX: 10, shiftY: 6)),
+            "take-ultra": try jpeg(try makeUltraWide())
+        ]
+        // Switch off: the device values are logged and compared, and the merge is placed as before.
+        let logged = try WideExtendedCompositionCore(context: context).process(
+            take: take, dataByAssetID: data,
+            calibration: MultiPhotoCalibrationProfile.baseline.withDeviceLens(deviceLens(usesCentreOffset: false)),
+            outputFormat: .jpeg
+        )
+        let plain = try WideExtendedCompositionCore(context: context).process(
+            take: take, dataByAssetID: data, calibration: .baseline, outputFormat: .jpeg
+        )
+        XCTAssertEqual(logged.data, plain.data)
+        XCTAssertEqual(logged.diagnostics.fields["device_source"], "live")
+        XCTAssertEqual(logged.diagnostics.fields["device_zoom_ratio"], "2.0000")
+        XCTAssertEqual(logged.diagnostics.fields["device_offset_x"], "0.02083")
+        XCTAssertEqual(logged.diagnostics.fields["device_offset_applied"], "false")
+        XCTAssertEqual(plain.diagnostics.fields["device_source"], "none")
+        let check = try XCTUnwrap(logged.diagnostics.deviceCheckFields)
+        XCTAssertEqual(check["used_registration"], "true")
+        // What `shift_x / shift_y` would be if the registration agreed with the device.
+        XCTAssertEqual(check["predicted_shift_x"], "-10.0")
+        XCTAssertEqual(check["predicted_shift_y"], "-6.0")
+        XCTAssertEqual(try XCTUnwrap(Double(check["measured_shift_x"] ?? "")), -10, accuracy: 1.01)
+        XCTAssertEqual(try XCTUnwrap(Double(check["measured_shift_y"] ?? "")), -6, accuracy: 1.01)
+        XCTAssertEqual(try XCTUnwrap(Double(check["shift_x"] ?? "")), logged.diagnostics.shiftX, accuracy: 0.051)
+        XCTAssertEqual(logged.diagnostics.shiftX, -10, accuracy: 1.01)
+        // The same in the Adjust panel's own unit and frame.
+        XCTAssertEqual(try XCTUnwrap(Double(check["measured_offset_x"] ?? "")), 5.0 / 240, accuracy: 0.003)
+        XCTAssertEqual(try XCTUnwrap(Double(check["measured_offset_y"] ?? "")), 3.0 / 240, accuracy: 0.003)
+        XCTAssertEqual(try XCTUnwrap(Double(check["difference_offset_x"] ?? "")), 0, accuracy: 0.003)
+        XCTAssertEqual(try XCTUnwrap(Double(check["difference_offset_y"] ?? "")), 0, accuracy: 0.003)
+        // Without a device reading the measurement is still reported.
+        let plainCheck = try XCTUnwrap(plain.diagnostics.deviceCheckFields)
+        XCTAssertEqual(plainCheck["device_source"], "none")
+        XCTAssertNil(plainCheck["predicted_shift_x"])
+        XCTAssertEqual(plainCheck["measured_shift_x"], check["measured_shift_x"])
+    }
+
+    func testDeviceCentreOffsetIsTheBaseOnlyWithItsSwitchOnAndTheUsersOffsetIsAddedToIt() throws {
+        let take = makeTake(skewMilliseconds: 0)
+        let data = [
+            "take-wide": try jpeg(try makeWide(shiftX: 10, shiftY: 6)),
+            "take-ultra": try jpeg(try makeUltraWide())
+        ]
+        // No measured match is trusted, so only the stated position can place the wide.
+        let untrusting = WideExtendedCompositionOptions(minimumConfidence: 1)
+        let core = WideExtendedCompositionCore(context: context)
+        let applied = try core.process(
+            take: take, dataByAssetID: data,
+            calibration: MultiPhotoCalibrationProfile.baseline.withDeviceLens(deviceLens(usesCentreOffset: true)),
+            options: untrusting, outputFormat: .jpeg
+        )
+        // The same position given by hand.
+        let byHand = try core.process(
+            take: take, dataByAssetID: data,
+            calibration: MultiPhotoCalibrationProfile.baseline.withMergeAdjustment(
+                MultiPhotoMergeAdjustment(offsetX: 5.0 / 240, offsetY: 3.0 / 240)
+            ),
+            options: untrusting, outputFormat: .jpeg
+        )
+        XCTAssertEqual(applied.data, byHand.data)
+        XCTAssertEqual(applied.diagnostics.fields["device_offset_applied"], "true")
+        XCTAssertEqual(applied.diagnostics.fields["adjust_offset_x"], "0.0000")
+        XCTAssertEqual(Double(applied.diagnostics.canvasWidth), 470, accuracy: 1.01)
+        // Half from the device, half from the user: the same picture again.
+        let half = MultiPhotoDeviceLensBase(
+            defaults: DeviceLensDefaults(
+                zoomRatio: 2, offsetX: 2.5 / 240, offsetY: 1.5 / 240, deviceModel: "test", readAt: 0
+            ),
+            origin: .stored, usesCentreOffset: true
+        )
+        let shared = try core.process(
+            take: take, dataByAssetID: data,
+            calibration: MultiPhotoCalibrationProfile.baseline.withDeviceLens(half).withMergeAdjustment(
+                MultiPhotoMergeAdjustment(offsetX: 2.5 / 240, offsetY: 1.5 / 240)
+            ),
+            options: untrusting, outputFormat: .jpeg
+        )
+        XCTAssertEqual(shared.data, byHand.data)
+        XCTAssertEqual(shared.diagnostics.fields["device_source"], "stored")
+        // Switch off: the centre, as before.
+        let off = try core.process(
+            take: take, dataByAssetID: data,
+            calibration: MultiPhotoCalibrationProfile.baseline.withDeviceLens(deviceLens(usesCentreOffset: false)),
+            options: untrusting, outputFormat: .jpeg
+        )
+        XCTAssertEqual(off.diagnostics.canvasWidth, 480)
+        // The check's measurement is against the plain centre whatever the base was.
+        XCTAssertEqual(
+            applied.diagnostics.deviceCheckFields?["predicted_shift_x"],
+            off.diagnostics.deviceCheckFields?["predicted_shift_x"]
+        )
+    }
+
+    func testDeviceCheckTurnsWithThePhoto() {
+        // A photo held upright (EXIF 6: sensor x is the picture's down, sensor y its left).
+        var diagnostics = WideExtendedCompositionDiagnostics(
+            canvasWidth: 360, canvasHeight: 480, wideOriginX: 90, wideOriginY: 120, wideWidth: 180, wideHeight: 240,
+            zoomRatio: 2, appliedScale: 1, shiftX: 0, shiftY: 0, registrationScale: 1, confidence: 0.9,
+            usedRegistration: true, featherPixels: 8, gainRed: 1, gainGreen: 1, gainBlue: 1
+        )
+        diagnostics.deviceLens = MultiPhotoDeviceLensBase(
+            defaults: DeviceLensDefaults(zoomRatio: 2, offsetX: 0.01, offsetY: 0, deviceModel: "test", readAt: 0),
+            origin: .live
+        )
+        // Measured: the wide's centre 2.4 px below the ultra-wide's centre in the upright 180 x 240 picture.
+        diagnostics.measuredOffsetX = 0
+        diagnostics.measuredOffsetY = -2.4 / 240
+        let check = WideExtendedCompositionCore.deviceCheckFields(
+            diagnostics: diagnostics, ultraWideWidth: 180, ultraWideHeight: 240, ultraWideOrientation: 6
+        )
+        // Sensor +x 0.01 of the long side (240) is 2.4 px down in the upright picture: the ultra-wide
+        // moves up by 2.4 * (480 / 240) output pixels.
+        XCTAssertEqual(check["predicted_shift_x"], "0.0")
+        XCTAssertEqual(check["predicted_shift_y"], "-4.8")
+        XCTAssertEqual(check["measured_shift_y"], "-4.8")
+        XCTAssertEqual(check["measured_offset_x"], "0.01000")
+        XCTAssertEqual(check["difference_offset_x"], "0.00000")
+        XCTAssertEqual(check["ultra_wide_orientation"], "6")
+    }
+
+    // MARK: MERGEHZ1113 pictures Horizon levelled before the merge
+
+    private func degrees(_ value: Double) -> Double { value * .pi / 180 }
+
+    func testAppliedRollIsWhatLevellingUses() throws {
+        // Free size: half a degree or less is left alone, anything more is turned in full.
+        XCTAssertNil(HorizonLeveling.appliedRoll(rollRadians: nil, fixedCropRadians: nil))
+        XCTAssertNil(HorizonLeveling.appliedRoll(rollRadians: .nan, fixedCropRadians: nil))
+        XCTAssertNil(HorizonLeveling.appliedRoll(rollRadians: degrees(0.5), fixedCropRadians: nil))
+        XCTAssertNil(HorizonLeveling.appliedRoll(rollRadians: degrees(-0.4), fixedCropRadians: nil))
+        XCTAssertEqual(HorizonLeveling.appliedRoll(rollRadians: degrees(0.6), fixedCropRadians: nil), degrees(0.6))
+        XCTAssertEqual(HorizonLeveling.appliedRoll(rollRadians: degrees(-40), fixedCropRadians: nil), degrees(-40))
+        // Fixed size: always cut, and the turn stops at the fixed angle.
+        let fixed = degrees(10)
+        XCTAssertEqual(HorizonLeveling.appliedRoll(rollRadians: nil, fixedCropRadians: fixed), 0)
+        XCTAssertEqual(HorizonLeveling.appliedRoll(rollRadians: .infinity, fixedCropRadians: fixed), 0)
+        XCTAssertEqual(HorizonLeveling.appliedRoll(rollRadians: degrees(0.2), fixedCropRadians: fixed), degrees(0.2))
+        XCTAssertEqual(HorizonLeveling.appliedRoll(rollRadians: degrees(25), fixedCropRadians: fixed), fixed)
+        XCTAssertEqual(HorizonLeveling.appliedRoll(rollRadians: degrees(-25), fixedCropRadians: fixed), -fixed)
+        // The levelled size is the one `level` cuts for that angle.
+        let levelled = try XCTUnwrap(HorizonLeveling.level(
+            try jpeg(try makeWide()), rollRadians: fixed, fixedCropRadians: fixed, outputFormat: .jpeg
+        ))
+        let size = HorizonLeveling.outputDimensions(
+            width: wideWidth, height: wideHeight, rollRadians: fixed, fixedCropRadians: fixed
+        )
+        let image = try XCTUnwrap(CIImage(data: levelled))
+        XCTAssertEqual(image.extent.size, size)
+        XCTAssertLessThan(size.width, CGFloat(wideWidth))
+    }
+
+    /// Where the wide looks in these tests: 20 px right and 14 px up of the ultra-wide's centre, which is
+    /// 10 and 7 ultra-wide pixels, as a fraction of the ultra-wide's long side before levelling (240).
+    private let levelShift = (x: 20.0, y: -14.0)
+    private var levelAdjustment: MultiPhotoMergeAdjustment {
+        MultiPhotoMergeAdjustment(offsetX: 10.0 / 240, offsetY: -7.0 / 240)
+    }
+
+    /// The pair as Multi Photo stores it with Horizon on: each picture levelled by the real
+    /// `HorizonLeveling.level`, and (unless `informed` is false) its asset saying so.
+    private func levelledPair(
+        rollDegrees: Double?, fixedCropDegrees: Double? = nil, informed: Bool = true,
+        ultraWideDistortion: [Double]? = nil
+    ) throws -> (take: MultiPhotoTake, data: [String: Data], leveling: MultiPhotoHorizonLeveling?) {
+        var data = [
+            "take-wide": try jpeg(try makeWide(shiftX: levelShift.x, shiftY: levelShift.y)),
+            "take-ultra": try jpeg(try makeUltraWide(distortion: ultraWideDistortion))
+        ]
+        let take = makeTake(skewMilliseconds: 0)
+        guard let roll = HorizonLeveling.appliedRoll(
+            rollRadians: rollDegrees.map(degrees), fixedCropRadians: fixedCropDegrees.map(degrees)
+        ) else { return (take, data, nil) }
+        for key in Array(data.keys) {
+            data[key] = try XCTUnwrap(HorizonLeveling.level(
+                try XCTUnwrap(data[key]), rollRadians: roll,
+                fixedCropRadians: fixedCropDegrees.map(degrees), outputFormat: .jpeg
+            ))
+        }
+        let leveling = MultiPhotoHorizonLeveling(rollRadians: roll, sourceWidth: wideWidth, sourceHeight: wideHeight)
+        guard informed else { return (take, data, leveling) }
+        return (
+            MultiPhotoTake(
+                takeID: take.takeID, plan: take.plan, commonStart: take.commonStart,
+                assets: take.assets.map { $0.withHorizonLeveling(leveling) }
+            ),
+            data, leveling
+        )
+    }
+
+    /// Mean absolute error against the scene for a merge of levelled pictures: the output is the scene
+    /// turned about the wide's centre. `band` limits it to that many pixels outside the wide.
+    private func differenceFromLevelledScene(
+        _ output: Pixels,
+        diagnostics: WideExtendedCompositionDiagnostics,
+        rollRadians: Double,
+        band: ClosedRange<Int>? = nil
+    ) throws -> Double {
+        let minX = diagnostics.wideOriginX, maxX = minX + diagnostics.wideWidth
+        let minY = diagnostics.wideOriginY, maxY = minY + diagnostics.wideHeight
+        let centreX = Double(minX) + Double(diagnostics.wideWidth) / 2
+        let centreY = Double(minY) + Double(diagnostics.wideHeight) / 2
+        var total = 0.0
+        var count = 0.0
+        for y in stride(from: 3, to: output.height - 3, by: band == nil ? 2 : 1) {
+            for x in stride(from: 3, to: output.width - 3, by: band == nil ? 2 : 1) {
+                if let band {
+                    let distance = max(minX - x, x - (maxX - 1), minY - y, y - (maxY - 1))
+                    guard band.contains(distance) else { continue }
+                }
+                let source = MultiPhotoHorizonLeveling.unlevelledSensorVector(
+                    x: Double(x) + 0.5 - centreX, y: Double(y) + 0.5 - centreY, rollRadians: rollRadians
+                )
+                let expected = scene(
+                    worldWidth / 2 + levelShift.x + source.x, worldHeight / 2 + levelShift.y + source.y
+                )
+                let index = (y * output.width + x) * 4
+                total += abs(Double(output.bytes[index]) - expected.0 * 255)
+                total += abs(Double(output.bytes[index + 1]) - expected.1 * 255)
+                total += abs(Double(output.bytes[index + 2]) - expected.2 * 255)
+                count += 3
+            }
+        }
+        let samples = try XCTUnwrap(count > 0 ? count : nil)
+        return total / samples
+    }
+
+    private func decoded(_ result: WideExtendedCompositionResult) throws -> Pixels {
+        try pixels(CIImage(data: result.data).map { $0 } ?? CIImage())
+    }
+
+    func testLevelledPairIsPlacedByTheAdjustmentAsWellAsAnUnlevelledOne() throws {
+        // No measured match is trusted, so only the stated position places the wide.
+        let untrusting = WideExtendedCompositionOptions(minimumConfidence: 1)
+        let core = WideExtendedCompositionCore(context: context)
+        let calibration = MultiPhotoCalibrationProfile.baseline.withMergeAdjustment(levelAdjustment)
+        let plainPair = try levelledPair(rollDegrees: nil)
+        let plain = try core.process(
+            take: plainPair.take, dataByAssetID: plainPair.data, calibration: calibration,
+            options: untrusting, outputFormat: .jpeg
+        )
+        XCTAssertEqual(plain.diagnostics.fields["horizon_roll_degrees"], "none")
+        XCTAssertEqual(plain.diagnostics.fields["horizon_source_long_side"], "none")
+        let plainError = try differenceFromLevelledScene(try decoded(plain), diagnostics: plain.diagnostics, rollRadians: 0)
+        XCTAssertLessThan(plainError, 3)
+
+        // +8 and -12 degrees free size; 25 degrees held to a fixed 10; a fixed crop with the phone level.
+        let cases: [(roll: Double?, fixed: Double?, applied: Double)] = [
+            (8, nil, 8), (-12, nil, -12), (25, 10, 10), (0, 10, 0)
+        ]
+        for item in cases {
+            let label = "roll \(item.roll ?? 0) fixed \(item.fixed ?? 0)"
+            let pair = try levelledPair(rollDegrees: item.roll, fixedCropDegrees: item.fixed)
+            let leveling = try XCTUnwrap(pair.leveling)
+            XCTAssertEqual(leveling.rollDegrees, item.applied, accuracy: 1e-9, label)
+            let levelled = try core.process(
+                take: pair.take, dataByAssetID: pair.data, calibration: calibration,
+                options: untrusting, outputFormat: .jpeg
+            )
+            XCTAssertFalse(levelled.diagnostics.usedRegistration, label)
+            XCTAssertEqual(
+                levelled.diagnostics.fields["horizon_roll_degrees"], String(format: "%.3f", item.applied), label
+            )
+            XCTAssertEqual(levelled.diagnostics.fields["horizon_source_long_side"], "240", label)
+            XCTAssertNil(levelled.diagnostics.fields["horizon_mismatch"], label)
+            // The pictures are smaller, not rescaled: the same ratio, a smaller canvas.
+            XCTAssertEqual(levelled.diagnostics.fields["zoom_ratio"], "2.0000", label)
+            XCTAssertLessThan(levelled.diagnostics.wideWidth, wideWidth, label)
+            let error = try differenceFromLevelledScene(
+                try decoded(levelled), diagnostics: levelled.diagnostics, rollRadians: leveling.rollRadians
+            )
+            // As good as the pair that was never levelled (resampling by the levelling itself aside).
+            XCTAssertLessThan(error, plainError + 0.7, "\(label): \(error) vs \(plainError)")
+            // The same levelled bytes without the information: the wide is put in the wrong place.
+            let naive = try core.process(
+                take: plainPair.take, dataByAssetID: pair.data, calibration: calibration,
+                options: untrusting, outputFormat: .jpeg
+            )
+            let naiveError = try differenceFromLevelledScene(
+                try decoded(naive), diagnostics: naive.diagnostics, rollRadians: leveling.rollRadians
+            )
+            XCTAssertGreaterThan(naiveError, error * 2, "\(label): naive \(naiveError) vs \(error)")
+            // Turning the offset the other way is worse still than the right way.
+            if item.applied != 0 {
+                let opposite = MultiPhotoHorizonLeveling(
+                    rollRadians: -leveling.rollRadians, sourceWidth: wideWidth, sourceHeight: wideHeight
+                )
+                let wrong = try core.process(
+                    take: MultiPhotoTake(
+                        takeID: pair.take.takeID, plan: pair.take.plan, commonStart: pair.take.commonStart,
+                        assets: pair.take.assets.map { $0.withHorizonLeveling(opposite) }
+                    ),
+                    dataByAssetID: pair.data, calibration: calibration, options: untrusting, outputFormat: .jpeg
+                )
+                let wrongError = try differenceFromLevelledScene(
+                    try decoded(wrong), diagnostics: wrong.diagnostics, rollRadians: leveling.rollRadians
+                )
+                XCTAssertGreaterThan(wrongError, error * 1.25, "\(label): opposite \(wrongError) vs \(error)")
+            }
+        }
+    }
+
+    func testLevellingChangesNeitherTheRatioNorWhatTheCheckReports() throws {
+        // Registration is trusted here: it finds the wide whatever it was told, so what it reports
+        // shows whether the stated position and the ratio were right.
+        let core = WideExtendedCompositionCore(context: context)
+        let device = MultiPhotoDeviceLensBase(
+            defaults: DeviceLensDefaults(
+                zoomRatio: 2, offsetX: 10.0 / 240, offsetY: -7.0 / 240, deviceModel: "test", readAt: 0
+            ),
+            origin: .live, usesCentreOffset: true
+        )
+        let calibration = MultiPhotoCalibrationProfile.baseline.withDeviceLens(device)
+        for (roll, fixed) in [(8.0, nil), (-12.0, nil), (25.0, 10.0)] as [(Double, Double?)] {
+            let label = "roll \(roll) fixed \(fixed ?? 0)"
+            let pair = try levelledPair(rollDegrees: roll, fixedCropDegrees: fixed)
+            let result = try core.process(
+                take: pair.take, dataByAssetID: pair.data, calibration: calibration, outputFormat: .jpeg
+            )
+            let diagnostics = result.diagnostics
+            XCTAssertTrue(diagnostics.usedRegistration, "\(label) confidence \(diagnostics.confidence)")
+            // Both pictures kept their pixel scale, so the measured size agrees with the ratio.
+            XCTAssertEqual(diagnostics.registrationScale, 1, accuracy: 0.011, label)
+            // The stated position was already where the pictures match.
+            XCTAssertEqual(diagnostics.shiftX, 0, accuracy: 1.6, label)
+            XCTAssertEqual(diagnostics.shiftY, 0, accuracy: 1.6, label)
+            // The check reports in the frame of the picture before levelling, so it reads the same
+            // as on a take that was not levelled.
+            let check = try XCTUnwrap(diagnostics.deviceCheckFields)
+            XCTAssertEqual(check["horizon_source_long_side"], "240", label)
+            XCTAssertEqual(check["horizon_roll_degrees"], diagnostics.fields["horizon_roll_degrees"], label)
+            XCTAssertEqual(try XCTUnwrap(Double(check["measured_offset_x"] ?? "")), 10.0 / 240, accuracy: 0.004, label)
+            XCTAssertEqual(try XCTUnwrap(Double(check["measured_offset_y"] ?? "")), -7.0 / 240, accuracy: 0.004, label)
+            XCTAssertEqual(try XCTUnwrap(Double(check["difference_offset_x"] ?? "")), 0, accuracy: 0.004, label)
+            XCTAssertEqual(try XCTUnwrap(Double(check["difference_offset_y"] ?? "")), 0, accuracy: 0.004, label)
+            // Uninformed, the same bytes need a correction the registration has to find.
+            let naive = try core.process(
+                take: makeTake(skewMilliseconds: 0), dataByAssetID: pair.data, calibration: calibration,
+                outputFormat: .jpeg
+            )
+            let moved = (naive.diagnostics.shiftX * naive.diagnostics.shiftX
+                + naive.diagnostics.shiftY * naive.diagnostics.shiftY).squareRoot()
+            XCTAssertGreaterThan(moved, 2.5, label)
+        }
+    }
+
+    func testLensModelIsLaidOverTheSizeBeforeLevelling() throws {
+        // The ultra-wide bends (k1 -0.15) and its table entry is for the 240 x 180 picture. Levelled, the
+        // picture is smaller but the lens is the same, so the radius must stay 240.
+        let coefficients = [-0.15, 0.02, 0.0]
+        let untrusting = WideExtendedCompositionOptions(minimumConfidence: 1)
+        let core = WideExtendedCompositionCore(context: context)
+        let calibration = MultiPhotoCalibrationProfile.baseline
+            .withLensDistortion([ultraWideDistortion(coefficients)], status: [:])
+            .withMergeAdjustment(levelAdjustment)
+        for roll in [8.0, -12.0] {
+            let pair = try levelledPair(rollDegrees: roll, ultraWideDistortion: coefficients)
+            let leveling = try XCTUnwrap(pair.leveling)
+            let informed = try core.process(
+                take: pair.take, dataByAssetID: pair.data, calibration: calibration,
+                options: untrusting, outputFormat: .jpeg
+            )
+            XCTAssertEqual(informed.diagnostics.fields["distortion_source"], "device")
+            // Same bytes, levelled offset given by hand, but the lens model laid over the cut picture.
+            let turned = MultiPhotoHorizonLeveling.levelledSensorVector(
+                x: levelAdjustment.offsetX, y: levelAdjustment.offsetY, rollRadians: leveling.rollRadians
+            )
+            let cutLongSide = Double(informed.diagnostics.wideWidth)
+            let byHand = MultiPhotoMergeAdjustment(
+                offsetX: turned.x * 240 / cutLongSide, offsetY: turned.y * 240 / cutLongSide
+            )
+            let wrongRadius = try core.process(
+                take: makeTake(skewMilliseconds: 0), dataByAssetID: pair.data,
+                calibration: calibration.withMergeAdjustment(byHand), options: untrusting, outputFormat: .jpeg
+            )
+            let band = 1...20
+            let informedSeam = try differenceFromLevelledScene(
+                try decoded(informed), diagnostics: informed.diagnostics, rollRadians: leveling.rollRadians, band: band
+            )
+            let wrongSeam = try differenceFromLevelledScene(
+                try decoded(wrongRadius), diagnostics: wrongRadius.diagnostics, rollRadians: leveling.rollRadians, band: band
+            )
+            XCTAssertLessThan(informedSeam, wrongSeam * 0.85, "roll \(roll): \(informedSeam) vs \(wrongSeam)")
+            // And as good as the same bent lens without Horizon.
+            let plainPair = try levelledPair(rollDegrees: nil, ultraWideDistortion: coefficients)
+            let plain = try core.process(
+                take: plainPair.take, dataByAssetID: plainPair.data, calibration: calibration,
+                options: untrusting, outputFormat: .jpeg
+            )
+            let plainSeam = try differenceFromLevelledScene(
+                try decoded(plain), diagnostics: plain.diagnostics, rollRadians: 0, band: band
+            )
+            XCTAssertLessThan(informedSeam, plainSeam + 1.5, "roll \(roll): \(informedSeam) vs \(plainSeam)")
+        }
+    }
+
+    func testPairThatWasNotLevelledIsMergedExactlyAsBefore() throws {
+        let core = WideExtendedCompositionCore(context: context)
+        let pair = try levelledPair(rollDegrees: nil)
+        XCTAssertNil(pair.leveling)
+        let calibration = MultiPhotoCalibrationProfile.baseline
+        let before = try core.process(
+            take: pair.take, dataByAssetID: pair.data, calibration: calibration, outputFormat: .jpeg
+        )
+        // A tilt under half a degree is not levelled either.
+        let small = try levelledPair(rollDegrees: 0.3)
+        XCTAssertNil(small.leveling)
+        XCTAssertEqual(small.data, pair.data)
+        // "Not turned, not cut" said out loud gives the same bytes as saying nothing.
+        let stated = MultiPhotoHorizonLeveling(rollRadians: 0, sourceWidth: wideWidth, sourceHeight: wideHeight)
+        for profile in [calibration, calibration.withMergeAdjustment(levelAdjustment)] {
+            let silent = try core.process(
+                take: pair.take, dataByAssetID: pair.data, calibration: profile, outputFormat: .jpeg
+            )
+            let spoken = try core.process(
+                take: MultiPhotoTake(
+                    takeID: pair.take.takeID, plan: pair.take.plan, commonStart: pair.take.commonStart,
+                    assets: pair.take.assets.map { $0.withHorizonLeveling(stated) }
+                ),
+                dataByAssetID: pair.data, calibration: profile, outputFormat: .jpeg
+            )
+            XCTAssertEqual(silent.data, spoken.data)
+        }
+        XCTAssertEqual(before.diagnostics.canvasWidth, 480 - 20, accuracy: 2)
+        // One picture levelled and the other not is reported; the merge cannot make up for it.
+        let levelled = try levelledPair(rollDegrees: 8)
+        let mixed = MultiPhotoTake(
+            takeID: pair.take.takeID, plan: pair.take.plan, commonStart: pair.take.commonStart,
+            assets: levelled.take.assets.map { $0.role == .backWide ? $0.withHorizonLeveling(nil) : $0 }
+        )
+        let mismatch = try core.process(
+            take: mixed, dataByAssetID: levelled.data, calibration: calibration, outputFormat: .jpeg
+        )
+        XCTAssertEqual(mismatch.diagnostics.fields["horizon_mismatch"], "true")
+    }
+
     /// Mean absolute error against the scene in the band `inner`...`outer` pixels outside the wide.
     private func seamDifferenceFromScene(
         _ output: Pixels,
@@ -609,6 +1067,11 @@ final class WideExtendedCompositionTests: XCTestCase {
             let index = (y * width + x) * 4
             return (Int(bytes[index]) + Int(bytes[index + 1]) + Int(bytes[index + 2])) / 3
         }
+    }
+
+    /// AUDIT1113: the fields without the ones that change from run to run (time, memory).
+    private func stable(_ fields: [String: String]) -> [String: String] {
+        fields.filter { !WideExtendedCompositionDiagnostics.performanceFieldKeys.contains($0.key) }
     }
 
     private func difference(_ lhs: Pixels, _ lx: Int, _ ly: Int, _ rhs: Pixels, _ rx: Int, _ ry: Int) -> Int {
