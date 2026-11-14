@@ -1067,7 +1067,7 @@ struct MultiPhotoPreview: View {
             }
             let resized = PhotoRasterGeometry.resizedSize(source: size, requested: requested)
             guard allowsRenderedDownsize || resized == size else {
-                return "Output Pending · Photo encoding readback"
+                return "Output · Preparing"
             }
             let horizonRoll: Double?
             if horizonLockEnabled {
@@ -1087,7 +1087,7 @@ struct MultiPhotoPreview: View {
                         forSensorAngle: orientation.captureRotationDegrees
                     )
                   ) else {
-                return "Output Pending · Capture orientation readback"
+                return "Output · Preparing"
             }
             if horizonLockEnabled {
                 // LEVEL100: same readout as Photo, with the share of the raster the leveling keeps.
@@ -1095,10 +1095,10 @@ struct MultiPhotoPreview: View {
                 let percent = fullArea > 0 ? Int((output.width * output.height / fullArea * 100).rounded()) : 100
                 return "Leveled · \(Int(output.width)) × \(Int(output.height)) · \(percent)%"
             }
-            return "Estimated output · \(Int(output.width)) × \(Int(output.height)) · Crop unknown"
+            return "Output · \(Int(output.width)) × \(Int(output.height))"
         }
-        guard let requested = photoResolutionLabels[role] else { return "Saved Pending" }
-        return "Pending · Requested \(requested)"
+        guard let requested = photoResolutionLabels[role] else { return "Output · Preparing" }
+        return "Output · \(requested)"
     }
 
     private func horizonZoomRaster(for role: MultiCameraRole) -> CGSize? {

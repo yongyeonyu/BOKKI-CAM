@@ -1195,6 +1195,18 @@ extension CameraCaptureController {
             if requestedSettings != nil { isQuickTake = false }
             return
         }
+        // STORAGE1114: a take that cannot be finished is not started.
+        let freeBytes = recordingFreeBytes()
+        if RecordingStoragePolicy.decision(freeBytes: freeBytes, isRecording: false) == .refuseStart {
+            CameraDiagnostics.shared.record("recording_start_rejected", fields: [
+                "mode": (requestedSettings ?? settings).mode.rawValue, "source": source,
+                "reason": "storage_low", "free_bytes": String(freeBytes ?? -1), "audit": "STORAGE1114"
+            ])
+            CameraUserNotice.post(RecordingStoragePolicy.refuseStartNotice)
+            rejectCapture(for: (requestedSettings ?? settings).mode, reason: "storage_low")
+            if requestedSettings != nil { isQuickTake = false }
+            return
+        }
         recentVideoThumbnailTask?.cancel()
         recentVideoThumbnailTask = nil
         setCaptureReliabilityState("starting", mode: (requestedSettings ?? settings).mode)

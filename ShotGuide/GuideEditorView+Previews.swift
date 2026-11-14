@@ -540,55 +540,55 @@ extension GuideEditorView {
                     let resized = PhotoRasterGeometry.resizedSize(source: size, requested: requestedSize)
                     if camera.settings.horizonLockMode.isEnabled, camera.settings.photoCodec != .raw {
                         guard let roll = camera.levelMonitor.gravityRollRadians, roll.isFinite else {
-                            return "Output size · Pending shutter roll\nCrop boundary · Centered Horizon crop"
+                            return "Output · Leveled at the shutter"
                         }
                         let output = abs(roll) > 0.5 * .pi / 180
                             ? HorizonLeveling.outputDimensions(
                                 width: Int(resized.width), height: Int(resized.height), rollRadians: roll
                             ) : resized
-                        return "Estimated leveled output · \(Int(output.width)) × \(Int(output.height))"
+                        return "Leveled output · \(Int(output.width)) × \(Int(output.height))"
                     }
-                    return "Estimated output · \(Int(resized.width)) × \(Int(resized.height))\nCrop boundary · Pending native output geometry"
+                    return "Output · \(Int(resized.width)) × \(Int(resized.height))"
                 }
-                return "Applied capture size · Pending\nRequested · \(photoResolution.displayLabel(portrait: portrait))"
+                return "Output · \(photoResolution.displayLabel(portrait: portrait))"
             }
             if camera.settings.mode == .photo {
                 if let size = uprightPhotoCaptureOutputSize {
                     if camera.settings.photoCodec == .raw {
-                        return "Original RAW · \(Int(size.width)) × \(Int(size.height))\nCrop boundary · Unknown"
+                        return "RAW · \(Int(size.width)) × \(Int(size.height))"
                     }
                     if camera.settings.livePhotoEnabled {
-                        return "Live Photo native output · \(Int(size.width)) × \(Int(size.height))\nCrop boundary · Unknown"
+                        return "Live Photo · \(Int(size.width)) × \(Int(size.height))"
                     }
-                    return "Prepared output · \(Int(size.width)) × \(Int(size.height))"
+                    return "Output · \(Int(size.width)) × \(Int(size.height))"
                 }
-                return "Current output · Pending photo dimensions"
+                return "Output · Preparing"
             }
             if camera.settings.mode == .spatialPhoto {
-                return "Output dimensions · Pending native capture geometry"
+                return "Output · Preparing"
             }
             if let multiPane {
                 let label = multiPane == .front ? "Front" : "Back"
                 guard let size = multiVideoOutputPixelSize(for: multiPane) else {
-                    return "\(label) output · Pending applied format"
+                    return "\(label) · Preparing"
                 }
                 return camera.settings.horizonLockMode.isEnabled
-                    ? "\(label) corrected output · \(Int(size.width)) × \(Int(size.height))"
-                    : "\(label) applied output · \(Int(size.width)) × \(Int(size.height))"
+                    ? "\(label) leveled · \(Int(size.width)) × \(Int(size.height))"
+                    : "\(label) · \(Int(size.width)) × \(Int(size.height))"
             }
             if camera.settings.mode == .spatialVideo {
-                return "Spatial video output · Pending native crop boundary"
+                return "Output · Preparing"
             }
             if camera.settings.mode == .portrait {
                 if let size = uprightPhotoCaptureOutputSize {
                     if camera.settings.horizonLockMode.isEnabled,
                        camera.settings.photoCodec != .raw,
                        !camera.settings.livePhotoEnabled {
-                        return "Portrait leveled output · \(Int(size.width)) × \(Int(size.height))"
+                        return "Leveled output · \(Int(size.width)) × \(Int(size.height))"
                     }
-                    return "Portrait native output · \(Int(size.width)) × \(Int(size.height))\nCrop loss · Unknown"
+                    return "Output · \(Int(size.width)) × \(Int(size.height))"
                 }
-                return "Portrait output · Pending native capture dimensions"
+                return "Output · Preparing"
             }
             return nil
         }()

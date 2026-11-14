@@ -96,6 +96,13 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - 불확실: GPS 반올림 수정 [18] (ver/SAVEHW1101.md:11)
 - 불확실: 24MP+LUT 경로 [18] (hist/2026-10-26-device-verify-107-iphone11pro.md:130)
 
+### QAREL1114 (11/14 출시 전 QA, `docs/qa-release-2026-11-14.md`)
+- [ ] LATEAUDIO1114 [11][18]: 소리가 늦게 시작된 촬영이 저장되는지 기기에서 확인(`recording_audio_started_late`). 원인(녹화 시작 때 소리가 0.5초 늦음)과 Multi Camera 쪽 검증 규칙은 그대로.
+- [ ] STORAGE1114 [손]: 실제로 가득 찬 폰에서 시작 거부·자동 정지, Multi Camera·타임랩스·Dual Aspect에서 정지 후 저장, 안내가 2초 알림뿐인 점(더 오래 보일지 결정).
+- [ ] Creator 단일 렌즈 촬영본 "decoded and encoded output PTS do not match one-to-one"(프로브 1회), Creator 2회 촬영 판정 못 함: 재실행.
+- [ ] 출력 크기 문구·앨범 이름("BOKKI CAM")·"Support code" 화면 확인 [손]. 사진 파일명 `ShotGuide-…`는 그대로.
+- [ ] 확장 타깃 개인정보 선언 파일, 디자인 토큰 점검 실패(+41곳), iPhone 18 Pro Max 전체.
+
 ### Light 효과 (GLOW1114·STAR1114, 사진만)
 - [ ] 실기기 확인 [11][18]: 모드(Off/Glow/Starlight)별 저장본. 세로·가로(왼쪽/오른쪽)·앞카메라에서 Glow 각도 0°/90°가 보는 방향 그대로인지, Starlight 6갈래가 똑바로 서는지. 룩 없음·룩 있음, HEIC·JPEG, 원본 보관 정책, 인물, 연사, Live Photo, Multi Photo 렌즈별·Merge. 명령은 `dv`의 "Light 효과".
 - [ ] 48MP(iPhone 18) 저장 시간·메모리 [18]: `light_effect_applied`의 `render_ms`, 피크 메모리. 효과는 짧은 변 1080 사본에서 만들고 원본 크기에 한 번 합칩니다.

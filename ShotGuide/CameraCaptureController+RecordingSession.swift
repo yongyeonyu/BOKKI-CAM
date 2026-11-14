@@ -276,13 +276,46 @@ extension CameraCaptureController {
 
     func startRecordingTimer() {
         recordingTimer?.invalidate()
+        var lastStorageCheck = ProcessInfo.processInfo.systemUptime
         recordingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 // UXOPT03: 틱을 세지 않고 시계를 읽는다. 틱이 유실되어도 표시가 뒤처지지 않는다.
-                recordingDuration = recordingElapsedClock.elapsed(at: ProcessInfo.processInfo.systemUptime)
+                let now = ProcessInfo.processInfo.systemUptime
+                recordingDuration = recordingElapsedClock.elapsed(at: now)
+                if now - lastStorageCheck >= RecordingStoragePolicy.checkIntervalSeconds {
+                    lastStorageCheck = now
+                    stopRecordingIfStorageIsAlmostFull()
+                }
             }
         }
+    }
+
+    /// STORAGE1114: free space as the take sees it. `-camera.storage.simulatedFreeBytes` (acceptance builds only)
+    /// stands in for a full phone.
+    func recordingFreeBytes() -> Int64? {
+        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        if let simulated = UserDefaults.standard.object(forKey: "camera.storage.simulatedFreeBytes") {
+            // The simulated value shrinks while recording, like a take filling the phone.
+            let start = Int64((simulated as? NSNumber)?.int64Value ?? Int64(String(describing: simulated)) ?? 0)
+            let perSecond = Int64(UserDefaults.standard.double(forKey: "camera.storage.simulatedBytesPerSecond"))
+            return max(1, start - Int64(isRecording ? recordingDuration : 0) * perSecond)
+        }
+        #endif
+        return RecordingStoragePolicy.freeBytes()
+    }
+
+    /// STORAGE1114: stops a running take while there is still room to close and save its file.
+    func stopRecordingIfStorageIsAlmostFull() {
+        guard isRecording, recordingFinalizeTask == nil else { return }
+        let freeBytes = recordingFreeBytes()
+        guard RecordingStoragePolicy.decision(freeBytes: freeBytes, isRecording: true) == .stopAndSave else { return }
+        CameraDiagnostics.shared.record("recording_stopped_storage_low", fields: [
+            "mode": settings.mode.rawValue, "free_bytes": String(freeBytes ?? -1),
+            "elapsed_seconds": String(format: "%.1f", recordingDuration), "audit": "STORAGE1114"
+        ])
+        CameraUserNotice.post(RecordingStoragePolicy.stoppedNotice)
+        _ = stopRecording()
     }
 
     func startDualResourceMonitor() {
@@ -937,13 +970,14 @@ extension CameraCaptureController {
     }
 
     private func ensureMultiPhotoAlbum() async throws -> PHAssetCollection {
-        let title = "ShotGuide MultiCam"
-        if let existing = fetchPhotoAlbum(named: title) { return existing }
+        // QAREL1114 (audit D7): the album carries the app's name. An album made by an earlier build is kept in use.
+        let title = "BOKKI CAM"
+        if let existing = fetchPhotoAlbum(named: title) ?? fetchPhotoAlbum(named: "ShotGuide MultiCam") { return existing }
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
         }
         guard let created = fetchPhotoAlbum(named: title) else {
-            throw CaptureError.saveFailed("The ShotGuide MultiCam album could not be created.")
+            throw CaptureError.saveFailed("The BOKKI CAM album could not be created.")
         }
         return created
     }

@@ -666,8 +666,15 @@ extension CameraCaptureService {
                 at: url,
                 label: "Recording",
                 expectsAudio: expectsAudio,
-                maximumVideoForwardPTSGapSeconds: RecordingReadbackVerifier.singleCameraForwardGapLimitSeconds
+                maximumVideoForwardPTSGapSeconds: RecordingReadbackVerifier.singleCameraForwardGapLimitSeconds,
+                lateAudioStartAllowanceSeconds: RecordingReadbackVerifier.singleCameraLateAudioStartAllowanceSeconds
             )
+            if let audioStart = result.timeline.audio.map(\.minimumPresentationSeconds).min(),
+               audioStart - result.timeline.video.minimumPresentationSeconds > MediaTrackReadback.startToleranceSeconds {
+                CameraDiagnostics.shared.record("recording_audio_started_late", fields: [
+                    "late_ms": String(Int((audioStart - result.timeline.video.minimumPresentationSeconds) * 1_000)),
+                    "audit": "LATEAUDIO1114"])
+            }
             CameraDiagnostics.shared.record("recording_readback_finished", fields: [
                 "duration_ms": String(Int((ProcessInfo.processInfo.systemUptime - readbackStarted) * 1_000))
             ])
@@ -735,6 +742,10 @@ extension CameraCaptureService {
                     var fields = ["file_extension": url.pathExtension.lowercased()]
                     if let readbackError = error as? MediaTrackReadbackError, case .audioVideoSkew(let evidence) = readbackError {
                         fields.merge(CameraMediaReadbackAdapter.skewFields(evidence)) { _, new in new }
+                    }
+                    if let readbackError = error as? MediaTrackReadbackError,
+                       case .sampleRangeMismatch(_, let detail) = readbackError {
+                        fields["range_detail"] = detail
                     }
                     return fields
                 }()

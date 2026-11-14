@@ -1322,6 +1322,7 @@ extension DeferredPhotoProcessing {
                                        usesSoftwareRenderer: software)
     }
 
+    #if SHOTGUIDE_RECORDING_ACCEPTANCE   // the type exists only in acceptance builds; Release failed to build without this
     // SOAK301005: a hardware fallback that captured sensors at different times
     // is a failed exact-composition case, not a lost-original case. Read its
     // owned, validated originals without changing or retrying the durable job.
@@ -1354,6 +1355,7 @@ extension DeferredPhotoProcessing {
             fullContractCompleted: complete, unavailableCompositionReason: unsupportedReason
         )
     }
+    #endif
 }
 
 extension DeferredPhotoProcessing {

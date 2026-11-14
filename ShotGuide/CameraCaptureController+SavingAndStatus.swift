@@ -234,7 +234,7 @@ extension CameraCaptureController {
             "access_state": String(describing: accessState)
         ])
         let diagnosticID = String(CameraDiagnostics.shared.sessionIdentifier.prefix(8))
-        lastError = "\(description)\nDiagnostic ID: \(diagnosticID)"
+        lastError = "\(description)\nSupport code: \(diagnosticID)"
     }
 
     /// NOTICE1030: every short user-facing status (hot device, AirPods, saved, failed, background

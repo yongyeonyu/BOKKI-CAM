@@ -137,7 +137,8 @@ public enum MediaTrackReadbackError: Error, Equatable, LocalizedError, Sendable 
     case samplePTSRegression(label: String)
     case videoForwardPTSGap(label: String, gapSeconds: Double, maximumAllowedSeconds: Double)
     case invalidVideoForwardGapLimit(label: String)
-    case sampleRangeMismatch(label: String)
+    /// `detail` is for the log only (sample and track ends in seconds); the message shown does not carry it.
+    case sampleRangeMismatch(label: String, detail: String = "")
     case audioDurationMismatch(label: String)
     case audioVideoSkew(MediaTrackSkewEvidence)
 
@@ -177,7 +178,7 @@ public enum MediaTrackReadbackError: Error, Equatable, LocalizedError, Sendable 
             "The \(label) video sample gap or hold time exceeded the allowed range (\(gapSeconds) s > \(maximumAllowedSeconds) s)."
         case .invalidVideoForwardGapLimit(let label):
             "The \(label) video sample gap threshold is not valid."
-        case .sampleRangeMismatch(let label):
+        case .sampleRangeMismatch(let label, _):
             "The \(label) sample PTS does not match the track range."
         case .audioDurationMismatch(let label):
             "The \(label) does not match the video duration."
@@ -208,8 +209,12 @@ public enum MediaTrackReadback {
         at url: URL,
         expectsAudio: Bool,
         label: String,
-        maximumVideoForwardPTSGapSeconds: Double? = nil
+        maximumVideoForwardPTSGapSeconds: Double? = nil,
+        lateAudioStartAllowanceSeconds: Double = 0
     ) async throws -> MovieTrackReadback {
+        // LATEAUDIO1114: audio that begins after the picture (the microphone path came up late) is still in sync; it
+        // has silence at its head. A caller that saves such a take passes how late it accepts. 0 keeps the strict rule.
+        let lateAudio = lateAudioStartAllowanceSeconds.isFinite ? max(0, lateAudioStartAllowanceSeconds) : 0
         if let maximumVideoForwardPTSGapSeconds,
            (!maximumVideoForwardPTSGapSeconds.isFinite || maximumVideoForwardPTSGapSeconds < 0) {
             throw MediaTrackReadbackError.invalidVideoForwardGapLimit(label: label)
@@ -271,20 +276,23 @@ public enum MediaTrackReadback {
             let trackReadback = try await timeline(
                 asset: asset,
                 track: track,
-                label: "\(label) audio \(index + 1)"
+                label: "\(label) audio \(index + 1)",
+                lateStartAllowanceSeconds: lateAudio
             )
             let summary = trackReadback.timeline
             try validate(
                 summary,
                 label: "\(label) audio \(index + 1)",
-                regressionToleranceSeconds: audioRegressionToleranceSeconds
+                regressionToleranceSeconds: audioRegressionToleranceSeconds,
+                lateStartAllowanceSeconds: lateAudio
             )
             audio.append(summary)
         }
 
         if let audioStart = audio.map(\.minimumPresentationSeconds).min() {
             let startSkew = abs(audioStart - video.minimumPresentationSeconds)
-            guard startSkew <= startToleranceSeconds else {
+            let late = audioStart - video.minimumPresentationSeconds
+            guard startSkew <= startToleranceSeconds || (late > 0 && late <= startToleranceSeconds + lateAudio) else {
                 throw MediaTrackReadbackError.audioVideoSkew(
                     MediaTrackSkewEvidence(
                         label: label,
@@ -420,7 +428,8 @@ public enum MediaTrackReadback {
         asset: AVAsset,
         track: AVAssetTrack,
         label: String,
-        measureForwardGaps: Bool = false
+        measureForwardGaps: Bool = false,
+        lateStartAllowanceSeconds: Double = 0
     ) async throws -> TimelineReadback {
         let timeRange: CMTimeRange
         do {
@@ -514,9 +523,14 @@ public enum MediaTrackReadback {
 
         let trackStart = timeRange.start.seconds
         let trackEnd = CMTimeRangeGetEnd(timeRange).seconds
-        guard abs(minimum - trackStart) <= startToleranceSeconds,
+        let lateStart = minimum - trackStart
+        guard abs(lateStart) <= startToleranceSeconds
+                || (lateStart > 0 && lateStart <= startToleranceSeconds + lateStartAllowanceSeconds),
               abs(maximumEnd - trackEnd) <= durationToleranceSeconds else {
-            throw MediaTrackReadbackError.sampleRangeMismatch(label: label)
+            throw MediaTrackReadbackError.sampleRangeMismatch(
+                label: label,
+                detail: String(format: "samples=%d first=%.4f last_end=%.4f track_start=%.4f track_end=%.4f", sampleCount,
+                               minimum, maximumEnd, trackStart, trackEnd))
         }
         return TimelineReadback(
             timeline: MediaSampleTimeline(
@@ -569,9 +583,12 @@ public enum MediaTrackReadback {
     private static func validate(
         _ timeline: MediaSampleTimeline,
         label: String,
-        regressionToleranceSeconds: Double
+        regressionToleranceSeconds: Double,
+        lateStartAllowanceSeconds: Double = 0
     ) throws {
-        guard abs(timeline.minimumPresentationSeconds) <= startToleranceSeconds else {
+        let start = timeline.minimumPresentationSeconds
+        guard abs(start) <= startToleranceSeconds
+                || (start > 0 && start <= startToleranceSeconds + lateStartAllowanceSeconds) else {
             throw MediaTrackReadbackError.sampleStartPTSNotZero(label: label)
         }
         guard timeline.maximumRegressionSeconds <= regressionToleranceSeconds else {

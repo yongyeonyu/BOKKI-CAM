@@ -276,6 +276,31 @@ final class MediaTrackReadbackTests: XCTestCase {
         XCTAssertEqual(error, .audioVideoSkew(evidence))
     }
 
+    /// LATEAUDIO1114: audio that starts half a second after the picture is rejected by the strict rule and accepted
+    /// by a caller that allows late audio (the single-camera save does).
+    func testLateAudioStartIsAcceptedOnlyWithAnAllowance() async throws {
+        let rootURL = try makeTemporaryDirectory(named: "CameraMediaReadbackLateAudio")
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let videoURL = rootURL.appendingPathComponent("video.mov")
+        let audioURL = rootURL.appendingPathComponent("audio.wav")
+        let movieURL = rootURL.appendingPathComponent("late-audio.mov")
+        try makeVideo(at: videoURL, duration: 1.0)
+        try makeWAV(at: audioURL, duration: 0.5)
+        try muxAudioWithOffset(videoURL: videoURL, audioURL: audioURL, audioStartSeconds: 0.5, outputURL: movieURL)
+        do {
+            _ = try await MediaTrackReadback.validateMovie(at: movieURL, expectsAudio: true, label: "late audio")
+            XCTFail("The strict rule rejects late audio")
+        } catch is MediaTrackReadbackError {}
+        let accepted = try await MediaTrackReadback.validateMovie(
+            at: movieURL, expectsAudio: true, label: "late audio", lateAudioStartAllowanceSeconds: 1.5)
+        XCTAssertEqual(accepted.audio.count, 1)
+        do {
+            _ = try await MediaTrackReadback.validateMovie(
+                at: movieURL, expectsAudio: true, label: "late audio", lateAudioStartAllowanceSeconds: 0.2)
+            XCTFail("An allowance shorter than the delay still rejects")
+        } catch is MediaTrackReadbackError {}
+    }
+
     func testRejectsAudioVideoStartSkewFromGeneratedMovie() async throws {
         let rootURL = try makeTemporaryDirectory(named: "CameraMediaReadbackStartSkew")
         defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -302,10 +327,11 @@ final class MediaTrackReadbackTests: XCTestCase {
             // AVAssetReader normalizes the MOV edit-list offset to zero while
             // retaining the track's longer range, so the production contract
             // rejects this real offset fixture at range validation first.
-            XCTAssertEqual(
-                error,
-                .sampleRangeMismatch(label: "시작 skew fixture audio 1")
-            )
+            guard case .sampleRangeMismatch(let label, let detail) = error else {
+                return XCTFail("Expected a range mismatch, got \(error)")
+            }
+            XCTAssertEqual(label, "시작 skew fixture audio 1")
+            XCTAssertTrue(detail.contains("track_end="), "the log detail carries the measured ends")
         }
     }
 

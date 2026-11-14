@@ -27,12 +27,16 @@ enum RecordingReadbackVerifier {
     /// time-lapse takes are sparse by design.
     static let multiCamForwardGapLimitSeconds: Double? = 1
     static let singleCameraForwardGapLimitSeconds: Double? = nil
+    /// LATEAUDIO1114 (QA 11/14, iPhone 11 Pro): the first plain Video take after launch had audio starting 0.48 s
+    /// after the picture and was reported as "Capture failed". Such a take is saved; its head is silent.
+    static let singleCameraLateAudioStartAllowanceSeconds = 1.5
 
     static func verify(
         at url: URL,
         label: String,
         expectsAudio: Bool,
-        maximumVideoForwardPTSGapSeconds: Double?
+        maximumVideoForwardPTSGapSeconds: Double?,
+        lateAudioStartAllowanceSeconds: Double = 0
     ) async throws -> Result {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
@@ -47,7 +51,8 @@ enum RecordingReadbackVerifier {
             at: url,
             expectsAudio: expectsAudio,
             label: label,
-            maximumVideoForwardPTSGapSeconds: maximumVideoForwardPTSGapSeconds
+            maximumVideoForwardPTSGapSeconds: maximumVideoForwardPTSGapSeconds,
+            lateAudioStartAllowanceSeconds: lateAudioStartAllowanceSeconds
         )
         let videoDecode = try await validateVideoFrameDecode(at: url, durationSeconds: timeline.durationSeconds)
         async let naturalSize = track.load(.naturalSize)
