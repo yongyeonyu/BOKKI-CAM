@@ -127,6 +127,14 @@ Slow Motion·Time-lapse는 두 폰 모두 모드 목록에 없어 건너뜀.
 - 단위 테스트(SYSEND1114 포함 최신 코드): 전체 906건 실행에서 24건 실패, 원인은 폰의 XCTest 암호 입력 창이 앱을 가린 것. 암호 입력 뒤 그 24건만 재실행해 21 통과·3 건너뜀(기종 미지원)·실패 0. 한 번의 실행으로 전체가 통과한 기록은 아님. `build/validation/UNIT-REL1115-00008030-full2`, `-rerun2`. 실기기 테스트를 시작하면 암호 창이 뜰 수 있으니 시작 직후 폰 화면을 확인한다.
 - 로그 `-ShotGuideUITestLogTail`(`-ShotGuideUITestPerformance` 함께 필요). 렌즈 선택 인자 `-camera.multiPhoto.selectedRoles '(backWide)'`.
 
+## 4-6. iPhone 18 Pro Max (11/15 밤, 빌드 128 코드 + TOPFMT1115)
+
+- TOPFMT1115(사용자 제보, 화면 캡처): HEIC 형식 알약이 위로 올라가지 않고 상단 아이콘 줄과 겹침. 원인은 11/14 `b1c5e89`에서 위치 지정(`alignmentGuide`)이 `if` 안으로 들어가 overlay까지 전달되지 않은 것. `if` 밖으로 옮겨 Dynamic Island 왼쪽으로 올라간 것을 iPhone 18 화면 캡처로 확인. iPhone 11(노치)은 같은 코드 경로지만 화면 미확인.
+- 단위 테스트 906건: 첫 실행 484건 끝(476 통과·8 건너뜀) 뒤 `testRESOPT1002ParallelExportYieldsToRecordingAndRecovers`에서 멈춤(두 번 재현). 원인은 테스트가 옛 동작(녹화 시작 시 내보내기 취소)을 기대한 것. QUEUEHOLD1102 이후 내보내기는 녹화 중 멈췄다가 이어서 하므로 녹화를 켠 채 기다리던 테스트가 끝나지 않았다(iPhone 11은 병렬 내보내기가 허용되지 않아 건너뜀). 테스트를 지금 동작(녹화 중 멈춤 → 끝난 뒤 완료)에 맞춤: 재실행 통과, 멈춤 0.94초 뒤 재개 기록.
+- 나머지 421건: 402 통과·18 건너뜀·1 실패(`testRESTART1020StopToNextTakeAcceptedTiming`, "endedBySystem"). 재실행 통과(iPhone 11도 첫 실행 실패·재실행 통과). `build/validation/UNIT-REL1115-00008160`, `-rest`, `-rerun2`. 암호 입력 창은 뜨지 않음.
+- Multi Photo 렌즈 1개 3회: 3장, 대기열 0, 실패 없음. 세 렌즈 + Merge 3회: 한 번에 광각·초광각·합친 사진 3장씩 9장, 대기열 0, 실패 없음. 결과는 앱 `Documents/PERF1011A1/<run>/measurements.json`.
+- `-ShotGuideUITestLogTail`은 실행 시점의 로그를 한 번 저장한다. 프로브와 함께 주면 프로브가 돌지 않았다. 프로브가 끝난 뒤 따로 실행해 로그를 받는다.
+
 ## 5. 결정이 필요한 것
 
 위치 태그 기본값, 지도 타일 선언 또는 제거, 앱 안 법적 고지 화면, BOKKI Chart 보정 메뉴를 첫 버전에 둘지, 가격 구조,

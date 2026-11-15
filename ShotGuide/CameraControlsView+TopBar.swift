@@ -46,11 +46,15 @@ extension CameraControlsView {
                 // (overlay + alignment guide), not by `.offset`. A Menu takes touches through a UIKit view
                 // at its layout frame, so an offset left that frame under the action row and taps on the
                 // drawn capsule went missing.
+                // TOPFMT1115 (user, iPhone 18: "HEIC 알약 아이콘 겹침"): the guide sits outside the `if`. Set on the
+                // view inside the conditional, it did not reach the overlay and the capsule stayed on the action row.
                 .overlay(alignment: .topLeading) {
-                    if case .liftedAboveActionRow(let lift) = topChromePlacement {
-                        topFormatLeadingCapsule(labelHeight: CameraUIControlMetrics.trailingStatusItemSize)
-                            .alignmentGuide(.top) { $0[.top] + lift }
+                    Group {
+                        if topChromeLift != nil {
+                            topFormatLeadingCapsule(labelHeight: CameraUIControlMetrics.trailingStatusItemSize)
+                        }
                     }
+                    .alignmentGuide(.top) { $0[.top] + (topChromeLift ?? 0) }
                 }
 
                 // Device status + settings: pinned top-trailing, lifted into the Dynamic Island band.
@@ -69,6 +73,12 @@ extension CameraControlsView {
         .padding(.bottom, CameraUIControlMetrics.topBarBottomSpacing)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.camera.topBar")
+    }
+
+    /// How far the format capsule rises above the action row; nil when the capsules have their own row.
+    private var topChromeLift: CGFloat? {
+        if case .liftedAboveActionRow(let lift) = topChromePlacement { return lift }
+        return nil
     }
 
     /// AUDIT1113 (C2): the same two capsules, same left/right order, laid out in place (no offset, so the
