@@ -410,6 +410,23 @@ extension DeferredCaptureProcessing {
     nonisolated static func prepareOrphanAdoption(_ environment: OrphanAdoptionEnvironment) async -> OrphanAdoptionPlan {
         let fileManager = FileManager.default
         var plan = OrphanAdoptionPlan()
+        // APPOPT1116: one line per launch with the counts and time of each part.
+        let timer = ContinuousClock()
+        let began = timer.now
+        var takeFolders = 0, tmpCandidates = 0, completeChecks = 0, photosChecks = 0
+        var completeTime = Duration.zero, photosTime = Duration.zero
+        let isComplete: @Sendable (URL) async -> Bool = environment.isComplete
+        defer {
+            func milliseconds(_ duration: Duration) -> String {
+                String(format: "%.0f", Double(duration.components.seconds) * 1_000
+                    + Double(duration.components.attoseconds) / 1e15)
+            }
+            CameraDiagnostics.shared.record("orphan_adoption_timing", fields: [
+                "take_folders": String(takeFolders), "tmp_candidates": String(tmpCandidates),
+                "complete_checks": String(completeChecks), "complete_ms": milliseconds(completeTime),
+                "photos_checks": String(photosChecks), "photos_ms": milliseconds(photosTime),
+                "adopted": String(plan.takes.count), "total_ms": milliseconds(timer.now - began)])
+        }
         // 1. Take folders without a journal: Stop to enqueue (single, Multi Camera, two-lens Dual Aspect), a kill
         //    during recording, failed Horizon / Multi Camera takes, a tmp adoption a kill interrupted.
         let takes = (try? fileManager.contentsOfDirectory(at: environment.staging, includingPropertiesForKeys: nil)) ?? []
@@ -428,7 +445,10 @@ extension DeferredCaptureProcessing {
                 try? fileManager.removeItem(at: take)
                 continue
             }
-            let movies = await completeMovies(in: take, isComplete: environment.isComplete)
+            takeFolders += 1
+            let checkBegan = timer.now
+            let movies = await completeMovies(in: take, isComplete: isComplete)
+            completeTime += timer.now - checkBegan
             guard !movies.isEmpty else { continue }   // marker → unsaved; nothing → age rule (logged on removal)
             var originals: [URL] = []
             for movie in movies { originals.append(await environment.makeSelfContained(movie)) }
@@ -436,6 +456,7 @@ extension DeferredCaptureProcessing {
         }
         // 2. Recording outputs left in tmp: a kill before the staging move, a system-ended movie, a crash mid-take.
         var groups: [String: [URL]] = [:]
+        let liveIndex = JournalTextIndex(environment.liveJournalTexts)
         let tmpChildren = (try? fileManager.contentsOfDirectory(at: environment.tmp, includingPropertiesForKeys: nil)) ?? []
         for url in tmpChildren.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             guard environment.shouldContinue() else { return plan }
@@ -443,14 +464,23 @@ extension DeferredCaptureProcessing {
             // Horizon companion of a take that was otherwise saved must not come back as a duplicate.
             guard let stem = tmpRecordingStem(url.lastPathComponent),
                   latestModification(of: url) < environment.launchedAt,
-                  !environment.liveJournalTexts.contains(where: { $0.contains(stem) }) else { continue }
-            guard await environment.isComplete(url) else { continue }
+                  !liveIndex.contains(stem) else { continue }
+            tmpCandidates += 1
+            completeChecks += 1
+            let checkBegan = timer.now
+            let complete = await environment.isComplete(url)
+            completeTime += timer.now - checkBegan
+            guard complete else { continue }
             if let size = fileSize(url), environment.savedSizes.contains(size) {
                 CameraDiagnostics.shared.record("AUDIT1113_tmp_take_already_staged", fields: [
                     "name": url.lastPathComponent, "bytes": String(size)])
                 continue
             }
-            if await environment.isInPhotos(url) {
+            photosChecks += 1
+            let photosBegan = timer.now
+            let inPhotos = await environment.isInPhotos(url)
+            photosTime += timer.now - photosBegan
+            if inPhotos {
                 CameraDiagnostics.shared.record("AUDIT1113_tmp_take_already_in_photos", fields: [
                     "name": url.lastPathComponent, "bytes": String(fileSize(url) ?? 0)])
                 continue
@@ -640,6 +670,34 @@ extension DeferredCaptureProcessing {
             if match { return true }
         }
         return false
+    }
+
+    /// APPOPT1116: "does any journal's text name this file?" as a byte search. `String.contains` compares by Unicode
+    /// canonical equivalence; over 3.4 MB of unfinished journals and 27 loose files that was 107 s of one core on
+    /// iPhone 11 Pro at every launch (`storage_cleanup_scan_timing.loose_ms`). The names the sweep asks about are
+    /// ASCII (UUIDs, writer names), for which a byte match is the same answer, found by `memmem`. A name with any
+    /// other character keeps the Unicode search.
+    struct JournalTextIndex: Sendable {
+        private let texts: [String]
+        private let bytes: [[UInt8]]
+
+        init(_ texts: [String]) {
+            self.texts = texts
+            bytes = texts.map { Array($0.utf8) }
+        }
+
+        func contains(_ name: some StringProtocol) -> Bool {
+            guard !texts.isEmpty else { return false }
+            let needle = Array(name.utf8)
+            guard !needle.isEmpty, needle.allSatisfy({ $0 < 0x80 }) else {
+                return texts.contains { $0.contains(name) }
+            }
+            return bytes.contains { haystack in
+                haystack.count >= needle.count && haystack.withUnsafeBytes { text in
+                    needle.withUnsafeBytes { memmem(text.baseAddress, text.count, $0.baseAddress, $0.count) != nil }
+                }
+            }
+        }
     }
 
     nonisolated static func liveJournalNames(root: URL, store: DeferredCaptureJournalStore) -> [String] {
