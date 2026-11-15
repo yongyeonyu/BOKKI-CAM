@@ -105,6 +105,7 @@ struct CreatorTeleprompterOverlay: View {
     @Binding var script: String
     let fontSize: Double
     let secondsPerCharacter: Double
+    let followsVoice: Bool
     let opacity: Double
     let textColor: Color
     let backgroundColor: Color
@@ -179,7 +180,7 @@ struct CreatorTeleprompterOverlay: View {
             if showsReader {
                 CreatorTeleprompterReader(
                     script: script.isEmpty ? cameraUIString("camera.creator.prompt") : script,
-                    fontSize: fontSize, secondsPerCharacter: secondsPerCharacter, textColor: textColor,
+                    fontSize: fontSize, secondsPerCharacter: secondsPerCharacter, followsVoice: followsVoice, textColor: textColor,
                     isRecording: isRecording,
                     isPreparingRecording: isPreparingRecording,
                     onEdit: { isEditing = true; editorFocused = true },

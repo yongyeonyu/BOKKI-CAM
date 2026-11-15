@@ -1001,6 +1001,7 @@ extension GuideEditorView {
                             script: $creatorScript,
                             fontSize: $creatorFontSize,
                             secondsPerCharacter: $creatorSecondsPerCharacter,
+                            followsVoice: $creatorFollowsVoice,
                             opacity: $creatorOpacity,
                             presentation: Binding(get: { creatorPromptPresentation }, set: setCreatorPromptPresentation),
                             dimming: creatorPromptDimmingBinding,

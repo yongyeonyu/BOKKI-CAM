@@ -7,6 +7,7 @@ struct CreatorTeleprompterSettingsView: View {
     @Binding var script: String
     @Binding var fontSize: Double
     @Binding var secondsPerCharacter: Double
+    @Binding var followsVoice: Bool
     @Binding var opacity: Double
     @Binding var presentation: CreatorPromptPresentation
     @Binding var dimming: Double
@@ -62,6 +63,10 @@ struct CreatorTeleprompterSettingsView: View {
                         .accessibilityValue(cadenceValue)
                         .accessibilityIdentifier("shotguide.creator.characterTime")
                     Text(cameraUIString("camera.creator.characterTime.help"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle(cameraUIString("camera.creator.followVoice"), isOn: $followsVoice)
+                        .accessibilityIdentifier("shotguide.creator.followVoice")
+                    Text(cameraUIString("camera.creator.followVoice.help"))
                         .font(.caption).foregroundStyle(.secondary)
                     LabeledContent(cameraUIString("camera.creator.characterRate"),
                                    value: String(format: cameraUIString("camera.creator.characterRate.value"),

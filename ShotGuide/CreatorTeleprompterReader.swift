@@ -7,6 +7,8 @@ struct CreatorTeleprompterReader: View {
     let script: String
     let fontSize: Double
     let secondsPerCharacter: Double
+    /// VOICEFOLLOW1116: while recording, move with the speaker instead of the timed cadence.
+    let followsVoice: Bool
     let textColor: Color
     let isRecording: Bool
     let isPreparingRecording: Bool
@@ -24,9 +26,16 @@ struct CreatorTeleprompterReader: View {
     @State private var intervalStarted: TimeInterval?
     @State private var recordingStartPending = false
     @State private var glyphWipes: [Int: GlyphWipe] = [:]
+    @State private var voiceFollower = CreatorVoiceFollower()
+    @State private var voiceAligner: TeleprompterVoiceAligner?
+    @State private var voicePaused = false
 
     private let visibleLineCount = 5
     private var readerActive: Bool { !isPreparingRecording || isRecording }
+    /// The recording is driven by speech: the timer stays off and recognized words move the reader.
+    /// Falls back to the timed cadence when the iPhone's language has no on-device speech model.
+    private var voiceMode: Bool { followsVoice && isRecording && voiceFollower.state != .unavailable }
+    private var voiceFollowing: Bool { voiceMode && !voicePaused }
 
     private struct DocumentCache: Sendable {
         let script: String
@@ -123,7 +132,9 @@ struct CreatorTeleprompterReader: View {
                     }
                     .position(x: width / 2, y: height / 2)
 
-                    Text("\(playback.index + 1) / \(passages.count)")
+                    Text(voiceFollowing
+                         ? "\(Image(systemName: voiceFollower.state == .listening ? "waveform" : "ellipsis")) \(playback.index + 1) / \(passages.count)"
+                         : "\(playback.index + 1) / \(passages.count)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(textColor.opacity(0.7))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -183,6 +194,7 @@ struct CreatorTeleprompterReader: View {
                 if let position {
                     playback.restore(position: position, in: result.passages, playing: wasPlaying || wasFinished)
                     if wasFinished { playback.advance(by: 1, passages: result.passages) }
+                    if voiceMode { playback.pause() }
                 } else {
                     playback.restart(playing: false)
                 }
@@ -229,7 +241,21 @@ struct CreatorTeleprompterReader: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.creator.reader")
-        .accessibilityValue(playback.isFinished ? "Finished" : (playback.isPlaying ? "Playing" : "Paused"))
+        .accessibilityValue(playback.isFinished ? "Finished"
+            : (voiceFollowing ? "Following Voice" : (playback.isPlaying ? "Playing" : "Paused")))
+        .task(id: followsVoice) {
+            // Fetch the speech model for the iPhone's language before the first take, not during it.
+            if followsVoice { await CreatorVoiceFollower.prepareModel() }
+        }
+        .onChange(of: voiceFollower.state) { _, state in
+            // No model for this language: the take continues on the timed cadence from where it is.
+            if state == .unavailable, isRecording, let plan, !voicePaused {
+                intervalStarted = nil
+                playback.startCurrentLine(count: plan.passages.count)
+                scheduleRevision += 1
+                recordAction("voice_unavailable_timed")
+            }
+        }
         .task(id: ScheduleKey(playback: playback, revision: scheduleRevision, active: scenePhase == .active)) {
             guard scenePhase == .active, readerActive,
                   let duration = playback.remainingDuration(in: plan?.passages ?? []) else { return }
@@ -259,13 +285,14 @@ struct CreatorTeleprompterReader: View {
             } else {
                 playback.pause()
                 recordingStartPending = false
+                stopVoice()
             }
             scheduleRevision += 1
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { settleInterval(); playback.pause(); scheduleRevision += 1 }
         }
-        .onDisappear { intervalStarted = nil; playback.pause() }
+        .onDisappear { intervalStarted = nil; playback.pause(); stopVoice() }
     }
 
     private func passageRow(_ passage: TeleprompterPassage, isCurrent: Bool,
@@ -331,8 +358,49 @@ struct CreatorTeleprompterReader: View {
         recordingStartPending = false
         intervalStarted = nil
         playback.startCurrentLine(count: count)
+        if followsVoice && isRecording { startVoice() }
         scheduleRevision += 1
         recordAction("recording_start_current_line")
+    }
+
+    // MARK: VOICEFOLLOW1116
+
+    private func startVoice() {
+        voicePaused = false
+        guard voiceFollower.state != .unavailable else { return }
+        // The timer stays off; the reader waits on the current line until speech moves it.
+        playback.pause()
+        resyncVoice()
+        voiceFollower.onTranscript = { text, isFinal in handleTranscript(text, isFinal: isFinal) }
+        voiceFollower.start()
+        recordAction("voice_start")
+    }
+
+    private func stopVoice() {
+        voiceFollower.onTranscript = nil
+        voiceFollower.stop()
+        voiceAligner = nil
+        voicePaused = false
+    }
+
+    /// Re-anchor the speech cursor at the start of the line on screen (after a manual move or resume).
+    private func resyncVoice() {
+        guard let document = documentCache?.document, let passages = plan?.passages,
+              passages.indices.contains(playback.index) else { voiceAligner = nil; return }
+        voiceAligner = TeleprompterVoiceAligner(document: document,
+                                                startOffset: passages[playback.index].sourceRange.lowerBound)
+    }
+
+    private func handleTranscript(_ text: String, isFinal: Bool) {
+        guard voiceFollowing, var aligner = voiceAligner, let passages = plan?.passages, !passages.isEmpty else { return }
+        let moved = aligner.update(transcript: text, isFinal: isFinal)
+        voiceAligner = aligner
+        guard let offset = moved, offset > 0 else { return }
+        let previousIndex = playback.index
+        intervalStarted = nil
+        playback.restore(position: TeleprompterReadingPosition(sourceOffset: offset - 1, characterFraction: 1),
+                         in: passages, playing: false)
+        if playback.index != previousIndex { recordAction("voice_line") }
     }
 
     private func moveToLine(by delta: Int, count: Int, startImmediately: Bool, action: String) {
@@ -340,7 +408,11 @@ struct CreatorTeleprompterReader: View {
         intervalStarted = nil
         let wasPlaying = playback.isPlaying
         playback.move(by: delta, count: count, preservingPlayback: wasPlaying)
-        if startImmediately && readerActive { playback.startCurrentLine(count: count) }
+        if voiceMode {
+            resyncVoice()
+        } else if startImmediately && readerActive {
+            playback.startCurrentLine(count: count)
+        }
         scheduleRevision += 1
         recordAction(action)
     }
@@ -424,10 +496,15 @@ struct CreatorTeleprompterReader: View {
     private var nextRightButton: some View { lineNavigationButton(previous: false, right: true) }
 
     private var playButton: some View {
-        control(playback.isPlaying ? "Pause Prompter" : "Play Prompter",
-                symbol: playback.isPlaying ? "pause.fill" : "play.fill", id: "play",
+        let running = voiceMode ? !voicePaused : playback.isPlaying
+        return control(running ? "Pause Prompter" : "Play Prompter",
+                symbol: running ? "pause.fill" : "play.fill", id: "play",
                 disabled: (isPreparingRecording && !isRecording) || plan?.passages.isEmpty != false, play: true) {
-            if playback.isPlaying {
+            if voiceMode {
+                // Pause stops following the speaker; resume picks up at the line on screen.
+                voicePaused.toggle()
+                if !voicePaused { resyncVoice() }
+            } else if playback.isPlaying {
                 settleInterval()
                 playback.pause()
             } else {
@@ -443,6 +520,7 @@ struct CreatorTeleprompterReader: View {
         recordingStartPending = false
         let target = last ? count - 1 : 0
         playback.move(by: target - playback.index, count: count)
+        if voiceMode { resyncVoice() }
     }
 
     private var firstButton: some View {

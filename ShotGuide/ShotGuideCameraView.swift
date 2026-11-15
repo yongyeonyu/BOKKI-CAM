@@ -127,6 +127,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     // PRMKAR1003: Studio's Korean TXT default is 6 characters/second. Keep the old points/sec preference untouched.
     @AppStorage("shotguide.creator.secondsPerCharacter") var creatorSecondsPerCharacter = TeleprompterCadence.defaultSecondsPerCharacter
     @AppStorage("shotguide.creator.opacity") var creatorOpacity = 0.82
+    // VOICEFOLLOW1116: while recording, the prompter follows the speaker (on-device, iPhone language).
+    @AppStorage("shotguide.creator.followsVoice") var creatorFollowsVoice = true
     @AppStorage("shotguide.creator.prompt.presentation") var creatorPromptPresentationRawValue = ""
     @AppStorage("shotguide.creator.prompt.dimming") private var creatorPromptDimming = 0.5
     // Overlay prompt frame: press and hold the prompt to move/resize it (replaces the old layout menu).

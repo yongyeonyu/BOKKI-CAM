@@ -496,6 +496,28 @@
         }
       }
     },
+    "camera.creator.followVoice": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow Voice"
+          }
+        }
+      }
+    },
+    "camera.creator.followVoice.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "While recording, the script moves as you speak. Speech is recognized on this iPhone in its language. If the language isn't supported, the timed speed is used."
+          }
+        }
+      }
+    },
     "camera.creator.characterCount": {
       "extractionState": "manual",
       "localizations": {

@@ -764,6 +764,7 @@ extension GuideEditorView {
                         script: $creatorScript,
                         fontSize: creatorFontSize,
                         secondsPerCharacter: creatorSecondsPerCharacter,
+                        followsVoice: creatorFollowsVoice,
                         opacity: creatorOpacity,
                         // PRMCLR1031: the recording is always white text on black, so the reader is too.
                         textColor: .white,

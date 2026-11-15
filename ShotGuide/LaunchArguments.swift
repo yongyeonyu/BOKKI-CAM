@@ -158,6 +158,10 @@ enum LaunchFlag {
     case uiTestStabilizationPairStrength
     case uiTestVideoFormatMenus
     case uiTestVisualAuditStep
+    /// VOICEFOLLOW1116: Documents-relative audio file fed to the voice-following prompter instead of the mic.
+    case uiTestVoiceFollowFile
+    /// VOICEFOLLOW1116: recognizes as if the iPhone were set to this language (e.g. ko_KR).
+    case uiTestVoiceFollowLocale
 
     var argument: String {
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
@@ -320,6 +324,8 @@ enum LaunchFlag {
         case .uiTestStabilizationPairStrength: "-ShotGuideUITestStabilizationPairStrength"
         case .uiTestVideoFormatMenus: "-ShotGuideUITestVideoFormatMenus"
         case .uiTestVisualAuditStep: "-ShotGuideUITestVisualAuditStep"
+        case .uiTestVoiceFollowFile: "-ShotGuideUITestVoiceFollowFile"
+        case .uiTestVoiceFollowLocale: "-ShotGuideUITestVoiceFollowLocale"
         }
         #else
         ""

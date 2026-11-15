@@ -87,6 +87,8 @@ final class AudioWaveformMeter: @unchecked Sendable {
         let isExpectedGeneration = expectedGeneration == nil || expectedGeneration == generation
         lock.unlock()
         guard isExpectedGeneration else { return }
+        // VOICEFOLLOW1116: every capture graph's microphone passes here; the voice-following prompter listens in.
+        CreatorSpeechAudioTap.shared.deliver(sampleBuffer, routeID: routeID)
         guard let measurement = Self.measure(sampleBuffer) else { return }
         let uptime = ProcessInfo.processInfo.systemUptime
         let timestamp = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
