@@ -10552,7 +10552,7 @@ final class JournalTextIndexTests: XCTestCase {
     func testAPPOPT1116DeviceSizedSearchIsFast() {
         let journal = String(repeating: #"{"t":1.25,"lat":37.5,"lon":127.0,"speed":3.2},"#, count: 36_000)
         let index = Index([journal, journal])
-        let names = (0..<27).map { "LUTVideos-\(UUID().uuidString).mov" }
+        let names = (0..<27).map { _ in "LUTVideos-\(UUID().uuidString).mov" }
         let began = ProcessInfo.processInfo.systemUptime
         for name in names { XCTAssertFalse(index.contains(name)); XCTAssertFalse(index.contains(name.prefix(36))) }
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - began, 2)
