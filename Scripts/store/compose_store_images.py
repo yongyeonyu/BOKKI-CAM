@@ -5,7 +5,7 @@
 
 Raw captures are iPhone Duo (folded) screenshots, 1398 x 2034, taken in the app's simulator demo mode. The simulator
 has no camera, so the viewfinder is black; the sample photo is laid into it as a screen, which keeps every control
-and label the app drew. Output: one PNG per scene, language and size (6.5", Duo folded, Duo unfolded), no alpha.
+and label the app drew. <sample photo> may be a folder with one photo per camera scene (SCENE_PHOTOS). Output: one PNG per scene, language and size (6.5", Duo folded, Duo unfolded), no alpha.
 """
 import sys
 from pathlib import Path
@@ -40,6 +40,8 @@ SCENES = [
         "en-US": ("YOUR CAPTURE", "Decide what each\ncapture keeps.", "Saved outputs, photo stamps and location tagging in one panel."),
         "ko": ("저장 설정", "촬영물에 남길 것을\n직접 정하세요.", "저장 형식·사진 스탬프·위치 태그를 한 패널에서.")}),
 ]
+# STOREFLOW1115: the photo of each camera scene when <sample photo> is a folder (generated in Google Flow).
+SCENE_PHOTOS = {"03-camera": "travel.jpg", "04-multicam": "road.jpg", "05-prompter": "creator.jpg"}
 FOOTER = {
     "en-US": ["iPhone · iOS 26+", "Actual app UI · Sample photo · Simulator sample values", "Feature availability varies by device and mode."],
     "ko": ["iPhone · iOS 26 이상", "실제 앱 화면 · 샘플 사진 · 시뮬레이터 예시 값", "기능 지원은 기기와 모드에 따라 다릅니다."],
@@ -132,13 +134,13 @@ def compose(scene, lang, size_name, photo):
 
 
 def main():
-    photo = Image.open(PHOTO).convert("RGB")
+    photos = {name: Image.open(PHOTO / SCENE_PHOTOS[name] if PHOTO.is_dir() else PHOTO).convert("RGB") for name in SCENE_PHOTOS}
     for lang in ("en-US", "ko"):
         for size_name in SIZES:
             folder = OUT / lang / size_name
             folder.mkdir(parents=True, exist_ok=True)
             for scene in SCENES:
-                image = compose(scene, lang, size_name, photo)
+                image = compose(scene, lang, size_name, photos.get(scene[0]))
                 assert image.size == SIZES[size_name] and image.mode == "RGB"
                 image.save(folder / f"bokki-cam-{lang}-{scene[0]}.png")
     print("written", sum(1 for _ in OUT.rglob("*.png")), "images to", OUT)
