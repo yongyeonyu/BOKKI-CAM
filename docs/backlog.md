@@ -103,12 +103,11 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] LATEAUDIO1114 [11][18]: 소리가 늦게 시작된 촬영이 저장되는지 기기에서 확인(`recording_audio_started_late`). 원인(녹화 시작 때 소리가 0.5초 늦음)과 Multi Camera 쪽 검증 규칙은 그대로.
 - [ ] STORAGE1114 [손]: 실제로 가득 찬 폰에서 시작 거부·자동 정지, Multi Camera·타임랩스·Dual Aspect에서 정지 후 저장, 안내가 2초 알림뿐인 점(더 오래 보일지 결정).
 - [ ] ONELENS1114(렌즈를 셋보다 적게 고른 Multi Photo는 합성을 요청하지 않음)는 자동 테스트 없음: iPhone 11·18 프로브로만 확인(11/15 둘 다 통과, `docs/qa-release-2026-11-14.md` 4-5·4-6). 손 확인 목록은 `docs/hand-check-127.md`.
-- [ ] TOPFMT1115: HEIC 형식 알약 겹침 수정은 iPhone 18에서만 화면 확인. iPhone 11(노치)·Video 모드(MOV/MP4)에서 위치와 탭 확인, 다음 TestFlight 빌드에 포함.
+- [ ] TOPFMT1115: HEIC 형식 알약 겹침 수정은 iPhone 18에서만 화면 확인. iPhone 11(노치)·Video 모드(MOV/MP4)에서 위치와 탭 확인. 빌드 129에 포함.
 - [ ] 출력 크기 문구·앨범 이름("BOKKI CAM")·"Support code" 화면 확인 [손]. 사진 파일명 `ShotGuide-…`는 그대로.
 - [ ] 디자인 토큰 점검 실패(기준선 +68곳, 25개 파일): 출시 뒤 정리. SYSEND1114(시스템이 끝낸 녹화의 화면 처리)는 실제 상황 미확인 [손]: 용량이 가득 찬 폰에서 Cinematic 촬영.
 - [ ] TWOLENS1114: 실제 2렌즈 기종에서 Multi Photo·Merge 확인(기기 없음, 11 Pro에서 `-ShotGuideUITestHideTelephoto`로만 확인). 두 칸 배치에서 광각 칸이 납작하게 잘림. Merge·합성 레이아웃 메뉴가 2렌즈에서 맞는지.
 - [ ] 결정 반영 확인 [손]: Location Tagging을 끈 사진에 위치가 없는지, About의 Privacy Policy·Open-Source Notices·메일 링크, 녹화 중 자동 정지 알림창.
-- [ ] LISTURL1116 "수집 안 함"(11/16 결정): App Store Connect 개인정보 항목은 "데이터가 수집되지 않음"으로 게시함. `PrivacyInfo.xcprivacy`의 수집 항목을 비운 것은 다음 TestFlight 빌드에 포함되어야 함(빌드 128에는 대략적 위치 선언이 남아 있음).
 - [ ] 홈페이지(`bokkiyaw-site`, 별도 저장소): 지원·제품 페이지의 "Not yet on the App Store · In internal testing", 처리방침의 "not yet available"·가격 문구를 출시에 맞게. 처리방침에 AirPods 녹음·화면 녹화 설명 추가.
 
 ### Light 효과 (GLOW1114·STAR1114, 사진만)
@@ -314,7 +313,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 
 ## 7. 출시·포털
 
-- [ ] BOKKI Chart 심사 진행 여부 확인, BOKKI CAM 1.0.3 재제출 시점. 11/15에 1.0.3에 빌드 128을 연결하고 심사 메모를 128 기준으로 바꿈(`build/store/SUBMIT1115/review-notes.txt`, 상태 PREPARE_FOR_SUBMISSION). 새 빌드를 올리면 연결과 메모의 빌드 번호를 다시 바꾼다.
+- [ ] BOKKI Chart 심사 진행 여부 확인, BOKKI CAM 1.0.3 재제출 시점. 11/16에 1.0.3에 빌드 129(TOPFMT1115, 수집 없음 선언 포함)를 연결하고 심사 메모 첫 줄을 129로 바꿈(상태 PREPARE_FOR_SUBMISSION). 새 빌드를 올리면 연결과 메모의 빌드 번호를 다시 바꾼다.
 - [ ] SUBMIT1115: 가격은 11/15에 미국 $4.99로 설정(한국 7,700원, 일본 800엔 자동 환산). 유료 앱 계약·세금·은행 정보 상태는 App Store Connect 웹에서 확인 [손].
 - [ ] 사업자등록 [손]: 11/15 결정 — 유료 유지, 출시 전후(판매 시작 20일 안)에 대표님이 직접 등록. 업종·과세 유형(간이/일반)·영세율은 세무서·세무사 확인.
 - [ ] EU 판매 [손]: 꺼진 27곳은 EU 27개국 전부(상태 `CANNOT_SELL`, DSA 거래자 신고 없음으로 추정). 사업자등록 뒤 거래자 신고 여부를 정한다. 신고하면 주소·전화·메일이 EU 스토어에 공개된다.
