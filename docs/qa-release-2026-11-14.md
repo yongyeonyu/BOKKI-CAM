@@ -67,7 +67,7 @@ LATEAUDIO1114에서 남은 것: 소리가 늦게 시작되는 원인(녹화 시�
 | 결정 | 구현 | 확인 |
 |---|---|---|
 | 위치 태그: 기본 켜짐, 끌 수 있게 | 설정 패널에 "Location" 구역과 `Location Tagging` 토글. 저장된 선택을 따르고(없으면 켜짐) 실행 때 강제로 켜지 않음. 권한 문구 변경 | iPhone 11 화면 캡처(`build/validation/QAREL1114/settings_location_about.jpg`). 끈 상태로 찍은 사진에 위치가 없는지는 **미확인** |
-| HUD 지도: 유지하고 선언 추가 | `PrivacyInfo.xcprivacy`에 대략적 위치(연결 안 됨·추적 아님·앱 기능) 선언. 처리방침 본문에는 이미 있음 | 파일 형식 검사만. **App Store Connect 개인정보 항목은 직접 입력 필요** |
+| HUD 지도: 유지, 수집 안 함 (LISTURL1116, 11/16 결정) | `PrivacyInfo.xcprivacy` 수집 데이터 없음. 지도 타일 요청은 처리방침 본문에 설명 | 파일 형식 검사만. 다음 TestFlight 빌드부터 반영 |
 | 법적 고지: 설정 맨 아래 About 한 줄 | `CameraAboutRow` → 버전, 지원 메일, 개인정보 처리방침(앱 안 본문), 오픈소스 고지(`OpenSourceNotices.txt`) | iPhone 11 화면 캡처. 하위 두 화면과 메일 링크는 **미확인** |
 | Calibrate with BOKKI Chart: 그대로 둠 | 변경 없음 | 심사에서 지적될 수 있음(사용자 결정) |
 

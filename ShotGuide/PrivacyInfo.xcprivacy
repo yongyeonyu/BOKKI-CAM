@@ -7,22 +7,9 @@
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
 	<key>NSPrivacyCollectedDataTypes</key>
-	<array>
-		<!-- QAREL1114 (owner decision 11/14): the HUD map requests tiles for the area around the phone from the map
-		     provider (OpenFreeMap). Not linked to the user, not used for tracking. -->
-		<dict>
-			<key>NSPrivacyCollectedDataType</key>
-			<string>NSPrivacyCollectedDataTypeCoarseLocation</string>
-			<key>NSPrivacyCollectedDataTypeLinked</key>
-			<false/>
-			<key>NSPrivacyCollectedDataTypeTracking</key>
-			<false/>
-			<key>NSPrivacyCollectedDataTypePurposes</key>
-			<array>
-				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
-			</array>
-		</dict>
-	</array>
+	<!-- LISTURL1116 (owner decision 11/16): no data is collected. The app sends nothing to Bokkiyaw; the only outside
+	     request is the HUD map asking OpenFreeMap for tiles, served in real time and not kept by us. Replaces QAREL1114. -->
+	<array/>
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
 		<dict>

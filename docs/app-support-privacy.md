@@ -4,7 +4,7 @@ DOCS1024A (2026-10-24): 별도 정적 사이트 저장소 `yyy-cam-support/`를 
 
 NAMEFIX1024A (2026-10-24, 사용자 결정): 원본 사이트의 제목·본문·mailto 제목은 모두 옛 이름 `YYY CAM`이었고, 앱 이름은 `BOKKI CAM`입니다. 사용자가 **`BOKKI CAM`으로 치환**하기로 결정했으므로, 이 문서의 문안은 치환을 반영한 배포용 최종본입니다. 원본 표기와의 차이는 §6에 정리했습니다.
 
-MAILFIX1024A (2026-10-24, 사용자 요청): 문의 메일 주소를 `builday365@gmail.com`에서 **`support@bokkiyaw.com`**으로 전면 교체했습니다(문서 내 7곳, mailto 링크 포함). 방침 5항·영어 Support 절의 "Gmail" 표기도 공식 주소 기준 문구로 바꿨습니다. 교체 위치는 §8에 정리했습니다.
+MAILFIX1024A (2026-10-24, 사용자 요청): 문의 메일 주소를 이전 개인 주소에서 **`support@bokkiyaw.com`**으로 전면 교체했습니다(문서 내 7곳, mailto 링크 포함). 방침 5항·영어 Support 절의 "Gmail" 표기도 공식 주소 기준 문구로 바꿨습니다. 교체 위치는 §8에 정리했습니다.
 
 ## 1. 원본 사이트 구성
 
@@ -17,7 +17,7 @@ MAILFIX1024A (2026-10-24, 사용자 요청): 문의 메일 주소를 `builday365
 | `.openai/hosting.json` | 정적 배포 설정. `"static": {"directory": "dist"}`, `project_id` `appgprj_6ab9294761908191979af86a7bc27ea7` |
 
 - Git: 로컬 저장소, 원격 없음. HEAD `95a8cf1` "Update Site source". 정리 시점 미커밋 변경 3건 = 아이콘 교체, 두 HTML의 `icon.png?v=reflection` 캐시 갱신(본문 문구 변경 없음).
-- 문의처·시행일: 원본 주소 `builday365@gmail.com` → 현재 **`support@bokkiyaw.com`**(MAILFIX1024A). 시행일 2026-09-27.
+- 문의처·시행일: 이전 개인 주소 → 현재 **`support@bokkiyaw.com`**(MAILFIX1024A). 시행일 2026-09-27.
 
 ## 2. 고객지원 FAQ (한국어)
 
@@ -118,7 +118,7 @@ NAMEFIX1024A로 옛 이름 `YYY CAM`을 `BOKKI CAM`으로 바꿨습니다. 원�
 
 ## 8. 메일 주소 교체 — MAILFIX1024A (2026-10-24)
 
-문의 메일 주소를 `builday365@gmail.com` → **`support@bokkiyaw.com`** 으로 바꿨습니다. 문서 안에서 주소가 나오던 곳은 모두 교체했습니다.
+문의 메일 주소를 이전 개인 주소 → **`support@bokkiyaw.com`** 으로 바꿨습니다. 문서 안에서 주소가 나오던 곳은 모두 교체했습니다.
 
 | 위치 | 내용 |
 |---|---|

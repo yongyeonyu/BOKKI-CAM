@@ -108,7 +108,8 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 디자인 토큰 점검 실패(기준선 +68곳, 25개 파일): 출시 뒤 정리. SYSEND1114(시스템이 끝낸 녹화의 화면 처리)는 실제 상황 미확인 [손]: 용량이 가득 찬 폰에서 Cinematic 촬영.
 - [ ] TWOLENS1114: 실제 2렌즈 기종에서 Multi Photo·Merge 확인(기기 없음, 11 Pro에서 `-ShotGuideUITestHideTelephoto`로만 확인). 두 칸 배치에서 광각 칸이 납작하게 잘림. Merge·합성 레이아웃 메뉴가 2렌즈에서 맞는지.
 - [ ] 결정 반영 확인 [손]: Location Tagging을 끈 사진에 위치가 없는지, About의 Privacy Policy·Open-Source Notices·메일 링크, 녹화 중 자동 정지 알림창.
-- [ ] App Store Connect: 개인정보 항목에 대략적 위치(지도 타일) 입력, 지원·개인정보 URL이 `site/` 저장소 페이지인지 확인. 처리방침에 AirPods 녹음·화면 녹화 설명 추가.
+- [ ] LISTURL1116 "수집 안 함"(11/16 결정): App Store Connect 개인정보 항목은 "데이터가 수집되지 않음"으로 게시함. `PrivacyInfo.xcprivacy`의 수집 항목을 비운 것은 다음 TestFlight 빌드에 포함되어야 함(빌드 128에는 대략적 위치 선언이 남아 있음).
+- [ ] 홈페이지(`bokkiyaw-site`, 별도 저장소): 지원·제품 페이지의 "Not yet on the App Store · In internal testing", 처리방침의 "not yet available"·가격 문구를 출시에 맞게. 처리방침에 AirPods 녹음·화면 녹화 설명 추가.
 
 ### Light 효과 (GLOW1114·STAR1114, 사진만)
 - [ ] 실기기 확인 [11][18]: 모드(Off/Glow/Starlight)별 저장본. 세로·가로(왼쪽/오른쪽)·앞카메라에서 Glow 각도 0°/90°가 보는 방향 그대로인지, Starlight 6갈래가 똑바로 서는지. 룩 없음·룩 있음, HEIC·JPEG, 원본 보관 정책, 인물, 연사, Live Photo, Multi Photo 렌즈별·Merge. 명령은 `dv`의 "Light 효과".
