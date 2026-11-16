@@ -18,7 +18,9 @@ import SingleCameraModeRuntime
 final class CaptureEngineV2Host {
     static let shared = CaptureEngineV2Host()
 
-    let isSelected = CaptureEngineSelection.usesEngineV2(arguments: ProcessInfo.processInfo.arguments)
+    /// Review #4: `LaunchArguments.current` is empty in a plain Release build, so a shipping app never takes
+    /// the engine flag from its launch arguments.
+    let isSelected = CaptureEngineSelection.usesEngineV2(arguments: LaunchArguments.current)
     let engine = CaptureEngine(diagnostics: CaptureEngineV2Diagnostics())
     let photoImporter = CameraPhotoLibraryImporter()
     /// The engine currently owns the camera.

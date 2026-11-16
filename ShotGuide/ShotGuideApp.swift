@@ -117,6 +117,8 @@ struct ShotGuideApp: App {
                     BackgroundCompositionCoordinator.resumeForegroundOnlyWork()
                     if guideEditor == nil { guideEditor = GuideEditorView() }
                     presentsCamera = true
+                    // LOCKSAVE1116: Lock Screen captures that could not reach Photos yet are retried on every return.
+                    Task { await lockedCaptureImporter.savePending() }
                     // PSTART1025V #1: separates process start from the point SwiftUI starts
                     // building the camera view. `environment()` carries the same two anchors.
                     if CameraPerformanceProbe.enabled, !recordedFirstActive {

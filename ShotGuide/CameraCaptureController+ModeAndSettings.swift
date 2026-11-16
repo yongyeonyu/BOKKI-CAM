@@ -177,7 +177,10 @@ extension CameraCaptureController {
             // its full reason and planned steps, into the log before it is packaged.
             await Self.recordProcessingQueueSnapshot()
             do {
-                let packageURL = try CameraDiagnostics.shared.makePackage()
+                // Review #2: flushing, reading up to 32 MB and sanitizing it run off the main actor.
+                let packageURL = try await Task.detached(priority: .utility) {
+                    try CameraDiagnostics.shared.makePackage()
+                }.value
                 do {
                     let result = try await Task.detached(priority: .utility) {
                         try ShotGuideDiagnosticsICloudExporter.export(packageURL: packageURL)

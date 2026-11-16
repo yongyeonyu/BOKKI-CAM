@@ -125,3 +125,108 @@ final class DeferredPhotoLibraryWriterTests: XCTestCase {
             pairedVideoData: paired ? Data([4, 5, 6]) : nil, pairedVideoFilename: paired ? "pair.mov" : nil)
     }
 }
+
+// LOCKSAVE1116 (review #1): Lock Screen captures reach Photos and are removed only after a confirmed save.
+// The saver is injected; these tests never touch the user's Photos library or a locked capture session.
+final class LockedCaptureSaveTests: XCTestCase {
+    private enum SaveFailure: Error { case transaction }
+    private actor Recorder {
+        var calls: [(String, LockedCaptureImporter.MediaKind)] = []
+        func add(_ url: URL, _ kind: LockedCaptureImporter.MediaKind) { calls.append((url.lastPathComponent, kind)) }
+    }
+
+    private func makeRoot() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return root
+    }
+
+    func testSavedFilesAreRemovedAndTheReleasedSessionFolderGoes() async throws {
+        let root = try makeRoot()
+        let source = root.appendingPathComponent("system/session-a")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data([1]).write(to: source.appendingPathComponent("locked-1.jpg"))
+        try Data([2]).write(to: source.appendingPathComponent("locked-2.mov"))
+        let pending = root.appendingPathComponent("LockedCaptures")
+        XCTAssertEqual(try LockedCaptureImporter.copySessionMediaCount(from: source, to: pending), 2)
+
+        let recorder = Recorder()
+        let result = try await LockedCaptureImporter.drainPending(root: pending) { url, kind in
+            await recorder.add(url, kind)
+            return .saved("id-\(url.lastPathComponent)")
+        }
+        XCTAssertEqual(result.saved, 2)
+        XCTAssertEqual(result.remaining, 0)
+        let calls = await recorder.calls
+        XCTAssertEqual(calls.map(\.0), ["locked-1.jpg", "locked-2.mov"])
+        XCTAssertEqual(calls.map(\.1), [.photo, .video])
+        let session = pending.appendingPathComponent("session-a")
+        // Not released yet: the folder (with its saved markers) stays, and a fresh copy does not save twice.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: session.path))
+        XCTAssertEqual(try LockedCaptureImporter.pendingMedia(in: session), [])
+        XCTAssertEqual(try LockedCaptureImporter.copySessionMediaCount(from: source, to: pending), 2)
+        XCTAssertEqual(try LockedCaptureImporter.pendingMedia(in: session), [])
+
+        LockedCaptureImporter.markSessionReleased(root: pending, session: "session-a")
+        let second = try await LockedCaptureImporter.drainPending(root: pending) { _, _ in
+            XCTFail("nothing is left to save"); return .accessUnavailable
+        }
+        XCTAssertEqual(second.saved, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: session.path))
+    }
+
+    func testMissingAccessAndFailedSavesKeepTheFiles() async throws {
+        let root = try makeRoot()
+        // A folder an earlier build left behind (no release marker) is adopted.
+        let legacy = root.appendingPathComponent("old-session")
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        let photo = legacy.appendingPathComponent("locked-a.jpg")
+        let video = legacy.appendingPathComponent("locked-b.mov")
+        try Data([1]).write(to: photo)
+        try Data([2]).write(to: video)
+
+        let denied = try await LockedCaptureImporter.drainPending(root: root) { _, _ in .accessUnavailable }
+        XCTAssertEqual(denied.saved, 0)
+        XCTAssertEqual(denied.deferredForAccess, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: video.path))
+
+        let partial = try await LockedCaptureImporter.drainPending(root: root) { url, _ in
+            if url.pathExtension == "mov" { throw SaveFailure.transaction }
+            return .saved("photo-id")
+        }
+        XCTAssertEqual(partial.saved, 1)
+        XCTAssertEqual(partial.failed, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: photo.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: video.path))
+
+        _ = try await LockedCaptureImporter.drainPending(root: root) { _, _ in .saved("video-id") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacy.path))
+    }
+
+    func testLaunchArgumentsAreLoggedOnlyInDevelopmentBuilds() {
+        let logged = CameraDiagnostics.loggedLaunchArguments(["app", "-CaptureEngineV2", "-x"])
+        // The test target does not share the app's compilation conditions, so either form is accepted
+        // here; what matters is that nothing else (for example the executable path) is logged.
+        XCTAssertTrue(logged == "-CaptureEngineV2 -x" || logged == "not_logged", logged)
+    }
+
+    func testDeferredHardwareProbeSurvivesLaterSnapshotRefresh() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Review #3: the launch snapshot no longer waits for the GPU lookup or the storage-write probe.
+        let base = try XCTUnwrap(CameraDiagnostics(baseDirectoryURL: root).runtimeResourceSnapshot)
+        let probe = DeferredHardwareProbe(
+            gpuName: "Apple A13 GPU", gpuRecommendedWorkingSetBytes: 7, measuredStorageWriteBytesPerSecond: 1_000
+        )
+        let applied = probe.applied(to: base.withRuntimeState(
+            availableMemoryBytes: 3, residentMemoryBytes: 1, thermalState: "fair", lowPowerMode: true,
+            memoryPressure: "normal"
+        ))
+        XCTAssertEqual(applied.gpuName, "Apple A13 GPU")
+        XCTAssertEqual(applied.measuredStorageWriteBytesPerSecond, 1_000)
+        XCTAssertEqual(applied.thermalState, "fair")
+        XCTAssertEqual(applied.availableMemoryBytes, 3)
+    }
+}

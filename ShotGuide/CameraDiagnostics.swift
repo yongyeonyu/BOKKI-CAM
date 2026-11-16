@@ -278,11 +278,9 @@ private enum RuntimeResourceProbe {
         let availableMemory = UInt64(max(0, os_proc_available_memory()))
         let storageAttributes = try? fileManager.attributesOfFileSystem(forPath: volumeURL.path)
         let availableStorage = (storageAttributes?[.systemFreeSize] as? NSNumber)?.uint64Value ?? 0
-        let gpu = MTLCreateSystemDefaultDevice()
-        let throughput = measureStorageWrite(
-            in: volumeURL,
-            fileManager: fileManager
-        )
+        // APPOPT1116 (review #3): the GPU lookup and the 1 MB fsync write probe ran on the main thread at every
+        // launch. They now run afterwards on a utility queue (`measureDeferredHardware`), and the snapshot
+        // carries them from then on. Neither feeds the allocation plan, so the plan made here is unchanged.
 
         return RuntimeResourceSnapshot(
             machineIdentifier: machineIdentifier,
@@ -291,10 +289,10 @@ private enum RuntimeResourceProbe {
             physicalMemoryBytes: physicalMemory,
             availableMemoryBytes: availableMemory,
             residentMemoryBytes: residentMemory,
-            gpuName: gpu?.name ?? "unavailable",
-            gpuRecommendedWorkingSetBytes: gpu?.recommendedMaxWorkingSetSize ?? 0,
+            gpuName: "pending",
+            gpuRecommendedWorkingSetBytes: 0,
             availableStorageBytes: availableStorage,
-            measuredStorageWriteBytesPerSecond: throughput,
+            measuredStorageWriteBytesPerSecond: nil,
             thermalState: thermalStateName(processInfo.thermalState),
             lowPowerMode: processInfo.isLowPowerModeEnabled,
             memoryPressure: memoryPressure(
@@ -302,6 +300,16 @@ private enum RuntimeResourceProbe {
                 physicalMemoryBytes: physicalMemory
             ),
             codecs: codecCapabilities()
+        )
+    }
+
+    /// Off the main thread only: GPU identity and a 1 MB synchronised write to the diagnostics volume.
+    static func measureDeferredHardware(volumeURL: URL, fileManager: FileManager) -> DeferredHardwareProbe {
+        let gpu = MTLCreateSystemDefaultDevice()
+        return DeferredHardwareProbe(
+            gpuName: gpu?.name ?? "unavailable",
+            gpuRecommendedWorkingSetBytes: gpu?.recommendedMaxWorkingSetSize ?? 0,
+            measuredStorageWriteBytesPerSecond: measureStorageWrite(in: volumeURL, fileManager: fileManager)
         )
     }
 
@@ -398,6 +406,36 @@ private enum RuntimeResourceProbe {
     }
 }
 
+/// APPOPT1116 (review #3): the launch-time hardware facts measured after `CameraDiagnostics.init`, off main.
+struct DeferredHardwareProbe: Equatable, Sendable {
+    let gpuName: String
+    let gpuRecommendedWorkingSetBytes: UInt64
+    let measuredStorageWriteBytesPerSecond: Double?
+
+    func applied(to snapshot: RuntimeResourceSnapshot) -> RuntimeResourceSnapshot {
+        RuntimeResourceSnapshot(
+            machineIdentifier: snapshot.machineIdentifier,
+            processorCount: snapshot.processorCount,
+            activeProcessorCount: snapshot.activeProcessorCount,
+            physicalMemoryBytes: snapshot.physicalMemoryBytes,
+            availableMemoryBytes: snapshot.availableMemoryBytes,
+            residentMemoryBytes: snapshot.residentMemoryBytes,
+            gpuName: gpuName,
+            gpuRecommendedWorkingSetBytes: gpuRecommendedWorkingSetBytes,
+            availableStorageBytes: snapshot.availableStorageBytes,
+            measuredStorageWriteBytesPerSecond: measuredStorageWriteBytesPerSecond,
+            thermalState: snapshot.thermalState,
+            lowPowerMode: snapshot.lowPowerMode,
+            memoryPressure: snapshot.memoryPressure,
+            cameraHardwareCost: snapshot.cameraHardwareCost,
+            cameraSystemPressureCost: snapshot.cameraSystemPressureCost,
+            droppedFrameCount: snapshot.droppedFrameCount,
+            writerBackPressureCount: snapshot.writerBackPressureCount,
+            codecs: snapshot.codecs
+        )
+    }
+}
+
 /// Privacy-safe, persistent camera diagnostics. It records device and capture
 /// graph metadata only. Captured media paths, user-selected filenames, photo,
 /// video, audio, and user content are never written to the log. App-generated
@@ -413,8 +451,23 @@ final class CameraDiagnostics: @unchecked Sendable {
 
     let sessionIdentifier: String
     let logURL: URL
-    private(set) var runtimeResourceSnapshot: RuntimeResourceSnapshot?
-    private(set) var resourceAllocationPlan: ResourceAllocationPlan?
+    // APPOPT1116 (review #3): the deferred hardware probe writes the snapshot from a utility queue, so both
+    // values are read and written under `lock`. A snapshot stored after the probe keeps the probed fields.
+    private var storedRuntimeResourceSnapshot: RuntimeResourceSnapshot?
+    private var storedResourceAllocationPlan: ResourceAllocationPlan?
+    private var deferredHardwareProbe: DeferredHardwareProbe?
+    private(set) var runtimeResourceSnapshot: RuntimeResourceSnapshot? {
+        get { lock.withLock { storedRuntimeResourceSnapshot } }
+        set {
+            lock.withLock {
+                storedRuntimeResourceSnapshot = newValue.map { deferredHardwareProbe?.applied(to: $0) ?? $0 }
+            }
+        }
+    }
+    private(set) var resourceAllocationPlan: ResourceAllocationPlan? {
+        get { lock.withLock { storedResourceAllocationPlan } }
+        set { lock.withLock { storedResourceAllocationPlan = newValue } }
+    }
 
     private let fileManager: FileManager
     private let appVersion: String
@@ -496,27 +549,49 @@ final class CameraDiagnostics: @unchecked Sendable {
             "physical_memory_bytes": String(ProcessInfo.processInfo.physicalMemory),
             "low_power_mode": String(ProcessInfo.processInfo.isLowPowerModeEnabled),
             "thermal_state": Self.thermalStateName(ProcessInfo.processInfo.thermalState),
-            // LAT6025: a probe run is only interpretable if the log says which fixture it
-            // was launched with. Without this, a run whose `-camera.video.frameRate 60`
-            // never arrived looks identical to one that arrived and was overridden, and
-            // the two need opposite fixes.
-            "launch_arguments": ProcessInfo.processInfo.arguments.dropFirst()
-                .joined(separator: " ")
+            "launch_arguments": Self.loggedLaunchArguments()
         ])
-        var resourceFields = runtimeSnapshot.diagnosticFields
-        resourceFields.merge(allocationPlan.diagnosticFields) { _, new in new }
-        resourceFields["known_device_profile"] = String(resourceProfile != nil)
-        resourceFields["runtime_probe_required"] = String(
-            effectiveProfile.runtimeProbeRequired || resourceProfile == nil
-        )
-        resourceFields["resource_class"] = effectiveProfile.resourceClass
-        record("runtime_resource_snapshot", fields: resourceFields)
+        // APPOPT1116 (review #3): `runtime_resource_snapshot` is written once the deferred GPU and storage-write
+        // probe has finished, so the row still carries every field it had.
+        let knownProfile = resourceProfile != nil
+        let volumeURL = directory
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let probe = RuntimeResourceProbe.measureDeferredHardware(volumeURL: volumeURL, fileManager: .default)
+            self?.applyDeferredHardwareProbe(probe, knownProfile: knownProfile)
+        }
         if let pending = UserDefaults.standard.dictionary(
             forKey: Self.cinematicFocusBreadcrumbKey
         ) as? [String: String] {
             record("previous_cinematic_focus_terminated", fields: pending)
             UserDefaults.standard.removeObject(forKey: Self.cinematicFocusBreadcrumbKey)
         }
+    }
+
+    /// LAT6025: a probe run is only interpretable if the log says which fixture it was launched with.
+    /// Review #4: development and acceptance builds only; a customer's launch arguments are not logged.
+    static func loggedLaunchArguments(_ arguments: [String] = ProcessInfo.processInfo.arguments) -> String {
+        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        arguments.dropFirst().joined(separator: " ")
+        #else
+        "not_logged"
+        #endif
+    }
+
+    func applyDeferredHardwareProbe(_ probe: DeferredHardwareProbe, knownProfile: Bool) {
+        let (snapshot, profile) = lock.withLock { () -> (RuntimeResourceSnapshot?, DeviceResourceProfile) in
+            deferredHardwareProbe = probe
+            storedRuntimeResourceSnapshot = storedRuntimeResourceSnapshot.map(probe.applied)
+            return (storedRuntimeResourceSnapshot, runtimeResourceProfile ?? .unknown)
+        }
+        guard let snapshot else { return }
+        var resourceFields = snapshot.diagnosticFields
+        if let plan = resourceAllocationPlan {
+            resourceFields.merge(plan.diagnosticFields) { _, new in new }
+        }
+        resourceFields["known_device_profile"] = String(knownProfile)
+        resourceFields["runtime_probe_required"] = String(profile.runtimeProbeRequired || !knownProfile)
+        resourceFields["resource_class"] = profile.resourceClass
+        record("runtime_resource_snapshot", fields: resourceFields)
     }
 
     func beginCinematicFocusAttempt(fields: [String: String]) {
@@ -907,7 +982,6 @@ final class CameraDiagnostics: @unchecked Sendable {
 
     func makePackage(now: Date = Date()) throws -> URL {
         record("diagnostics_package_requested")
-        flush()
 
         let packageDirectory = logURL.deletingLastPathComponent()
             .appendingPathComponent("Exports", isDirectory: true)
@@ -916,14 +990,14 @@ final class CameraDiagnostics: @unchecked Sendable {
             "ShotGuideLogs-\(Self.filenameTimestamp(now)).jsonl",
             isDirectory: false
         )
-        // Hold the lock only for the raw read; sanitizing and writing happen outside it so
-        // shouldSample on the capture path is not blocked during an export.
-        let logData: Data? = {
-            lock.lock()
-            defer { lock.unlock() }
+        // Review #2: the read runs on the serial writer, after every queued record and never during a rotation,
+        // instead of under the shared lock that `shouldSample` and the resource snapshot take on capture paths.
+        // Callers run this off the main thread (`exportDiagnostics`).
+        let logData: Data? = writeQueue.sync {
+            closeWriterHandle()
             guard fileManager.fileExists(atPath: logURL.path) else { return nil }
             return try? Data(contentsOf: logURL)
-        }()
+        }
         if let logData {
             try CameraPrivacySanitizer.sanitizedDiagnosticLogData(logData)
                 .write(to: packageURL, options: .atomic)
