@@ -387,13 +387,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                         .onAppear(perform: camera.stop)
                 }
             }
-            .sheet(isPresented: diagnosticsSharePresented) {
-                if let url = camera.diagnosticsShareURL {
-                    DiagnosticsShareFallbackView(url: url) {
-                        camera.dismissDiagnosticsShare()
-                    }
-                }
-            }
             .overlay { settingsPanelOverlay }
             // CALIB1101: the card sits under the top bar so the shutter and modes stay free and
             // the middle of the preview stays visible for aiming at the Checker.
@@ -416,7 +409,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 calibrationRunner.start(camera: camera, token: token)
             }
             .alert("BOKKI CAM", isPresented: errorPresented) {
-                Button(cameraUIString("camera.alert.saveDiagnostics")) { camera.exportDiagnostics() }
                 Button(cameraUIString("camera.alert.ok"), role: .cancel) { camera.lastError = nil }
             } message: {
                 Text(camera.lastError ?? "")
@@ -1218,13 +1210,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         Binding(
             get: { camera.sensorRAWReview != nil },
             set: { if !$0 { camera.dismissSensorRAWReview() } }
-        )
-    }
-
-    private var diagnosticsSharePresented: Binding<Bool> {
-        Binding(
-            get: { camera.diagnosticsShareURL != nil },
-            set: { if !$0 { camera.dismissDiagnosticsShare() } }
         )
     }
 

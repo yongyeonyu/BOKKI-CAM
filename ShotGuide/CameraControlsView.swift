@@ -94,7 +94,6 @@ struct CameraControlsView: View {
     let onPhotoDuringRecording: () -> Void
     let onBurst: () -> Void
     let onQuickTake: () -> Void
-    let onDiagnostics: () -> Void
     /// CALIB1101: opens the BOKKI Chart calibration card.
     let onCalibrate: () -> Void
     let onLUT: () -> Void
@@ -224,7 +223,6 @@ struct CameraControlsView: View {
         onPhotoDuringRecording: @escaping () -> Void = {},
         onBurst: @escaping () -> Void = {},
         onQuickTake: @escaping () -> Void = {},
-        onDiagnostics: @escaping () -> Void = {},
         onCalibrate: @escaping () -> Void = {},
         onLUT: @escaping () -> Void = {},
         lutIsActive: Bool = false,
@@ -297,7 +295,6 @@ struct CameraControlsView: View {
         self.onPhotoDuringRecording = onPhotoDuringRecording
         self.onBurst = onBurst
         self.onQuickTake = onQuickTake
-        self.onDiagnostics = onDiagnostics
         self.onCalibrate = onCalibrate
         self.onLUT = onLUT
         self.lutIsActive = lutIsActive

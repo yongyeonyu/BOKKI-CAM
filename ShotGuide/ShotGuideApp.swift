@@ -60,6 +60,7 @@ struct ShotGuideApp: App {
     @State private var recordedFirstActive = false
 
     init() {
+        ProductDiagnostics.start()   // POSTHOG1116: warnings and errors only, before anything can fail
         CameraLUTRecipeStore.installSaved()   // LUTRECIPE1102: before a queued take can render
         // LUTPIXEL1111 / LUTTONE1111: the high-performance looks, before any look renders (previews, photos, queued takes).
         CameraLUTHighPerformance.setEnabled(LiveLUTPolicy.gradesFormulaPerPixel)

@@ -1,0 +1,11 @@
+// PostHog project token for automatic error logs (see ShotGuide/ProductDiagnostics.swift).
+//
+// The token is never committed. Put it in Config/PostHog.local.xcconfig (gitignored):
+//
+//     POSTHOG_API_KEY = phc_xxxxxxxxxxxxxxxxxxxxxxxx
+//
+// or pass it to xcodebuild: `xcodebuild ... POSTHOG_API_KEY=phc_xxx`.
+// Left empty, the app never starts the PostHog SDK.
+POSTHOG_API_KEY =
+
+#include? "PostHog.local.xcconfig"

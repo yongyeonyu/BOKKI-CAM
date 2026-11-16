@@ -43,18 +43,6 @@
 	<string>BOKKI CAM saves captured photos and videos to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>BOKKI CAM lets you browse photos and videos in your photo library.</string>
-	<key>NSUbiquitousContainers</key>
-	<dict>
-		<key>iCloud.com.taption.shotguide</key>
-		<dict>
-			<key>NSUbiquitousContainerIsDocumentScopePublic</key>
-			<true/>
-			<key>NSUbiquitousContainerName</key>
-			<string>BOKKI CAM</string>
-			<key>NSUbiquitousContainerSupportedFolderLevels</key>
-			<string>Any</string>
-		</dict>
-	</dict>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.taption.shotguide.media-processing</string>
@@ -80,5 +68,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<!-- POSTHOG1116: filled from Config/PostHog.xcconfig; empty keeps PostHog off. -->
+	<key>POSTHOG_API_KEY</key>
+	<string>$(POSTHOG_API_KEY)</string>
 </dict>
 </plist>

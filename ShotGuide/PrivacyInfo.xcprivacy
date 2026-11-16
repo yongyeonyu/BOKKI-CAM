@@ -7,9 +7,31 @@
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
 	<key>NSPrivacyCollectedDataTypes</key>
-	<!-- LISTURL1116 (owner decision 11/16): no data is collected. The app sends nothing to Bokkiyaw; the only outside
-	     request is the HUD map asking OpenFreeMap for tiles, served in real time and not kept by us. Replaces QAREL1114. -->
-	<array/>
+	<!-- POSTHOG1116 (owner decision 11/16, replaces LISTURL1116): when an error occurs, error information (camera/session
+	     settings, error codes) is sent automatically to PostHog (US) to fix the problem. No videos, photos, file names or
+	     personal data; not linked to the user, no tracking. Crashes arrive from MetricKit as type/code/signal only. -->
+	<array>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeCrashData</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeOtherDiagnosticData</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
+		</dict>
+	</array>
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
 		<dict>

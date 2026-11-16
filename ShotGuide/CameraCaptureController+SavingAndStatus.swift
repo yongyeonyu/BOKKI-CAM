@@ -260,57 +260,6 @@ extension CameraCaptureController {
         })
     }
 
-    func monitorDiagnosticsUpload(at url: URL) {
-        diagnosticsUploadTask?.cancel()
-        guard isLifecycleActive else { return }
-        diagnosticsUploadTask = Task.detached(priority: .utility) {
-            var elapsedSeconds = 0
-            for (index, interval) in ShotGuideDiagnosticsICloudExporter.uploadPollIntervals.enumerated() {
-                do {
-                    try await Task.sleep(for: .seconds(interval))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled else { return }
-                elapsedSeconds += interval
-                let status = ShotGuideDiagnosticsICloudExporter.uploadStatus(at: url)
-                CameraDiagnostics.shared.record("diagnostics_icloud_upload_status", fields: [
-                    "filename": url.lastPathComponent,
-                    "is_ubiquitous": String(status.isUbiquitousItem),
-                    "is_uploading": String(status.isUploading),
-                    "is_uploaded": String(status.isUploaded),
-                    "error": status.errorDescription ?? "none",
-                    "phase": status.phase.rawValue,
-                    "terminal": String(status.phase == .uploaded || status.phase == .failed),
-                    "poll_index": String(index + 1),
-                    "elapsed_seconds": String(elapsedSeconds)
-                ])
-                switch status.phase {
-                case .uploaded:
-                    CameraDiagnostics.shared.record("diagnostics_icloud_upload_completed", fields: [
-                        "filename": url.lastPathComponent,
-                        "elapsed_seconds": String(elapsedSeconds)
-                    ])
-                    return
-                case .failed:
-                    CameraDiagnostics.shared.record("diagnostics_icloud_upload_failed", fields: [
-                        "filename": url.lastPathComponent,
-                        "elapsed_seconds": String(elapsedSeconds),
-                        "error": status.errorDescription ?? "unknown"
-                    ])
-                    return
-                case .notUbiquitous, .uploading, .pending:
-                    continue
-                }
-            }
-            CameraDiagnostics.shared.record("diagnostics_icloud_upload_deferred", fields: [
-                "filename": url.lastPathComponent,
-                "elapsed_seconds": String(elapsedSeconds),
-                "reason": "saved_to_icloud_drive_sync_continues"
-            ])
-        }
-    }
-
     func updateSystemCameraContext() {
         let context = ShotGuideCameraContext(
             cameraPosition: settings.position.rawValue,

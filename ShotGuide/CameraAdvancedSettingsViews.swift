@@ -22,42 +22,6 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-struct DiagnosticsShareFallbackView: View {
-    let url: URL
-    let onDismiss: () -> Void
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 22) {
-                Image(systemName: "doc.text.magnifyingglass")
-                    .font(.system(size: 44))
-                Text(cameraUIString("camera.diagnostics.fallbackTitle"))
-                    .font(.headline)
-                    .multilineTextAlignment(.center)
-                Text(cameraUIString("camera.diagnostics.fallbackMessage"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                ShareLink(item: url) {
-                    Label(cameraUIString("camera.diagnostics.share"), systemImage: "square.and.arrow.up")
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                Spacer()
-            }
-            .padding(24)
-            .navigationTitle(cameraUIString("camera.diagnostics.title"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(cameraUIString("camera.action.close"), action: onDismiss)
-                }
-            }
-        }
-        .presentationDetents([.medium])
-    }
-}
-
 struct DualAspectRecordingSettingsView: View {
     let camera: CameraCaptureController
     let onDone: () -> Void

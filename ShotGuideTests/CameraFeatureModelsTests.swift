@@ -2632,46 +2632,6 @@ final class CameraFeatureModelsTests: XCTestCase {
         )
     }
 
-    func testDiagnosticsICloudUploadStatusClassifiesTerminalAndPendingStates() {
-        XCTAssertEqual(
-            ShotGuideDiagnosticsICloudExporter.UploadStatus(
-                isUbiquitousItem: true,
-                isUploading: true,
-                isUploaded: false,
-                errorDescription: nil
-            ).phase,
-            .uploading
-        )
-        XCTAssertEqual(
-            ShotGuideDiagnosticsICloudExporter.UploadStatus(
-                isUbiquitousItem: true,
-                isUploading: false,
-                isUploaded: false,
-                errorDescription: nil
-            ).phase,
-            .pending
-        )
-        XCTAssertEqual(
-            ShotGuideDiagnosticsICloudExporter.UploadStatus(
-                isUbiquitousItem: false,
-                isUploading: false,
-                isUploaded: false,
-                errorDescription: "network"
-            ).phase,
-            .failed
-        )
-        XCTAssertEqual(
-            ShotGuideDiagnosticsICloudExporter.UploadStatus(
-                isUbiquitousItem: true,
-                isUploading: false,
-                isUploaded: true,
-                errorDescription: nil
-            ).phase,
-            .uploaded
-        )
-        XCTAssertEqual(ShotGuideDiagnosticsICloudExporter.uploadPollIntervals, [1, 5, 10, 20, 30, 60])
-    }
-
     func testModeClassification() {
         XCTAssertTrue(CameraMode.photo.isPhotoMode)
         XCTAssertTrue(CameraMode.multiPhoto.isPhotoMode)
@@ -5876,35 +5836,6 @@ final class CameraFeatureModelsTests: XCTestCase {
             accuracy: 0.000_001
         )
         XCTAssertNil(snapshot.embeddingImageMetadata(in: jpeg, codec: .raw))
-    }
-
-    func testDiagnosticsICloudExporterUsesPublicDocumentsFolderAndAvoidsCollisions() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ShotGuideICloudTests-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let packageURL = root.appendingPathComponent("ShotGuideLogs-test.jsonl")
-        try Data("{}\n".utf8).write(to: packageURL)
-        let container = root.appendingPathComponent("iCloudContainer", isDirectory: true)
-        let transfer: ShotGuideDiagnosticsICloudExporter.UbiquityTransfer = { source, destination in
-            try FileManager.default.copyItem(at: source, to: destination)
-        }
-
-        let first = try ShotGuideDiagnosticsICloudExporter.export(
-            packageURL: packageURL,
-            ubiquityContainerURL: container,
-            transferItem: transfer
-        )
-        let second = try ShotGuideDiagnosticsICloudExporter.export(
-            packageURL: packageURL,
-            ubiquityContainerURL: container,
-            transferItem: transfer
-        )
-
-        XCTAssertEqual(first.folderURL.lastPathComponent, "ShotGuideLogs")
-        XCTAssertEqual(first.folderURL.deletingLastPathComponent().lastPathComponent, "Documents")
-        XCTAssertEqual(first.destinationURL.lastPathComponent, "ShotGuideLogs-test.jsonl")
-        XCTAssertEqual(second.destinationURL.lastPathComponent, "ShotGuideLogs-test-2.jsonl")
     }
 
     func testDualCaptureAutomaticQualityPrefersHighestResolutionAtRequestedFPS() {

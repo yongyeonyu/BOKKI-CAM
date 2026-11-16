@@ -207,7 +207,6 @@ final class CameraCaptureController {
     /// REPRIV2-1112: the interval loop's task and its shutter bypass flag.
     @ObservationIgnored var photoIntervalLoop = PhotoIntervalLoopState()
     var isPhotoIntervalRunning = false
-    var diagnosticsShareURL: URL?
     private(set) var locationTaggingStatus = "Location tag off"
     var rideLocation: RideLocationSnapshot?
     var rideTrack: [RideCoordinate] = []
@@ -678,7 +677,6 @@ final class CameraCaptureController {
     var lastThermalWarningState: String?
     @ObservationIgnored var pendingVideoSaveTask: Task<Void, Never>?
     @ObservationIgnored var recentVideoThumbnailTask: Task<Void, Never>?
-    @ObservationIgnored var diagnosticsUploadTask: Task<Void, Never>?
     var priorityProcessingTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var deferredControlTask: Task<Void, Never>?
     @ObservationIgnored var sensorShutdownBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -1595,7 +1593,6 @@ final class CameraCaptureController {
         recordingStartCoordinator.cancel()
         pendingVideoSaveTask?.cancel()
         recentVideoThumbnailTask?.cancel()
-        diagnosticsUploadTask?.cancel()
         deferredControlTask?.cancel()
         recordingTimer?.invalidate()
         photoLibrarySync.stop()

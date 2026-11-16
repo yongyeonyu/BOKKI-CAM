@@ -21,3 +21,6 @@ private_keys/
 *.p8
 *.p12
 *.mobileprovision
+
+# PostHog project token for local and release builds (see Config/PostHog.xcconfig).
+/Config/PostHog.local.xcconfig

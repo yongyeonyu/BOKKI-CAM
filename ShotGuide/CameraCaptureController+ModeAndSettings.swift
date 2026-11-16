@@ -165,58 +165,6 @@ extension CameraCaptureController {
         }
     }
 
-    func exportDiagnostics() {
-        diagnosticsExportStatus = "Preparing diagnostic logs."
-        CameraDiagnostics.shared.record("diagnostics_export_requested", fields: [
-            "mode": settings.mode.rawValue,
-            "access_state": String(describing: accessState)
-        ])
-        Task { [weak self] in
-            guard let self else { return }
-            // QUELOG1031: the queue list shows failures the log never carried. Write every item, with
-            // its full reason and planned steps, into the log before it is packaged.
-            await Self.recordProcessingQueueSnapshot()
-            do {
-                // Review #2: flushing, reading up to 32 MB and sanitizing it run off the main actor.
-                let packageURL = try await Task.detached(priority: .utility) {
-                    try CameraDiagnostics.shared.makePackage()
-                }.value
-                do {
-                    let result = try await Task.detached(priority: .utility) {
-                        try ShotGuideDiagnosticsICloudExporter.export(packageURL: packageURL)
-                    }.value
-                    diagnosticsShareURL = nil
-                    publishDiagnosticsStatus("The BOKKI CAM diagnostic logs were saved to iCloud Drive. Syncing now.")
-                    CameraDiagnostics.shared.record("diagnostics_icloud_export_queued", fields: [
-                        "filename": result.destinationURL.lastPathComponent,
-                        "folder": ShotGuideDiagnosticsICloudExporter.folderName,
-                        "container": ShotGuideDiagnosticsICloudExporter.containerIdentifier
-                    ])
-                    CameraDiagnostics.shared.record("diagnostics_icloud_save_completed", fields: [
-                        "filename": result.destinationURL.lastPathComponent,
-                        "folder": ShotGuideDiagnosticsICloudExporter.folderName
-                    ])
-                    monitorDiagnosticsUpload(at: result.destinationURL)
-                } catch {
-                    diagnosticsShareURL = packageURL
-                    publishDiagnosticsStatus("iCloud Drive is not available, so the local share sheet was opened.")
-                    CameraDiagnostics.shared.record(
-                        error: error,
-                        event: "diagnostics_icloud_export_failed",
-                        fields: ["local_package": packageURL.lastPathComponent]
-                    )
-                }
-            } catch {
-                diagnosticsExportStatus = nil
-                publishError(error)
-            }
-        }
-    }
-
-    func dismissDiagnosticsShare() {
-        diagnosticsShareURL = nil
-    }
-
     func handleAudioWaveformSnapshots(_ snapshots: [AudioWaveformSnapshot]) {
         if settings.mode == .video,
            !Self.audioWaveformsMatchVideoCamera(snapshots, position: settings.position) {

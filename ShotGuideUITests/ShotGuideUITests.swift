@@ -12821,8 +12821,6 @@ final class ShotGuideUITests: XCTestCase {
             reason: "recording_media_waveform_and_cleanup_verified_\(Int(requestedDuration))_seconds"
         )
 
-        let diagnostics = app.buttons["button.camera.export_diagnostics"]
-        if diagnostics.waitForExistence(timeout: 5) { diagnostics.tap() }
     }
 
     func testALLTMP0002OriginalFirstVideoPhotosReadback() throws {

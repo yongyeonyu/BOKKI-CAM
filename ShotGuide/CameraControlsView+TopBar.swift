@@ -808,13 +808,6 @@ extension CameraControlsView {
                 // are removed at the user's request (Color Style also crashed on
                 // tap and the color-tint feature is non-essential).
 
-                actionButton(
-                    title: cameraUIString("camera.diagnostics.save"),
-                    symbol: "icloud.and.arrow.up",
-                    action: onDiagnostics
-                )
-                .accessibilityIdentifier("button.camera.export_diagnostics")
-
                 HStack {
                     Text("Version")
                     Spacer()

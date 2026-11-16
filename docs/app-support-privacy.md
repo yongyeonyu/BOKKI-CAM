@@ -29,8 +29,8 @@ MAILFIX1024A (2026-10-24, 사용자 요청): 문의 메일 주소를 이전 개�
    사진 앱의 최근 항목과 BOKKI CAM의 저장 상태를 확인해 주세요. 사진 접근 권한과 기기 저장 공간도 확인해 주세요. 처리 중이거나 저장에 실패한 항목이 있으면 앱의 Current Status에서 상태를 확인하고 제공되는 재시도를 사용해 주세요. 아직 저장되지 않은 항목이 있다면 앱을 삭제하지 마세요.
 3. **멀티카메라나 일부 촬영 옵션이 없어요.**
    렌즈 조합, 해상도, 프레임률 및 멀티카메라 기능은 기기와 선택한 촬영 모드에 따라 달라집니다. 앱에서 지원되는 조합을 선택해 주세요.
-4. **진단 로그는 어떻게 보내나요?**
-   지원 담당자의 안내에 따라 앱의 진단 로그 내보내기를 사용할 수 있습니다. iCloud Drive를 사용할 수 있으면 사용자 계정의 iCloud Drive에 저장하며, 사용할 수 없으면 공유 화면이 표시됩니다. 보내기 전에 내용을 확인하고 필요한 파일만 이메일에 첨부해 주세요.
+4. **오류가 나면 따로 로그를 보내야 하나요?**
+   아니요. 앱에서 오류가 발생하면 문제 해결을 위해 오류 정보(카메라/세션 설정, 오류 코드 등)가 PostHog(미국)로 자동 전송됩니다. 영상, 파일명, 개인정보는 포함되지 않습니다. 문의하실 때는 오류 화면에 표시되는 Support code를 함께 알려 주세요.
 5. **구매 및 환불은 어디서 확인하나요?**
    App Store 구매는 Apple이 처리합니다. 구매 내역 및 환불 요청은 [Apple 문제 신고](https://reportaproblem.apple.com/)에서 확인하실 수 있습니다. 환불 가능 여부는 Apple이 결정합니다.
 
@@ -43,7 +43,7 @@ MAILFIX1024A (2026-10-24, 사용자 요청): 문의 메일 주소를 이전 개�
 - **Camera and microphone access** — Check BOKKI CAM permissions in Settings → Privacy & Security. Managed devices may restrict access through an administrator policy.
 - **Photos and videos** — Check the Photos app, available storage, photo permissions, and the app's save status. For pending or failed processing, check Current Status and use available retry controls. Do not delete the app while unsaved captures remain.
 - **Supported capture options** — Available lenses, resolutions, frame rates, and multi-camera combinations depend on your device and capture mode.
-- **Diagnostics and purchases** — Diagnostic export saves a file to your iCloud Drive when available, or opens sharing. Review files before emailing them to support. Apple handles App Store billing and refund requests.
+- **Diagnostics and purchases** — When an error occurs, error information (camera and session settings, error codes) is sent automatically to PostHog (USA) so the problem can be fixed. Videos, photos, file names and personal information are not included. When you contact support, include the Support code shown with the error. Apple handles App Store billing and refund requests.
 - **Contact us** — Email support@bokkiyaw.com with your device model, iOS version, app version, and the steps that led to the issue. Please do not include passwords or sensitive photos.
 
 ## 4. 개인정보처리방침 (한국어, 시행일 2026-11-14)
@@ -62,11 +62,11 @@ MAILFIX1024A (2026-10-24, 사용자 요청): 문의 메일 주소를 이전 개�
 
 **3. 지도와 외부 서비스** — 지도 기능은 OpenFreeMap 등 앱에 포함된 지도 소스를 요청할 수 있습니다. 요청에는 지도 영역을 나타내는 타일 주소와 일반적인 네트워크 정보(IP 주소 등)가 서비스 제공자에게 전달될 수 있습니다. 자세한 내용은 [OpenFreeMap 개인정보처리방침](https://openfreemap.org/privacy/)을 참고하세요. Apple의 사진·iCloud·App Store 서비스에는 [Apple 개인정보처리방침](https://www.apple.com/legal/privacy/)이 적용됩니다.
 
-**4. 진단 로그** — 앱은 문제 진단을 위해 기기 모델, 운영체제·앱 버전, 촬영 설정, 성능 수치, 오류 및 이벤트 시각 등의 로그를 기기에 저장합니다. 로그는 용량에 따라 순환 관리됩니다. 사용자가 진단 내보내기를 실행하면 사용자 계정의 iCloud Drive에 파일을 저장하거나 시스템 공유 화면을 엽니다. 내보내기만으로 개발자에게 이메일이 전송되지는 않습니다. 로그를 지원팀에 제공하기 전 내용을 확인해 주세요.
+**4. 진단 로그와 오류 정보** — 앱은 문제 진단을 위해 기기 모델, 운영체제·앱 버전, 촬영 설정, 성능 수치, 오류 및 이벤트 시각 등의 로그를 기기에 저장하며, 로그는 용량에 따라 순환 관리됩니다. 앱에서 오류가 발생하면 문제 해결을 위해 오류 정보(카메라/세션 설정, 오류 코드 등)가 PostHog(미국)로 자동 전송됩니다. 영상, 파일명, 개인정보는 포함되지 않습니다. 전송되는 정보는 사용자와 연결되지 않으며 추적이나 광고에 쓰이지 않습니다. 오류 정보는 [PostHog 개인정보처리방침](https://posthog.com/privacy)에 따라 처리됩니다.
 
 **5. 고객지원과 웹사이트** — 이메일 문의 시 발신 이메일 주소, 문의 내용과 사용자가 첨부한 파일을 문의 처리에 사용합니다. 문의는 공식 문의 주소(support@bokkiyaw.com)로 접수되며, 해당 메일 서비스 제공자를 통해 처리됩니다. 웹사이트에는 광고 추적기나 별도 방문 분석 스크립트를 넣지 않았습니다. 호스팅 및 이메일 서비스 제공자는 요청 처리와 보안을 위해 IP 주소, 접속 시각 및 메시지 전송 정보를 처리할 수 있습니다.
 
-**6. 보관·삭제 및 선택권** — 앱 내부의 임시 파일과 로그는 앱의 저장 관리와 iOS의 관리 대상입니다. 앱을 삭제해도 이미 사진 보관함이나 iCloud Drive에 저장한 파일은 남을 수 있으므로 각 서비스에서 직접 관리해 주세요. 지원팀에 보낸 이메일이나 첨부파일의 열람·정정·삭제 요청은 문의처로 보내실 수 있습니다. 지원 기록은 문의 해결 및 필요한 후속 대응 기간 동안 보관하며, 법적 보관 의무가 있는 경우를 제외하고 더 이상 필요하지 않으면 삭제합니다.
+**6. 보관·삭제 및 선택권** — 앱 내부의 임시 파일과 로그는 앱의 저장 관리와 iOS의 관리 대상입니다. 앱을 삭제해도 이미 사진 보관함이나 파일 앱에 저장한 파일은 남을 수 있으므로 각 앱에서 직접 관리해 주세요. 지원팀에 보낸 이메일이나 첨부파일의 열람·정정·삭제 요청은 문의처로 보내실 수 있습니다. 지원 기록은 문의 해결 및 필요한 후속 대응 기간 동안 보관하며, 법적 보관 의무가 있는 경우를 제외하고 더 이상 필요하지 않으면 삭제합니다.
 
 **7. 제공·보호 및 변경** — 개인정보를 판매하거나 광고 프로파일링에 사용하지 않습니다. 사용자가 선택한 공유, 요청한 고객지원 처리, 서비스 제공에 필요한 처리 또는 법률상 요구되는 경우를 제외하고 개인정보를 제3자에게 제공하지 않습니다. 처리 방식이 바뀌면 이 페이지의 방침과 시행일을 갱신합니다. 문의 및 권리 행사: support@bokkiyaw.com.
 
@@ -77,9 +77,9 @@ This policy covers the BOKKI CAM app and its support website. Contact the BOKKI 
 - **Capture and on-device processing** — Camera and microphone access enable capture. Photo-library access enables saving and browsing media. Capture and image processing take place on your device; the app does not automatically upload captures to a developer server. Apple Photos, iCloud and device backups may sync files according to your settings.
 - **Optional permissions** — Location may power the capture HUD, speed, maps and capture geotags. Location Tagging is on by default and can be turned off in the app's settings. Shared geotagged files can reveal location. Motion sensors support orientation and horizon features. Manage permissions in iOS Settings; disabling a permission may limit the associated feature.
 - **Maps and service providers** — Map features may request tiles from sources including OpenFreeMap. Tile requests can disclose the requested map area and ordinary connection information, including your IP address, to the provider. See the OpenFreeMap policy. Apple services are governed by Apple's privacy policy.
-- **Diagnostics** — The app stores local diagnostic logs such as device model, OS and app versions, capture settings, performance, errors and event times. Logs rotate based on size. When you choose diagnostic export, a file is saved to your iCloud Drive if available, or a system sharing interface opens. Exporting does not itself email the developer. Review files before sharing them.
+- **Diagnostics** — The app stores diagnostic logs on your device (device model, OS and app versions, capture settings, performance, errors and event times); they rotate based on size. When an error occurs, error information (camera and session settings, error codes) is sent automatically to PostHog (USA) so the problem can be fixed. Videos, photos, file names and personal information are not included. This information is not linked to you and is not used for tracking or advertising; PostHog processes it under its privacy policy.
 - **Support and this website** — Email support uses your sender address, message and any files you choose to attach to handle your request. Support mail is received at our official address (support@bokkiyaw.com) and processed by the email service provider. This website has no added advertising trackers or analytics scripts. Hosting and email providers may process connection and security information such as IP addresses, timestamps and message delivery data.
-- **Retention and your choices** — Local temporary files and logs are managed by the app and iOS. Deleting the app may leave exported files in Photos or iCloud Drive; manage those files in their respective services. You may request access, correction or deletion of support messages and attachments by emailing us. We retain support correspondence while needed to resolve your request and related follow-up, and delete it when no longer needed unless retention is required by law.
+- **Retention and your choices** — Local temporary files and logs are managed by the app and iOS. Deleting the app may leave saved files in Photos or Files; manage those files there. You may request access, correction or deletion of support messages and attachments by emailing us. We retain support correspondence while needed to resolve your request and related follow-up, and delete it when no longer needed unless retention is required by law.
 - **Sharing and changes** — We do not sell personal information or use it for advertising profiling. Information is shared only through your chosen sharing actions, requested support, necessary service processing, or legal requirements. We update this page and its effective date when practices change. Contact: support@bokkiyaw.com.
 
 ## 6. 이름 치환 기록과 기존 사이트 갱신 시 확인할 것

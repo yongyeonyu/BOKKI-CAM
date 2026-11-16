@@ -1380,17 +1380,6 @@
         }
       }
     },
-    "camera.alert.saveDiagnostics": {
-      "extractionState": "stale",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save Diagnostics"
-          }
-        }
-      }
-    },
     "camera.analysis.focusPeaking": {
       "extractionState": "stale",
       "localizations": {
@@ -1946,61 +1935,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Teleprompter settings"
-          }
-        }
-      }
-    },
-    "camera.diagnostics.fallbackMessage": {
-      "extractionState": "stale",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use the button below to save diagnostics to iCloud Drive or another location."
-          }
-        }
-      }
-    },
-    "camera.diagnostics.fallbackTitle": {
-      "extractionState": "stale",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Direct iCloud Drive upload is unavailable."
-          }
-        }
-      }
-    },
-    "camera.diagnostics.save": {
-      "extractionState": "stale",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save diagnostic log to iCloud"
-          }
-        }
-      }
-    },
-    "camera.diagnostics.share": {
-      "extractionState": "stale",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Share Diagnostics"
-          }
-        }
-      }
-    },
-    "camera.diagnostics.title": {
-      "extractionState": "stale",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Diagnostics"
           }
         }
       }

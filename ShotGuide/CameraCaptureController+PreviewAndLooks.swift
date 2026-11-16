@@ -1294,8 +1294,6 @@ extension CameraCaptureController {
         stopPhotoInterval(reason: "background")
         // OMNMX1015A: iCloud itself owns the transfer; optional progress polling
         // must not keep running after the camera leaves the foreground.
-        diagnosticsUploadTask?.cancel()
-        diagnosticsUploadTask = nil
         persistModeProfile()
         performanceTask?.cancel()
         let shutdownBackgroundGeneration = beginSensorShutdownBackgroundTask()

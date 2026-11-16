@@ -637,6 +637,10 @@ final class CameraDiagnostics: @unchecked Sendable {
     }
 
     func record(_ event: String, fields: [String: String] = [:]) {
+        record(event, fields: fields, isError: false)
+    }
+
+    private func record(_ event: String, fields: [String: String], isError: Bool) {
         LiteSignposts.diagnosticEvent(event)
         console.info("\(event, privacy: .public)")
         var versionedFields = ["app_version": appVersion, "build_number": buildNumber,
@@ -644,6 +648,8 @@ final class CameraDiagnostics: @unchecked Sendable {
             "diagnostic_schema": "2",
             "log_host_seconds": String(CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())))]
         versionedFields.merge(fields) { _, supplied in supplied }
+        // POSTHOG1116: warnings and errors also go to PostHog Logs, filtered there (ProductDiagnostics).
+        ProductDiagnostics.report(event: event, fields: versionedFields, isError: isError)
         let date = Date()
         // MODSPD2901: sanitize, encode and append on one serial writer with a
         // kept-open handle so capture/frame threads never wait on file I/O.
@@ -810,7 +816,7 @@ final class CameraDiagnostics: @unchecked Sendable {
             underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError
         }
 
-        record(event, fields: details)
+        record(event, fields: details, isError: true)
     }
 
     func recordRuntimeCaptureMetrics(
@@ -992,7 +998,7 @@ final class CameraDiagnostics: @unchecked Sendable {
         )
         // Review #2: the read runs on the serial writer, after every queued record and never during a rotation,
         // instead of under the shared lock that `shouldSample` and the resource snapshot take on capture paths.
-        // Callers run this off the main thread (`exportDiagnostics`).
+        // Callers run this off the main thread.
         let logData: Data? = writeQueue.sync {
             closeWriterHandle()
             guard fileManager.fileExists(atPath: logURL.path) else { return nil }
@@ -1096,155 +1102,5 @@ final class CameraDiagnostics: @unchecked Sendable {
             }
         }
         return result == KERN_SUCCESS ? UInt64(info.resident_size) : 0
-    }
-}
-
-enum ShotGuideDiagnosticsICloudExporter {
-    static let containerIdentifier = "iCloud.com.taption.shotguide"
-    static let folderName = "ShotGuideLogs"
-    static let uploadPollIntervals = [1, 5, 10, 20, 30, 60]
-
-    typealias UbiquityTransfer = (_ sourceURL: URL, _ destinationURL: URL) throws -> Void
-
-    struct ExportResult: Equatable, Sendable {
-        let packageURL: URL
-        let destinationURL: URL
-        let folderURL: URL
-    }
-
-    struct UploadStatus: Equatable, Sendable {
-        let isUbiquitousItem: Bool
-        let isUploading: Bool
-        let isUploaded: Bool
-        let errorDescription: String?
-
-        var phase: UploadPhase {
-            if errorDescription != nil { return .failed }
-            if isUploaded { return .uploaded }
-            if isUploading { return .uploading }
-            return isUbiquitousItem ? .pending : .notUbiquitous
-        }
-    }
-
-    enum UploadPhase: String, Equatable, Sendable {
-        case notUbiquitous
-        case uploading
-        case uploaded
-        case pending
-        case failed
-    }
-
-    enum ExportError: LocalizedError {
-        case iCloudUnavailable
-
-        var errorDescription: String? {
-            "iCloud Drive is not available. Check iCloud Drive and BOKKI CAM access on this device."
-        }
-    }
-
-    static func export(
-        packageURL: URL,
-        fileManager: FileManager = .default,
-        ubiquityContainerURL: URL? = nil,
-        stagingDirectoryURL: URL? = nil,
-        transferItem: UbiquityTransfer? = nil
-    ) throws -> ExportResult {
-        let containerURL: URL
-        if let ubiquityContainerURL {
-            containerURL = ubiquityContainerURL
-        } else if let resolved = fileManager.url(forUbiquityContainerIdentifier: containerIdentifier) {
-            containerURL = resolved
-        } else {
-            throw ExportError.iCloudUnavailable
-        }
-
-        let folderURL = containerURL
-            .appendingPathComponent("Documents", isDirectory: true)
-            .appendingPathComponent(folderName, isDirectory: true)
-        try fileManager.createDirectory(at: folderURL, withIntermediateDirectories: true)
-        let destinationURL = availableDestinationURL(
-            named: packageURL.lastPathComponent,
-            in: folderURL,
-            fileManager: fileManager
-        )
-
-        if let transferItem {
-            try transferItem(packageURL, destinationURL)
-        } else {
-            let stagingDirectory = stagingDirectoryURL
-                ?? packageURL.deletingLastPathComponent()
-                    .appendingPathComponent("PendingUploads", isDirectory: true)
-            try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
-            let stagingURL = stagingDirectory.appendingPathComponent(
-                ".icloud-upload-\(UUID().uuidString)-\(packageURL.lastPathComponent)",
-                isDirectory: false
-            )
-            try fileManager.copyItem(at: packageURL, to: stagingURL)
-            do {
-                try fileManager.setUbiquitous(
-                    true,
-                    itemAt: stagingURL,
-                    destinationURL: destinationURL
-                )
-            } catch {
-                CameraDiagnostics.shared.record(
-                    error: error,
-                    event: "diagnostics_icloud_export_failed",
-                    fields: ["staging_path": stagingURL.path]
-                )
-                try? fileManager.removeItem(at: stagingURL)
-                throw error
-            }
-        }
-
-        return ExportResult(
-            packageURL: packageURL,
-            destinationURL: destinationURL,
-            folderURL: folderURL
-        )
-    }
-
-    static func uploadStatus(at url: URL) -> UploadStatus {
-        do {
-            let values = try url.resourceValues(forKeys: [
-                .isUbiquitousItemKey,
-                .ubiquitousItemIsUploadingKey,
-                .ubiquitousItemIsUploadedKey,
-                .ubiquitousItemUploadingErrorKey
-            ])
-            return UploadStatus(
-                isUbiquitousItem: values.isUbiquitousItem ?? false,
-                isUploading: values.ubiquitousItemIsUploading ?? false,
-                isUploaded: values.ubiquitousItemIsUploaded ?? false,
-                errorDescription: values.ubiquitousItemUploadingError?.localizedDescription
-            )
-        } catch {
-            return UploadStatus(
-                isUbiquitousItem: false,
-                isUploading: false,
-                isUploaded: false,
-                errorDescription: error.localizedDescription
-            )
-        }
-    }
-
-    private static func availableDestinationURL(
-        named filename: String,
-        in directory: URL,
-        fileManager: FileManager
-    ) -> URL {
-        let source = URL(fileURLWithPath: filename)
-        let stem = source.deletingPathExtension().lastPathComponent
-        let extensionName = source.pathExtension
-        var candidate = directory.appendingPathComponent(filename, isDirectory: false)
-        var suffix = 2
-        while fileManager.fileExists(atPath: candidate.path) {
-            let nextName = extensionName.isEmpty
-                ? "\(stem)-\(suffix)"
-                : "\(stem)-\(suffix).\(extensionName)"
-            candidate = directory.appendingPathComponent(nextName, isDirectory: false)
-            suffix += 1
-        }
-        return candidate
     }
 }

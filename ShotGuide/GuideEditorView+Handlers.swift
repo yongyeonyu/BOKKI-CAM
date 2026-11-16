@@ -182,7 +182,6 @@ extension GuideEditorView {
             onPhotoDuringRecording: camera.capturePhotoDuringRecording,
             onBurst: { camera.captureBurst() },
             onQuickTake: camera.startQuickTake,
-            onDiagnostics: camera.exportDiagnostics,
             onCalibrate: {
                 controlsExpanded = false
                 closeSettingsPanels()
