@@ -320,7 +320,11 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 if phase != .active { endWaveformEditing(reason: "scene_inactive") }
                 switch phase {
                 case .active:
-                    camera.resumePreview()
+                    // REVIEW1117-UI: the album and the full-screen reviews released the camera on
+                    // purpose; their onDismiss resumes it. Returning to the app must not restart it behind them.
+                    if !showingRecentCapture, camera.sensorRAWReview == nil, camera.portraitDepthReview == nil {
+                        camera.resumePreview()
+                    }
                 case .background:
                     actionCaptureRequest.cancel()
                     camera.suspendForBackground()
