@@ -69,12 +69,19 @@ protocol HorizonLockMediaSink: AnyObject, Sendable {
     /// AUDIT1113: after `finish`, true when audio was requested but none arrived, so the saved
     /// movie is silent by circumstance (readback must not demand an audio track).
     var finishedWithoutAudio: Bool { get }
+    /// RECFAIL1116: called at most once, from a media queue, when the sink stops accepting media while the
+    /// take is still running, so the take can be stopped there and the part already written kept.
+    func setFailureHandler(_ handler: (@Sendable (Error) -> Void)?)
+    /// RECFAIL1116: after `finish`, why the movie ends before the stop (the mid-take failure), or nil.
+    var endedEarlyFailureDescription: String? { get }
 }
 
 extension HorizonLockMediaSink {
     var didApplyFinalAspectCrop: Bool { false }
     var videoTimelineOriginSeconds: Double? { nil }
     var finishedWithoutAudio: Bool { false }
+    func setFailureHandler(_ handler: (@Sendable (Error) -> Void)?) { _ = handler }
+    var endedEarlyFailureDescription: String? { nil }
 }
 
 
@@ -108,4 +115,7 @@ final class HorizonCompanionMediaSink: HorizonLockMediaSink, @unchecked Sendable
     var didApplyFinalAspectCrop: Bool { primary.didApplyFinalAspectCrop }
     var videoTimelineOriginSeconds: Double? { primary.videoTimelineOriginSeconds }
     var finishedWithoutAudio: Bool { primary.finishedWithoutAudio }
+    /// RECFAIL1116: only the leveled primary ends the take; a failed companion is reported at stop.
+    func setFailureHandler(_ handler: (@Sendable (Error) -> Void)?) { primary.setFailureHandler(handler) }
+    var endedEarlyFailureDescription: String? { primary.endedEarlyFailureDescription }
 }

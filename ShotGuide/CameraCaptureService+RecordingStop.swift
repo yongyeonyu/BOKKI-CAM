@@ -120,10 +120,30 @@ extension CameraCaptureService {
                 }
             }
             do {
-                let rawURL = try await recorder.finish()
+                // RECFAIL1116: a Horizon take whose leveled writer failed keeps its untouched original as the take
+                // (the Horizon copy is marked failed), the way Cinematic keeps its original when its copy fails.
+                var takeSink: HorizonLockMediaSink = recorder
+                var horizonCopyError: String?
+                let rawURL: URL
+                do {
+                    rawURL = try await recorder.finish()
+                } catch {
+                    guard let pair = recorder as? HorizonCompanionMediaSink, !(error is CancellationError),
+                          recordingLifecycleGeneration == recorderGeneration else { throw error }
+                    CameraDiagnostics.shared.record(error: error, event: "horizon_leveled_copy_failed", fields: [
+                        "audit": "RECFAIL1116"])
+                    do {
+                        rawURL = try await pair.companion.finish()
+                    } catch let companionError {
+                        CameraDiagnostics.shared.record(error: companionError, event: "horizon_original_companion_failed")
+                        throw error
+                    }
+                    takeSink = pair.companion
+                    horizonCopyError = error.localizedDescription
+                }
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
-                airPodsVideoOrigin = recorder.videoTimelineOriginSeconds.flatMap(audioHostSeconds)
-                let url = recorder.didApplyFinalAspectCrop
+                airPodsVideoOrigin = takeSink.videoTimelineOriginSeconds.flatMap(audioHostSeconds)
+                let url = takeSink.didApplyFinalAspectCrop
                     ? rawURL
                     : await Self.videoAspectCropKeepingOriginal(
                         at: rawURL,
@@ -132,14 +152,35 @@ extension CameraCaptureService {
                     )
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 // AUDIT1113 (A4): a take whose audio never arrived is a saved, silent take.
-                let savedWithoutAudio = recorder.finishedWithoutAudio
-                var metadata = try await Self.validateRecordingTrackReadback(
-                    at: url,
-                    expectsAudio: RecordingMicrophonePolicy.readbackRequiresAudio(
-                        plan: recordingAudioPlan,
-                        modeExpectsAudio: settings.includeAudio && recordingMovieCarriesCaptureAudio && !savedWithoutAudio)
-                )
+                let savedWithoutAudio = takeSink.finishedWithoutAudio
+                let expectsAudio = RecordingMicrophonePolicy.readbackRequiresAudio(
+                    plan: recordingAudioPlan,
+                    modeExpectsAudio: settings.includeAudio && recordingMovieCarriesCaptureAudio && !savedWithoutAudio)
+                var metadata: [String: String]
+                do {
+                    metadata = try await Self.validateRecordingTrackReadback(at: url, expectsAudio: expectsAudio)
+                } catch {
+                    guard !(error is CancellationError),
+                          recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
+                    // RECFAIL1116: the same rule as the movie-output path (REVTOP1027): a failed readback
+                    // describes a degraded movie, not a missing one, so the footage is kept and saved.
+                    let reason = String(describing: error)
+                    CameraDiagnostics.shared.record("recording_readback_failed_footage_kept", fields: [
+                        "mode": settings.mode.rawValue,
+                        "file_extension": url.pathExtension.lowercased(),
+                        "expects_audio": String(expectsAudio),
+                        "transport": "writer",
+                        "reason": reason
+                    ])
+                    metadata = ["recordingReadbackFailure": reason]
+                }
                 guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
+                if let endedEarly = takeSink.endedEarlyFailureDescription {
+                    metadata["recordingEndedEarlyByWriterFailure"] = endedEarly
+                }
+                if let horizonCopyError {
+                    metadata["horizonCopyError"] = horizonCopyError
+                }
                 if savedWithoutAudio {
                     metadata["recordingSavedWithoutAudio"] = "true"
                 }
@@ -151,14 +192,14 @@ extension CameraCaptureService {
                 metadata["horizonLockMode"] = settings.horizonLockMode.rawValue
                 metadata["horizonLockPerFrame"] = String(settings.horizonLockMode.isEnabled)
                 if !settings.horizonLockMode.isEnabled { metadata["videoCaptureTransport"] = "shared_video_data" }
-                let primarySink = (recorder as? HorizonCompanionMediaSink)?.primary ?? recorder
-                if let buffered = primarySink as? BufferedMovieMediaSink {
+                let pacingSink = (takeSink as? HorizonCompanionMediaSink)?.primary ?? takeSink
+                if let buffered = pacingSink as? BufferedMovieMediaSink {
                     metadata.merge(buffered.completedPacingMetadata) { _, value in value }
                 }
                 // HZORIG1031: the untouched original becomes the take's file and the leveled movie its
                 // Horizon derivative, the same shape Cinematic already hands to deferred processing.
                 var originalCompanion: URL?
-                if let pair = recorder as? HorizonCompanionMediaSink {
+                if let pair = recorder as? HorizonCompanionMediaSink, horizonCopyError == nil {
                     do {
                         let rawOriginal = try await pair.companion.finish()
                         originalCompanion = pair.companion.didApplyFinalAspectCrop
@@ -174,7 +215,7 @@ extension CameraCaptureService {
                     guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 }
                 if originalCompanion != nil { metadata["horizonOriginalCompanion"] = "true" }
-                if let liveLUTCounts {
+                if let liveLUTCounts, horizonCopyError == nil {
                     // A take with any graded frame is marked baked: grading it again would double the
                     // look on those frames. Missed frames (render failures) are reported, not hidden.
                     metadata["lutLiveGradedFrames"] = String(liveLUTCounts.graded)
@@ -272,7 +313,15 @@ extension CameraCaptureService {
                 throw error
             }
         }
-        guard movieOutput.isRecording else { throw CaptureError.notRecording }
+        // RECFAIL1116: an interruption can end the movie output just before this stop. Its `didFinish` is then
+        // still on the way (the delegate and URL are set, the file exists): wait for it like a normal stop
+        // instead of reporting "not recording" and leaving the finished movie behind.
+        let finishAlreadyPending = !movieOutput.isRecording
+            && movieDelegate != nil
+            && movieStartContinuation == nil
+            && stopTimedOutRecordingURL == nil
+            && recordingURL.map { FileManager.default.fileExists(atPath: $0.path) } == true
+        guard movieOutput.isRecording || finishAlreadyPending else { throw CaptureError.notRecording }
         let shouldSave = recordingSettings?.saveToPhotos == true
         // AUDIT1113 (C3): a take planned silent (microphone declined) never requires an audio track.
         let expectsAudio = RecordingMicrophonePolicy.readbackRequiresAudio(
@@ -309,7 +358,12 @@ extension CameraCaptureService {
                     await self?.movieRecordingStopTimedOut(generation: stopGeneration)
                 }
                 recordMovieFrameRateReadback(for: stoppedSettings, phase: "before_stop")
-                movieOutput.stopRecording()
+                if finishAlreadyPending {
+                    CameraDiagnostics.shared.record("recording_stop_joined_pending_finish", fields: [
+                        "audit": "RECFAIL1116", "mode": stoppedSettings.mode.rawValue])
+                } else {
+                    movieOutput.stopRecording()
+                }
             }
         } catch {
             guard recordingLifecycleGeneration == stopGeneration else {
@@ -416,6 +470,12 @@ extension CameraCaptureService {
                     var derivative: URL?
                     do {
                         let rendered = try await recorder.finish()
+                        // RECFAIL1116: a derivative cut short by a mid-take writer failure is not the Horizon
+                        // copy of this take; the Cinematic original keeps the whole take.
+                        if let endedEarly = recorder.endedEarlyFailureDescription {
+                            try? FileManager.default.removeItem(at: rendered)
+                            throw HorizonLockRecorderError.writer(endedEarly)
+                        }
                         if let direct = recorder as? HorizonLockRecorder {
                             airPodsCorrectedVideoOrigin = direct.readback.videoTimelineOriginSeconds.flatMap(audioHostSeconds)
                         }
@@ -851,6 +911,35 @@ extension CameraCaptureService {
         )
     }
 
+    func setRecordingWriterFailureObserver(_ observer: (@Sendable (String) -> Void)?) {
+        recordingWriterFailureObserver = observer
+    }
+
+    /// RECFAIL1116: hands the take's writer a one-shot failure callback that reaches the screen.
+    func installRecordingWriterFailureHandler() {
+        guard let sink = horizonLockRecorder else { return }
+        let sinkID = ObjectIdentifier(sink)
+        sink.setFailureHandler { [weak self] error in
+            Task { await self?.handleRecordingWriterFailure(error, sinkID: sinkID) }
+        }
+    }
+
+    /// RECFAIL1116: the writer stopped accepting media mid-take. Only a writer that is the take (not the
+    /// Cinematic derivative, whose original keeps recording) stops the recording.
+    func handleRecordingWriterFailure(_ error: Error, sinkID: ObjectIdentifier) {
+        guard let sink = horizonLockRecorder, ObjectIdentifier(sink) == sinkID,
+              let settings = recordingSettings, settings.mode != .cinematic,
+              lifecycle != .processing else {
+            CameraDiagnostics.shared.record(error: error, event: "recording_writer_failure_not_take", fields: [
+                "audit": "RECFAIL1116"])
+            return
+        }
+        CameraDiagnostics.shared.record(error: error, event: "recording_writer_failed_mid_take", fields: [
+            "audit": "RECFAIL1116", "mode": settings.mode.rawValue,
+            "observer": String(recordingWriterFailureObserver != nil)])
+        recordingWriterFailureObserver?(error.localizedDescription)
+    }
+
     func pauseRecording() throws {
         if let horizonLockRecorder {
             horizonLockRecorder.setPaused(true)
@@ -858,7 +947,7 @@ extension CameraCaptureService {
             lifecycle = .paused
             return
         }
-        guard recordingSettings?.mode != .timeLapse else {
+        guard recordingSettings?.mode != .timeLapse, timeLapseRecorder == nil else {
             throw CaptureError.unsupported("Time-lapse paused")
         }
         guard movieOutput.isRecording else { throw CaptureError.notRecording }

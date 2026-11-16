@@ -230,6 +230,10 @@ extension CameraCaptureController {
             if let message = native.metadata["cinematicHorizonError"] {
                 publishDiagnosticsStatus("Cinematic original preserved. Horizon copy failed: " + message)
                 correctionFailureReason = message
+            } else if let message = native.metadata["horizonCopyError"] {
+                // RECFAIL1116: the leveled writer failed; the untouched original is the take.
+                publishDiagnosticsStatus("Original preserved. Horizon copy failed: " + message)
+                correctionFailureReason = message
             }
             originals = [staged.url]
             if native.mode == .cinematic || native.metadata["horizonOriginalCompanion"] == "true",

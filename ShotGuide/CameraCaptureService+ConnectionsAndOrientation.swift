@@ -1321,7 +1321,11 @@ extension CameraCaptureService {
     }
 
     func finishRecording(url: URL?, error: Error?, generation: UInt64) {
-        guard recordingLifecycleGeneration == generation else { return }
+        guard recordingLifecycleGeneration == generation else {
+            // RECFAIL1116: a take whose graph was reset before its movie finished is saved, not dropped.
+            finishOrphanedMovieTake(url: url, error: error, generation: generation)
+            return
+        }
         if movieStartContinuation != nil {
             let startError = error.map {
                 CaptureError.captureFailed($0.localizedDescription)

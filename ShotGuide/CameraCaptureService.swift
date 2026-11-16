@@ -160,7 +160,14 @@ actor CameraCaptureService {
     /// The auto-exposure ceiling before night lengthened it, kept per format.
     var nightExposureBaseline: (format: AVCaptureDevice.Format, duration: CMTime)?
     var horizonLowLightRelaxed = false
-    var horizonLockRecorder: HorizonLockMediaSink?
+    var horizonLockRecorder: HorizonLockMediaSink? {
+        // RECFAIL1116: every take's writer reports a mid-take failure to the screen.
+        didSet { if horizonLockRecorder !== oldValue { installRecordingWriterFailureHandler() } }
+    }
+    /// RECFAIL1116: told when the take's writer stops accepting media; the screen stops and saves the take.
+    var recordingWriterFailureObserver: (@Sendable (String) -> Void)?
+    /// RECFAIL1116: movie-output takes whose `didFinish` was still due when `reset()` retired their generation.
+    var orphanedMovieTakes: [UInt64: OrphanedMovieTake] = [:]
     /// STAMP1101: the place line for the next photo, set by the controller per shot.
     var photoStampPlaceName: String?
 

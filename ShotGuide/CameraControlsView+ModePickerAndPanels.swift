@@ -569,17 +569,24 @@ extension CameraControlsView {
         // HUDREC1009: empty control space lets through HUD widget editing.
     }
 
+    private var recordsVideoTimeLapse: Bool {
+        settings.singleCameraMode == .video && settings.timeLapseIntervalSeconds > 0 && !settings.usesMultiCamSession
+    }
+
     private var bottomBar: some View {
         ZStack {
             if isRecording && mode != .timeLapse {
                 HStack {
-                    Button(action: onPauseRecording) {
-                        Image(systemName: isRecordingPaused ? "play.fill" : "pause.fill")
-                            .font(.title2.weight(.semibold))
-                            .frame(width: 52, height: 52)
-                            .background(.black.opacity(0.42), in: Circle())
+                    // RECFAIL1116: a Video time-lapse take (frame interval set) cannot pause; no pause button.
+                    if !recordsVideoTimeLapse {
+                        Button(action: onPauseRecording) {
+                            Image(systemName: isRecordingPaused ? "play.fill" : "pause.fill")
+                                .font(.title2.weight(.semibold))
+                                .frame(width: 52, height: 52)
+                                .background(.black.opacity(0.42), in: Circle())
+                        }
+                        .accessibilityLabel(isRecordingPaused ? cameraUIString("camera.recording.resume") : cameraUIString("camera.recording.pause"))
                     }
-                    .accessibilityLabel(isRecordingPaused ? cameraUIString("camera.recording.resume") : cameraUIString("camera.recording.pause"))
 
                     Spacer(minLength: 0)
 

@@ -881,6 +881,7 @@ extension CameraCaptureService {
     /// transition. The next `start` rebuilds every connection on the actor's
     /// serialized executor, so an old renderer cannot keep receiving frames.
     func reset() {
+        stageOrphanedMovieTakeForReset()
         recordingLifecycleGeneration &+= 1
         zoomOperationGeneration &+= 1
         horizonLowLightTask?.cancel()
@@ -968,6 +969,68 @@ extension CameraCaptureService {
         configuredCaptureFrameRate = 0
         isConfigured = false
         lifecycle = .idle
+    }
+
+    /// RECFAIL1116: a movie-output take still finishing when the graph is reset (a stop that failed or timed
+    /// out and was forced down) keeps its delegate and URL under its own generation, so the late `didFinish`
+    /// saves it as the stop-timeout notice promises instead of being dropped as a stale callback.
+    private func stageOrphanedMovieTakeForReset() {
+        guard let url = recordingURL, let delegate = movieDelegate,
+              movieOutput.isRecording || stopTimedOutRecordingURL != nil
+                || FileManager.default.fileExists(atPath: url.path) else { return }
+        let generation = recordingLifecycleGeneration
+        orphanedMovieTakes[generation] = OrphanedMovieTake(
+            url: url, delegate: delegate,
+            saveToPhotos: (recordingSettings?.saveToPhotos ?? true) || savesSystemEndedTake,
+            metadataSnapshot: recordingMetadataSnapshot)
+        stopTimedOutRecordingURL = nil
+        CameraDiagnostics.shared.record("recording_handed_off_for_graph_reset", fields: [
+            "audit": "RECFAIL1116", "movie_output_recording": String(movieOutput.isRecording)])
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(120))
+            await self?.forgetOrphanedMovieTake(generation: generation)
+        }
+    }
+
+    private func forgetOrphanedMovieTake(generation: UInt64) {
+        guard let take = orphanedMovieTakes.removeValue(forKey: generation) else { return }
+        CameraDiagnostics.shared.record("recording_handoff_finish_never_arrived", fields: [
+            "audit": "RECFAIL1116", "file_exists": String(FileManager.default.fileExists(atPath: take.url.path))])
+    }
+
+    /// RECFAIL1116: the late `didFinish` of a take handed off by `reset()`. A cleanly finished movie goes to
+    /// Photos like an unsolicited finish (UNSOL1019); a movie that finished with an error keeps its bytes
+    /// under the recovery name. Nothing is deleted.
+    func finishOrphanedMovieTake(url: URL?, error: Error?, generation: UInt64) {
+        guard let take = orphanedMovieTakes.removeValue(forKey: generation) else { return }
+        let fileURL = take.url
+        _ = url
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            CameraDiagnostics.shared.record("recording_handoff_finished_without_file", fields: ["audit": "RECFAIL1116"])
+            return
+        }
+        guard error == nil else {
+            let preserved = CaptureCallbackDeadline.preservedIncompleteOutput(at: fileURL)
+            if preserved != nil { try? FileManager.default.removeItem(at: fileURL) }
+            CameraDiagnostics.shared.record("recording_handoff_preserved_for_recovery", fields: [
+                "audit": "RECFAIL1116", "recovery_file": preserved?.lastPathComponent ?? "none",
+                "error": error.map { String(describing: $0) } ?? "none"])
+            return
+        }
+        CameraDiagnostics.shared.record("recording_handoff_finished", fields: [
+            "audit": "RECFAIL1116", "save_to_photos": String(take.saveToPhotos)])
+        guard take.saveToPhotos else { return }
+        let snapshot = take.metadataSnapshot
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.saveVideoToLibrary(fileURL, metadataSnapshot: snapshot)
+                CameraDiagnostics.shared.record("recording_handoff_saved", fields: ["audit": "RECFAIL1116"])
+            } catch {
+                // The file stays in app storage; nothing is deleted on a failed save.
+                CameraDiagnostics.shared.record(error: error, event: "recording_handoff_save_failed")
+            }
+        }
     }
 
     /// The output a take with these settings is written from, and so the one whose connection carries its
@@ -1453,4 +1516,14 @@ extension CameraCaptureService {
             videoFormatSelection: formatSelection
         )
     }
+}
+
+
+/// RECFAIL1116: a movie-output take handed off by `CameraCaptureService.reset()` until its late `didFinish`.
+struct OrphanedMovieTake {
+    let url: URL
+    /// Kept alive until the movie output's callback arrives.
+    let delegate: MovieRecordingDelegate
+    let saveToPhotos: Bool
+    let metadataSnapshot: CaptureMetadataSnapshot?
 }

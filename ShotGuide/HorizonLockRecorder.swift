@@ -80,6 +80,9 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     private var lastVideoOutputSeconds: Double?
     private var pendingVideo: [CMSampleBuffer] = []
     private var pendingVideoBytes = 0
+    /// RECFAIL1116: queued samples per pixel buffer. A held (repeated) frame shares its pixel buffer with the
+    /// copy before it, so its bytes are counted once, not once per copy.
+    private var pendingVideoBufferUses: [ObjectIdentifier: Int] = [:]
     private let maximumPendingVideoBytes: Int
     private let maximumPendingVideoCount = 12
     private var pendingAudio: [PendingAudio] = []
@@ -90,6 +93,10 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     private var droppedVideoFrames = 0
     private var droppedAudioSamples = 0
     private var failure: Error?
+    /// RECFAIL1116: the failure that stopped accepting media while the take was running, once it was reported
+    /// to a failure handler (whose owner stops the take there). Unreported failures still fail `finish`.
+    private var midTakeFailure: Error?
+    private var failureHandler: (@Sendable (Error) -> Void)?
     private var paused = false
     private var didFinish = false
     private var writerAppliedFinalAspectCrop = false
@@ -186,13 +193,22 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
                 throw HorizonLockRecorderError.invalidSample
             }
             flushPendingVideo()
-            let bytes = Self.retainedVideoBytes(retimed)
+            let bufferID = Self.pixelBufferID(retimed)
+            let isHeldCopy = bufferID.map { pendingVideoBufferUses[$0] != nil } ?? false
+            let bytes = isHeldCopy ? 0 : Self.retainedVideoBytes(retimed)
             guard pendingVideo.count < maximumPendingVideoCount,
                   bytes <= maximumPendingVideoBytes - pendingVideoBytes else {
+                // RECFAIL1116: a held copy of a picture already queued is dropped during a short encoder
+                // stall (the picture before it stays on screen); only a new picture over the bound fails.
+                if isHeldCopy {
+                    droppedVideoFrames += 1
+                    return
+                }
                 throw HorizonLockRecorderError.writer("Horizon video writer backlog exceeded its bounded memory; take retained.")
             }
             pendingVideo.append(retimed)
             pendingVideoBytes += bytes
+            if let bufferID { pendingVideoBufferUses[bufferID, default: 0] += 1 }
             lastVideoOutputSeconds = outputSeconds
             updateAcceptedSourceEnd(
                 sourceSeconds + max(0, CMTimeGetSeconds(CMSampleBufferGetDuration(sampleBuffer)))
@@ -200,7 +216,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             flushPendingVideo()
             flushPendingAudio()
         } catch {
-            failure = error
+            recordFailure(error)
         }
     }
 
@@ -244,8 +260,34 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
                 droppedAudioSamples += 1
             }
         } catch {
-            failure = error
+            recordFailure(error)
         }
+    }
+
+    func setFailureHandler(_ handler: (@Sendable (Error) -> Void)?) {
+        lock.withLock { failureHandler = handler }
+    }
+
+    var endedEarlyFailureDescription: String? {
+        lock.withLock { midTakeFailure?.localizedDescription }
+    }
+
+    /// RECFAIL1116: keeps the first failure and, while the take is running, reports it once so the take is
+    /// stopped there instead of running on silently until the user's stop. Called with `lock` held.
+    private func recordFailure(_ error: Error) {
+        guard failure == nil else { return }
+        failure = error
+        guard !didFinish else { return }
+        CameraDiagnostics.shared.record(error: error, event: "horizon_lock_writer_failed_mid_take", fields: [
+            "audit": "RECFAIL1116",
+            "written_video_frames": String(writtenVideoFrames),
+            "writer_status": writer.map { String($0.status.rawValue) } ?? "none",
+            "reported": String(failureHandler != nil)
+        ])
+        guard let handler = failureHandler else { return }
+        failureHandler = nil
+        midTakeFailure = error
+        DispatchQueue.global(qos: .userInitiated).async { handler(error) }
     }
 
     func setPaused(_ paused: Bool) {
@@ -274,6 +316,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         audioInput = nil
         pendingVideo.removeAll()
         pendingVideoBytes = 0
+        pendingVideoBufferUses.removeAll()
         pendingAudio.removeAll()
         lock.unlock()
         writer?.cancelWriting()
@@ -289,6 +332,12 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
                 return .failure(HorizonLockRecorderError.alreadyFinished)
             }
             didFinish = true
+            // RECFAIL1116: a take stopped by a mid-take failure keeps what the healthy writer already
+            // holds: media stopped at the failure, so the movie simply ends there.
+            if failure != nil, midTakeFailure != nil, writer?.status == .writing,
+               writtenVideoFrames + pendingVideo.count > 0 {
+                failure = nil
+            }
             flushPendingVideo()
             flushPendingAudio()
             if let failure { return .failure(failure) }
@@ -677,11 +726,11 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         guard let input = videoInput else { return }
         while !pendingVideo.isEmpty, input.isReadyForMoreMediaData {
             let sample = pendingVideo.removeFirst()
-            pendingVideoBytes -= Self.retainedVideoBytes(sample)
+            releasePendingVideoBytes(of: sample)
             guard input.append(sample) else {
-                failure = HorizonLockRecorderError.writer(
+                recordFailure(HorizonLockRecorderError.writer(
                     writer?.error?.localizedDescription ?? "Horizon Lock video could not be appended."
-                )
+                ))
                 return
             }
             writtenVideoFrames += 1
@@ -702,7 +751,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
                 try appendAudioSample(pending.sampleBuffer, sourceSeconds: pending.sourceSeconds,
                                       queuesWhenNotReady: false)
             } catch {
-                failure = error
+                recordFailure(error)
                 return
             }
             if writtenAudioSamples == before { return }
@@ -794,8 +843,28 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             audioInput = nil
             pendingVideo.removeAll()
             pendingVideoBytes = 0
+            pendingVideoBufferUses.removeAll()
             pendingAudio.removeAll()
             return retained
+        }
+    }
+
+    private static func pixelBufferID(_ sample: CMSampleBuffer) -> ObjectIdentifier? {
+        CMSampleBufferGetImageBuffer(sample).map { ObjectIdentifier($0) }
+    }
+
+    /// RECFAIL1116: a pixel buffer's bytes leave the backlog with its last queued copy.
+    private func releasePendingVideoBytes(of sample: CMSampleBuffer) {
+        guard let id = Self.pixelBufferID(sample) else {
+            pendingVideoBytes -= Self.retainedVideoBytes(sample)
+            return
+        }
+        let uses = (pendingVideoBufferUses[id] ?? 1) - 1
+        if uses > 0 {
+            pendingVideoBufferUses[id] = uses
+        } else {
+            pendingVideoBufferUses[id] = nil
+            pendingVideoBytes -= Self.retainedVideoBytes(sample)
         }
     }
 
@@ -887,6 +956,10 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
     private var peakVideo = 0
     private var cancelled = false
     private var failure: Error?
+    private var finishing = false
+    private var failureHandler: (@Sendable (Error) -> Void)?
+    /// RECFAIL1116: the failure reached a handler whose owner stopped the take there.
+    private var failureReported = false
     private var pacing: RegularVideoFramePacing?
     private let minimumSourceSeconds: Double?
     private var lastVideo: CMSampleBuffer?
@@ -934,7 +1007,7 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
         lock.withLock {
             guard !cancelled, failure == nil else { return false }
             guard video ? pendingVideo < maximumVideoBuffers : pendingAudio < 96 else {
-                failure = HorizonLockRecorderError.writer("Shared movie encoder backlog exceeded its bounded buffers.")
+                recordFailure(HorizonLockRecorderError.writer("Shared movie encoder backlog exceeded its bounded buffers."))
                 return false
             }
             if video { pendingVideo += 1; peakVideo = max(peakVideo, pendingVideo) }
@@ -945,6 +1018,28 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
 
     private func release(video: Bool) {
         lock.withLock { if video { pendingVideo -= 1 } else { pendingAudio -= 1 } }
+    }
+
+    /// RECFAIL1116: keeps the first failure and reports it once while the take runs. Called with `lock` held.
+    private func recordFailure(_ error: Error) {
+        guard failure == nil else { return }
+        failure = error
+        guard !finishing, !cancelled else { return }
+        CameraDiagnostics.shared.record(error: error, event: "shared_movie_failed_mid_take", fields: [
+            "audit": "RECFAIL1116", "peak_video_buffers": String(peakVideo)])
+        guard let handler = failureHandler else { return }
+        failureHandler = nil
+        failureReported = true
+        DispatchQueue.global(qos: .userInitiated).async { handler(error) }
+    }
+
+    func setFailureHandler(_ handler: (@Sendable (Error) -> Void)?) {
+        lock.withLock { failureHandler = handler }
+        recorder.setFailureHandler(handler)
+    }
+
+    var endedEarlyFailureDescription: String? {
+        lock.withLock { failureReported ? failure?.localizedDescription : nil } ?? recorder.endedEarlyFailureDescription
     }
 
     func appendVideo(_ sampleBuffer: CMSampleBuffer) {
@@ -998,10 +1093,12 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
     }
 
     func finish() async throws -> URL {
+        lock.withLock { finishing = true }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             queue.async { continuation.resume() }
         }
         let state = lock.withLock { (failure, cancelled, peakVideo, droppedVideoFrames, dropReasons) }
+        let failureWasReported = lock.withLock { failureReported }
         CameraDiagnostics.shared.record("shared_movie_encoder_queue_drained", fields: [
             "peak_video_buffers": String(state.2), "buffer_limit": String(maximumVideoBuffers),
             "failed": String(state.0 != nil),
@@ -1010,10 +1107,23 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
             "dropped_video_frames": String(state.3),
             "drop_reasons": Self.describeDropReasons(state.4)])
         guard !state.1 else { throw HorizonLockRecorderError.alreadyFinished }
+        if let error = state.0, failureWasReported {
+            // RECFAIL1116: the failure was reported when it happened and the take was stopped there, so the
+            // media admitted before it is the whole take: finish it as the take. The writer's own error wins
+            // when it cannot finish (its bytes are then kept under the recovery name, AUDIT1113).
+            do {
+                let finished = try await recorder.finish()
+                CameraDiagnostics.shared.record("shared_movie_finished_after_mid_take_failure", fields: [
+                    "audit": "RECFAIL1116", "reason": error.localizedDescription])
+                return finished
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "shared_movie_finish_after_failure_failed")
+                throw error
+            }
+        }
         if let error = state.0 {
-            // RVWAP1015A: finish the already-admitted media for local recovery.
-            // The queue error still wins, so a truncated take is never published.
-            // AUDIT1113: the complete movie moves to the recovery name that adoption looks for.
+            // RVWAP1015A: no owner stopped the take at this failure, so it stays a failed take: the admitted
+            // media is finished for local recovery under the name adoption looks for (AUDIT1113).
             if let finished = try? await recorder.finish(),
                CaptureCallbackDeadline.preservedIncompleteOutput(at: finished) != nil {
                 try? FileManager.default.removeItem(at: finished)
@@ -1054,7 +1164,7 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
         self.pacing = pacing
         switch plan {
         case .invalid:
-            lock.withLock { failure = HorizonLockRecorderError.writer("Shared movie source gap exceeds its pacing limit.") }
+            lock.withLock { recordFailure(HorizonLockRecorderError.writer("Shared movie source gap exceeds its pacing limit.")) }
         case .resume(let gapSeconds, let current):
             // AUDIT1113 (A4): a pause longer than the pacing limit (camera stalled, still shutter, thermal
             // throttle) stays a gap in the movie instead of failing the whole take; audio is untouched.
@@ -1094,7 +1204,7 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
         var copy: CMSampleBuffer?
         guard CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: sample,
             sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleBufferOut: &copy) == noErr else {
-            lock.withLock { failure = HorizonLockRecorderError.invalidSample }
+            lock.withLock { recordFailure(HorizonLockRecorderError.invalidSample) }
             return nil
         }
         return copy

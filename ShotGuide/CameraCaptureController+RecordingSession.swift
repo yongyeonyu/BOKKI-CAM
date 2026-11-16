@@ -120,7 +120,8 @@ extension CameraCaptureController {
         if let recordingFinalizeTask { return recordingFinalizeTask }
         let stopRequestedAt = Self.currentHostTimeSeconds
         CameraDiagnostics.shared.record("recording_stop_requested", fields: ["mode": settings.mode.rawValue])
-        let recordingMode = settings.mode
+        // RECFAIL1116: Quick Take records Video while the screen stays in Photo; the take is a Video take.
+        let recordingMode: CameraMode = isQuickTake ? .video : settings.mode
         let recordingUsesMultiCam = settings.usesMultiCamSession
         let recordingUsesScreenCapture = self.recordingUsesScreenCapture
         let permitsAutomaticDenoiseCopy = SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
@@ -276,6 +277,12 @@ extension CameraCaptureController {
 
     func startRecordingTimer() {
         recordingTimer?.invalidate()
+        // RECFAIL1116: the single-camera writer reports a mid-take failure; the take stops and saves there.
+        Task { [weak self] in
+            await self?.captureService.setRecordingWriterFailureObserver { [weak self] message in
+                Task { @MainActor [weak self] in self?.stopRecordingAfterWriterFailure(message) }
+            }
+        }
         var lastStorageCheck = ProcessInfo.processInfo.systemUptime
         recordingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -303,6 +310,18 @@ extension CameraCaptureController {
         }
         #endif
         return RecordingStoragePolicy.freeBytes()
+    }
+
+    /// RECFAIL1116: the take's writer stopped accepting media. Stop through the normal path with the Photos save
+    /// deferred, so the part already written is finished and kept, and say so with the usual alert.
+    func stopRecordingAfterWriterFailure(_ message: String) {
+        guard isRecording, recordingFinalizeTask == nil else { return }
+        CameraDiagnostics.shared.record("recording_stopped_writer_failed", fields: [
+            "mode": settings.mode.rawValue, "reason": message,
+            "elapsed_seconds": String(format: "%.1f", recordingDuration), "audit": "RECFAIL1116"
+        ])
+        lastError = "Recording stopped because the video could not be written. The part already recorded is saved."
+        _ = stopRecording(deferPhotoLibrarySave: true)
     }
 
     /// STORAGE1114: stops a running take while there is still room to close and save its file.
@@ -1134,12 +1153,20 @@ extension CameraCaptureController {
             "orientation": cameraOrientationState.interfaceOrientation.rawValue,
             "rotationAngle": String(cameraOrientationState.videoRotationAngle)
         ]
+        // COLORREF1118: the calibration of the look selected now, written unapplied into the capture
+        // (the original's pixels carry no correction). Apple ProRAW and regional looks have none.
+        let regional = supportsRegionalLUT && activeRegionalLUT?.hasEffect == true
+        let rawStill = settings.photoCodec == .raw && mediaFields["captureType"] != "video"
+        let colorReference = rawStill || regional
+            ? nil
+            : CaptureMetadataSnapshot.colorReference(forLUTID: currentLUTSelectionSnapshot().item?.id)
         return CaptureMetadataSnapshot.current(
             capturedAt: capturedAt,
             location: settings.locationTaggingEnabled
                 ? locationService.snapshot(at: capturedAt)
                 : nil,
-            mediaFields: commonFields.merging(mediaFields) { _, new in new }
+            mediaFields: commonFields.merging(mediaFields) { _, new in new },
+            colorReference: colorReference
         )
     }
 

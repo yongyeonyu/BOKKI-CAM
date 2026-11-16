@@ -1067,3 +1067,90 @@ extension HorizonLockRecorderTests {
         XCTAssertTrue(recorder.finished)
     }
 }
+
+// RECFAIL1116: a mid-take writer failure is reported once and, when reported, the admitted part is the take.
+extension HorizonLockRecorderTests {
+    func testRECFAIL1116ReportedBufferedFailureFinishesAdmittedPartAsTake() async throws {
+        let pixels = try makePixelBuffer(width: 64, height: 64)
+        let sample = try makeVideoSample(pixelBuffer: pixels, presentationTimeStamp: .zero)
+        let recorder = OISBlockedRecorder()
+        let sink = try BufferedMovieMediaSink(recorder: recorder, format: try XCTUnwrap(CMSampleBufferGetFormatDescription(sample)),
+            width: 64, height: 64, maximumVideoBuffers: 2)
+        let reports = RECFAIL1116FailureReports()
+        let reported = expectation(description: "failure reported")
+        sink.setFailureHandler { error in
+            reports.add(error.localizedDescription)
+            reported.fulfill()
+        }
+        sink.appendVideo(sample)
+        XCTAssertEqual(recorder.started.wait(timeout: .now() + 2), .success)
+        sink.appendVideo(sample)
+        sink.appendVideo(sample)
+        sink.appendVideo(sample)
+        await fulfillment(of: [reported], timeout: 2)
+        recorder.release.signal()
+        let url = try await sink.finish()
+        XCTAssertEqual(url.lastPathComponent, "OISAU1014A-test-only.mov")
+        XCTAssertEqual(reports.messages.count, 1, "the failure is reported once")
+        XCTAssertTrue(reports.messages.first?.contains("bounded buffers") == true)
+        XCTAssertTrue(sink.endedEarlyFailureDescription?.contains("bounded buffers") == true)
+        XCTAssertTrue(recorder.finished)
+        XCTAssertFalse(recorder.cancelled)
+    }
+
+    func testRECFAIL1116UnreportedBufferedFailureHasNoEndedEarlyReason() async throws {
+        let pixels = try makePixelBuffer(width: 64, height: 64)
+        let sample = try makeVideoSample(pixelBuffer: pixels, presentationTimeStamp: .zero)
+        let recorder = OISBlockedRecorder()
+        let sink = try BufferedMovieMediaSink(recorder: recorder, format: try XCTUnwrap(CMSampleBufferGetFormatDescription(sample)),
+            width: 64, height: 64, maximumVideoBuffers: 1)
+        sink.appendVideo(sample)
+        XCTAssertEqual(recorder.started.wait(timeout: .now() + 2), .success)
+        sink.appendVideo(sample)
+        recorder.release.signal()
+        XCTAssertNil(sink.endedEarlyFailureDescription)
+        do { _ = try await sink.finish(); XCTFail("An unreported failure still fails the take") }
+        catch { XCTAssertTrue(error.localizedDescription.contains("bounded buffers")) }
+    }
+
+    func testRECFAIL1116HorizonCompanionReportsOnlyPrimaryFailures() {
+        let primary = RECFAIL1116HandlerSink()
+        let companion = RECFAIL1116HandlerSink()
+        let pair = HorizonCompanionMediaSink(primary: primary, companion: companion)
+        pair.setFailureHandler { _ in }
+        XCTAssertTrue(primary.hasHandler)
+        XCTAssertFalse(companion.hasHandler, "a failed original companion must not stop the leveled take")
+    }
+
+    func testRECFAIL1116RecorderWithoutReportKeepsBudgetFailure() async throws {
+        // The unreported path is unchanged: an over-budget first picture still fails the take.
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let recorder = try HorizonLockRecorder(outputURL: directory.appendingPathComponent("unreported.mov"),
+            videoSettings: [AVVideoCodecKey: AVVideoCodecType.h264], metadata: [],
+            includeAudio: false, maximumPendingVideoBytes: 1)
+        recorder.appendVideo(try makeVideoSample(pixelBuffer: try makePixelBuffer(width: 160, height: 120),
+                                                 presentationTimeStamp: .zero))
+        XCTAssertNil(recorder.endedEarlyFailureDescription)
+        do { _ = try await recorder.finish(); XCTFail("over-budget picture") } catch {}
+    }
+}
+
+private final class RECFAIL1116FailureReports: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+    var messages: [String] { lock.withLock { values } }
+    func add(_ message: String) { lock.withLock { values.append(message) } }
+}
+
+private final class RECFAIL1116HandlerSink: HorizonLockMediaSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: (@Sendable (Error) -> Void)?
+    var hasHandler: Bool { lock.withLock { handler != nil } }
+    func appendVideo(_ sampleBuffer: CMSampleBuffer) {}
+    func appendAudio(_ sampleBuffer: CMSampleBuffer, routeID: String) {}
+    func setPaused(_ paused: Bool) {}
+    func finish() async throws -> URL { FileManager.default.temporaryDirectory }
+    func cancel() {}
+    func setFailureHandler(_ handler: (@Sendable (Error) -> Void)?) { lock.withLock { self.handler = handler } }
+}
