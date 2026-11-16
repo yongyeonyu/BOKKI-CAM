@@ -1003,10 +1003,13 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
     /// Display P3, so a camera's wide colours and a look's saturated ones are not cut at sRGB.
     private static let tableColorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CameraLUTRenderer.cubeInputColorSpace
 
+    /// HDRCUBE1116: past 1 and outside P3 the formula's value is kept as a ratio (`CameraLUTCubeRange`).
     private static func cube(_ image: CIImage, _ data: Data) -> CIImage {
-        image.applyingFilter("CIColorCubeWithColorSpace", parameters: [
-            "inputCubeDimension": bakeDimension, "inputCubeData": data, "inputColorSpace": tableColorSpace
-        ])
+        CameraLUTCubeRange.apply(image, domain: .displayP3) {
+            $0.applyingFilter("CIColorCubeWithColorSpace", parameters: [
+                "inputCubeDimension": bakeDimension, "inputCubeData": data, "inputColorSpace": tableColorSpace
+            ])
+        } ?? image
     }
 
     private static func linearSRGB(fromLinearP3 c: SIMD3<Double>) -> SIMD3<Double> {

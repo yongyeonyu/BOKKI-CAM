@@ -182,20 +182,7 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         if replacesCube {
             cubed = source
         } else {
-            guard let filter = CIFilter(name: "CIColorCubeWithColorSpace") else {
-                throw CameraLUTRenderError.filterUnavailable
-            }
-            filter.setValue(source, forKey: kCIInputImageKey)
-            filter.setValue(prepared.dimension, forKey: "inputCubeDimension")
-            filter.setValue(prepared.rgbaFloatData, forKey: "inputCubeData")
-            // The cube domain is a property of the look, not of the pipeline. Using
-            // `colorContract.working` here applied Rec.709-authored cubes on
-            // Display P3 coordinates and darkened/saturated the rendered image.
-            filter.setValue(Self.cubeInputColorSpace, forKey: "inputColorSpace")
-            guard let output = filter.outputImage else {
-                throw CameraLUTRenderError.outputUnavailable
-            }
-            cubed = output
+            cubed = try Self.cubeStage(source, cube: prepared)
         }
         func blended(_ lighter: Double) -> CIImage {
             // A formula-only look scales the formula itself; the frame's own pass is `source`.
@@ -249,6 +236,39 @@ public final class CameraLUTRenderer: @unchecked Sendable {
             output = finish.apply(to: output, canvas: canvas ?? source.extent, amount: amount)
         }
         return output.cropped(to: source.extent)
+    }
+
+    /// The cube itself. HDRCUBE1116: highlights above 1 and colours outside the cube's gamut are kept
+    /// (`CameraLUTCubeRange`); a colour inside 0…1 gets exactly the cube's value.
+    static func cubeStage(_ source: CIImage, cube prepared: CameraPreparedLUTCube) throws -> CIImage {
+        var failure: CameraLUTRenderError?
+        let output = CameraLUTCubeRange.apply(source, domain: .sRGB) { image in
+            do { return try clippedCubeStage(image, cube: prepared) } catch {
+                failure = error as? CameraLUTRenderError
+                return nil
+            }
+        }
+        if let failure { throw failure }
+        guard let output else { throw CameraLUTRenderError.outputUnavailable }
+        return output
+    }
+
+    /// The cube as Core Image applies it: clamped to 0…1 of `cubeInputColorSpace`.
+    static func clippedCubeStage(_ source: CIImage, cube prepared: CameraPreparedLUTCube) throws -> CIImage {
+        guard let filter = CIFilter(name: "CIColorCubeWithColorSpace") else {
+            throw CameraLUTRenderError.filterUnavailable
+        }
+        filter.setValue(source, forKey: kCIInputImageKey)
+        filter.setValue(prepared.dimension, forKey: "inputCubeDimension")
+        filter.setValue(prepared.rgbaFloatData, forKey: "inputCubeData")
+        // The cube domain is a property of the look, not of the pipeline. Using
+        // `colorContract.working` here applied Rec.709-authored cubes on
+        // Display P3 coordinates and darkened/saturated the rendered image.
+        filter.setValue(Self.cubeInputColorSpace, forKey: "inputColorSpace")
+        guard let output = filter.outputImage else {
+            throw CameraLUTRenderError.outputUnavailable
+        }
+        return output
     }
 
     public func filteredImage(
