@@ -217,7 +217,7 @@ public final class MultiPhotoCompositionProcessor: @unchecked Sendable {
         targetZoomFactor: Double,
         canvas: CGRect
     ) -> CIImage {
-        let corrected = undistorted(image, calibration: calibration)
+        let corrected = CameraMetalImageKernels.undistorted(image, calibration: calibration)
         let extent = corrected.extent
         let coverage = CGFloat(targetZoomFactor / calibration.zoomFactor * calibration.scale)
         let scale = min(
@@ -254,36 +254,6 @@ public final class MultiPhotoCompositionProcessor: @unchecked Sendable {
             transform = transform.concatenating(extrinsic)
         }
         return corrected.transformed(by: transform)
-    }
-
-    private func undistorted(
-        _ image: CIImage,
-        calibration: MultiPhotoLensCalibration
-    ) -> CIImage {
-        let coefficients = calibration.intrinsic.distortionCoefficients
-        guard coefficients.contains(where: { abs($0) > 0.000001 }) else {
-            return image
-        }
-        let extent = image.extent
-        // REVTOP1027: the CIKL kernel read this centre in its top-down sampler
-        // space; map it to the working-space point it actually used.
-        let center = CameraMetalImageKernels.workingSpaceCenter(
-            legacySamplerCenter: CGPoint(
-                x: extent.minX + extent.width * CGFloat(calibration.intrinsic.principalPointX),
-                y: extent.minY + extent.height * CGFloat(calibration.intrinsic.principalPointY)
-            ),
-            extent: extent
-        )
-        let radius = max(1, max(extent.width, extent.height))
-        let coefficient = { (index: Int) -> CGFloat in
-            coefficients.indices.contains(index) ? CGFloat(coefficients[index]) : 0
-        }
-        return CameraMetalImageKernels.radialUndistortion(
-            image,
-            center: center,
-            radius: radius,
-            coefficients: (coefficient(0), coefficient(1), coefficient(2))
-        ) ?? image
     }
 
     private func confidenceMask(

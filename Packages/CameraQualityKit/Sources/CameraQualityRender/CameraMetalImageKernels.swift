@@ -1,3 +1,4 @@
+import CameraContracts
 import CoreImage
 import Foundation
 import Metal
@@ -86,6 +87,36 @@ public enum CameraMetalImageKernels {
         extent: CGRect
     ) -> CIImage? {
         apply(.portraitBackgroundNormalize, extent: extent, inputs: [weighted, coverage, original])
+    }
+
+    /// REFACTOR1117: the lens calibration's Brown coefficients applied with `radialUndistortion` (radius = long
+    /// side, centre = the calibration's principal point). Returns `image` unchanged when every coefficient is
+    /// zero or the kernel cannot run. Shared by the multi-lens composers, which each kept a copy.
+    public static func undistorted(_ image: CIImage, calibration: MultiPhotoLensCalibration) -> CIImage {
+        let coefficients = calibration.intrinsic.distortionCoefficients
+        guard coefficients.contains(where: { abs($0) > 0.000001 }) else {
+            return image
+        }
+        let extent = image.extent
+        // REVTOP1027: the CIKL kernel read this centre in its top-down sampler
+        // space; map it to the working-space point it actually used.
+        let center = workingSpaceCenter(
+            legacySamplerCenter: CGPoint(
+                x: extent.minX + extent.width * CGFloat(calibration.intrinsic.principalPointX),
+                y: extent.minY + extent.height * CGFloat(calibration.intrinsic.principalPointY)
+            ),
+            extent: extent
+        )
+        let radius = max(1, max(extent.width, extent.height))
+        let coefficient = { (index: Int) -> CGFloat in
+            coefficients.indices.contains(index) ? CGFloat(coefficients[index]) : 0
+        }
+        return radialUndistortion(
+            image,
+            center: center,
+            radius: radius,
+            coefficients: (coefficient(0), coefficient(1), coefficient(2))
+        ) ?? image
     }
 
     /// The CIKL radial kernel read its `center` argument in sampler space,

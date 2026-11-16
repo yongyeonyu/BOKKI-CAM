@@ -1110,7 +1110,7 @@ public final class TelephotoPanoramaExpansionCore: @unchecked Sendable {
         let extent = image.extent
         guard extent.width > 0, extent.height > 0 else { return nil }
         let transformed = project(
-            undistorted(image, calibration: calibration),
+            CameraMetalImageKernels.undistorted(image, calibration: calibration),
             calibration: calibration,
             role: role,
             targetZoomFactor: targetZoomFactor,
@@ -1468,7 +1468,7 @@ public final class TelephotoPanoramaExpansionCore: @unchecked Sendable {
            let image = CIImage(data: data, options: [.applyOrientationProperty: true]),
            let lensCalibration = calibration.calibration(for: .backUltraWide) {
             composite = project(
-                undistorted(image, calibration: lensCalibration),
+                CameraMetalImageKernels.undistorted(image, calibration: lensCalibration),
                 calibration: lensCalibration,
                 role: .backUltraWide,
                 targetZoomFactor: telephotoCalibration.zoomFactor,
@@ -1486,7 +1486,7 @@ public final class TelephotoPanoramaExpansionCore: @unchecked Sendable {
            let image = CIImage(data: data, options: [.applyOrientationProperty: true]),
            let lensCalibration = calibration.calibration(for: .backWide) {
             let projected = project(
-                undistorted(image, calibration: lensCalibration),
+                CameraMetalImageKernels.undistorted(image, calibration: lensCalibration),
                 calibration: lensCalibration,
                 role: .backWide,
                 targetZoomFactor: telephotoCalibration.zoomFactor,
@@ -1509,7 +1509,7 @@ public final class TelephotoPanoramaExpansionCore: @unchecked Sendable {
             )
         }
         let projectedTelephoto = project(
-            undistorted(referenceImage, calibration: telephotoCalibration),
+            CameraMetalImageKernels.undistorted(referenceImage, calibration: telephotoCalibration),
             calibration: telephotoCalibration,
             role: .backTelephoto,
             targetZoomFactor: telephotoCalibration.zoomFactor,
@@ -1618,33 +1618,6 @@ public final class TelephotoPanoramaExpansionCore: @unchecked Sendable {
             translationX: canvas.width * CGFloat(correctionX),
             y: canvas.height * CGFloat(correctionY)
         ))
-    }
-
-    private func undistorted(_ image: CIImage, calibration: MultiPhotoLensCalibration) -> CIImage {
-        let coefficients = calibration.intrinsic.distortionCoefficients
-        guard coefficients.contains(where: { abs($0) > 0.000001 }) else {
-            return image
-        }
-        let extent = image.extent
-        // REVTOP1027: the CIKL kernel read this centre in its top-down sampler
-        // space; map it to the working-space point it actually used.
-        let center = CameraMetalImageKernels.workingSpaceCenter(
-            legacySamplerCenter: CGPoint(
-                x: extent.minX + extent.width * CGFloat(calibration.intrinsic.principalPointX),
-                y: extent.minY + extent.height * CGFloat(calibration.intrinsic.principalPointY)
-            ),
-            extent: extent
-        )
-        let radius = max(1, max(extent.width, extent.height))
-        let coefficient = { (index: Int) -> CGFloat in
-            coefficients.indices.contains(index) ? CGFloat(coefficients[index]) : 0
-        }
-        return CameraMetalImageKernels.radialUndistortion(
-            image,
-            center: center,
-            radius: radius,
-            coefficients: (coefficient(0), coefficient(1), coefficient(2))
-        ) ?? image
     }
 
     private func centralMask(for image: CIImage, canvas: CGRect) -> CIImage {
