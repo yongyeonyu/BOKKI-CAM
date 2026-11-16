@@ -167,8 +167,17 @@ public struct CameraEncodedImageProcessor: Sendable {
         guard CGImageDestinationFinalize(destination) else {
             throw CameraEncodedImageProcessingError.encodingFailed
         }
+        // COLORREF1118: the re-encode drops the XMP colour reference. A look that ran the colour
+        // correction writes the one it applied (appliedToPixels true); otherwise the source's own stays.
+        var encoded = output as Data
+        let lutID = CameraLUTRecipe.baseIdentifier(lut.descriptor.identifier)
+        let applied = LUTIntensity.clamped(intensity) > 0 && lut.descriptor.identifier != "identity"
+            ? CameraLUTInputCorrection.appliedReference(forLUTID: lutID) : nil
+        if let reference = applied ?? CameraColorReference.reference(in: source) {
+            encoded = reference.embedding(inImageData: encoded) ?? encoded
+        }
         return CameraEncodedImageProcessingResult(
-            data: output as Data,
+            data: encoded,
             lutIdentifier: lut.descriptor.identifier,
             lutIntensity: intensity,
             colorContract: colorContract,

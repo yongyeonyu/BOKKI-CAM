@@ -218,7 +218,9 @@ extension DeferredPhotoProcessing {
                 if let identifier = item.identifier,
                    validPhotoIdentifier(
                        identifier,
-                       filenames: [filename, diskName] + Self.legacyOutputFilenames(for: item, job: job),
+                       filenames: [filename, diskName,
+                                   Self.libraryFilename(diskName: diskName, job: job, key: item.key, original: false, legacy: true)]
+                           + Self.legacyOutputFilenames(for: item, job: job),
                        pairedFilename: pairedFilename
                    ) {
                     continue
@@ -330,6 +332,7 @@ extension DeferredPhotoProcessing {
             return validPhotoIdentifier(
                 identifier,
                 filenames: [Self.libraryFilename(diskName: diskName, job: job, key: "derivative:\(key)", original: false),
+                           Self.libraryFilename(diskName: diskName, job: job, key: "derivative:\(key)", original: false, legacy: true),
                             diskName],
                 pairedFilename: pairedFilename
             )
@@ -362,6 +365,7 @@ extension DeferredPhotoProcessing {
             return validPhotoIdentifier(
                 identifier,
                 filenames: [Self.libraryFilename(diskName: diskName, job: job, key: "derivative:\(key)", original: false),
+                           Self.libraryFilename(diskName: diskName, job: job, key: "derivative:\(key)", original: false, legacy: true),
                             diskName],
                 pairedFilename: pairedFilename
             )
@@ -379,7 +383,8 @@ extension DeferredPhotoProcessing {
             let diskName = URL(fileURLWithPath: safePath).lastPathComponent
             return validPhotoIdentifier(
                 identifier,
-                filenames: [Self.libraryFilename(diskName: diskName, job: job, key: item.key, original: false), diskName]
+                filenames: [Self.libraryFilename(diskName: diskName, job: job, key: item.key, original: false),
+                           Self.libraryFilename(diskName: diskName, job: job, key: item.key, original: false, legacy: true), diskName]
                     + Self.legacyOutputFilenames(for: item, job: job)
             )
         }
@@ -398,7 +403,8 @@ extension DeferredPhotoProcessing {
             let diskName = URL(fileURLWithPath: safePath).lastPathComponent
             return validPhotoIdentifier(
                 identifier,
-                filenames: [Self.libraryFilename(diskName: diskName, job: job, key: key, original: true), diskName],
+                filenames: [Self.libraryFilename(diskName: diskName, job: job, key: key, original: true),
+                           Self.libraryFilename(diskName: diskName, job: job, key: key, original: true, legacy: true), diskName],
                 pairedFilename: pairedFilename
             )
         }
@@ -718,14 +724,33 @@ extension DeferredPhotoProcessing {
         _ data: Data,
         snapshot: CaptureMetadataSnapshot?,
         codec: PhotoCodec,
-        fields: [String: String]
+        fields: [String: String],
+        keepsColorReference: Bool = true
     ) -> Data {
         guard let snapshot else { return data }
-        let updated = snapshot.addingMediaFields(fields)
-        return updated.embeddingImageMetadata(
-            in: data,
-            codec: captureCodec(for: codec)
+        // COLORREF1118: an output whose fields say a full-frame look ran carries the correction its
+        // render recorded in the file; `keepsColorReference` false writes none at all.
+        guard keepsColorReference else {
+            return snapshot.addingMediaFields(fields).settingColorReference(nil)
+                .embeddingImageMetadata(in: data, codec: captureCodec(for: codec)) ?? data
+        }
+        return snapshot.embeddingProcessedImageMetadata(
+            in: data, fields: fields, codec: captureCodec(for: codec)
         ) ?? data
+    }
+
+    /// COLORREF1118: whether a capture's reference (made for the camera that was active, see
+    /// `CameraCaptureService.calibrationCameraID`) describes the still of `role`.
+    static func colorReference(_ reference: CameraColorReference?, belongsTo role: MultiCameraRole) -> Bool {
+        guard let reference else { return true }
+        let expected: String
+        switch role {
+        case .backWide: expected = "WideAngleCamera-back"
+        case .backUltraWide: expected = "UltraWideCamera-back"
+        case .backTelephoto: expected = "TelephotoCamera-back"
+        case .front: return reference.cameraID.hasSuffix("-front")
+        }
+        return reference.cameraID == expected
     }
 
     static func livePhotoPairMetadata(
@@ -1024,11 +1049,16 @@ extension DeferredPhotoProcessing {
     /// file is: `_Original` for the untouched copy saved beside a processed one, otherwise the applied
     /// processing (`Horizon`, `LUT`, `Aperture`, `Portrait`, or `Photo`/`MultiPhoto`), and the output's own key
     /// when a take has several. Deterministic per job and key, so a retry finds what it saved.
+    /// PHOTOLOSS1118: the name ends with a tag of the job's own take ID. The frames of a graded burst
+    /// shared one capture time and so one name; the duplicate lookup (name, ±2 s) then took frame 1 for
+    /// frames 2…N, which were marked saved and deleted. `legacy` is the name before the tag, for the
+    /// readback of jobs saved by an earlier build only — never for the duplicate lookup.
     static func libraryFilename(
         diskName: String,
         job: DeferredPhotoJob,
         key: String,
-        original: Bool
+        original: Bool,
+        legacy: Bool = false
     ) -> String {
         let ext = (diskName as NSString).pathExtension
         var parts = [libraryStampFormatter.string(from: job.createdAt)]
@@ -1048,7 +1078,18 @@ extension DeferredPhotoProcessing {
         if name != "original", name != "standard", !name.isEmpty {
             parts.append(name.filter { $0.isLetter || $0.isNumber || $0 == "-" })
         }
+        if !legacy { parts.append(libraryTag(takeID: job.takeID)) }
         return parts.joined(separator: "_") + (ext.isEmpty ? "" : ".\(ext)")
+    }
+
+    /// 8 hex characters of a stable FNV-1a hash of the take ID (the same on every launch).
+    static func libraryTag(takeID: String) -> String {
+        var hash: UInt32 = 2_166_136_261
+        for byte in takeID.utf8 {
+            hash ^= UInt32(byte)
+            hash = hash &* 16_777_619
+        }
+        return String(format: "%08x", hash)
     }
 
     private static func legacyOutputFilenames(

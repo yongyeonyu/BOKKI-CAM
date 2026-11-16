@@ -6,6 +6,7 @@ import Darwin
 import Foundation
 import ImageIO
 import CameraCore
+import CameraLUTRender
 import CameraMediaProcessing
 import LUTKit
 import UIKit
@@ -118,6 +119,11 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
     let appVersion: String
     let buildNumber: String
     let mediaFields: [String: String]
+    /// COLORREF1118: the BOKKI Chart calibration that applies to this capture, for BOKKI Filter.
+    /// Nil when no calibration applies, and then nothing is written. `appliedToPixels` says whether the
+    /// file this snapshot is written into already carries the correction: false for an original, true
+    /// only for output that went through the correction (see `gradedOutput`).
+    var colorReference: CameraColorReference? = nil
 
     /// SENSLUT1101: the sensor state recorded with a take or still, if it was.
     var sensorContext: CameraLUTSensorContext? {
@@ -127,7 +133,8 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
     static func current(
         capturedAt: Date = Date(),
         location: CaptureLocationSnapshot?,
-        mediaFields: [String: String] = [:]
+        mediaFields: [String: String] = [:],
+        colorReference: CameraColorReference? = nil
     ) -> CaptureMetadataSnapshot {
         CaptureMetadataSnapshot(
             capturedAt: capturedAt,
@@ -137,7 +144,8 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString,
             appVersion: AppVersionInfo.current.version,
             buildNumber: AppVersionInfo.current.build,
-            mediaFields: mediaFields
+            mediaFields: mediaFields,
+            colorReference: colorReference
         )
     }
 
@@ -150,8 +158,104 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             operatingSystem: operatingSystem,
             appVersion: appVersion,
             buildNumber: buildNumber,
-            mediaFields: mediaFields.merging(fields) { _, new in new }
+            mediaFields: mediaFields.merging(fields) { _, new in new },
+            colorReference: colorReference
         )
+    }
+
+    // MARK: COLORREF1118
+
+    /// The reference for a capture made with `lutID` (the look's id) at this moment: the active
+    /// calibration of that look on this camera, still unapplied (`appliedToPixels` false).
+    /// Nil for no look, the Apple default / untuned Custom, a look without a calibration, or calibration off.
+    /// Read through the same hook the look render corrects with (`CameraLUTInputCorrection`), which the
+    /// calibration store installs, so what is written is what a render would apply.
+    static func colorReference(forLUTID lutID: String?) -> CameraColorReference? {
+        guard var reference = appliedColorReference(forLUTID: lutID) else { return nil }
+        reference.appliedToPixels = false
+        return reference
+    }
+
+    /// The reference a full-frame render of `lutID` corrects with now, marked applied.
+    static func appliedColorReference(forLUTID lutID: String?) -> CameraColorReference? {
+        guard let lutID, lutID != "identity" else { return nil }
+        _ = CameraCalibrationStore.shared   // installs the hook on first use
+        return CameraLUTInputCorrection.appliedReference(forLUTID: CameraLUTRecipe.baseIdentifier(lutID))
+    }
+
+    /// PHOTOLOSS1118: the same snapshot for another frame of the shot (a burst frame's own time).
+    func settingCapturedAt(_ date: Date) -> CaptureMetadataSnapshot {
+        CaptureMetadataSnapshot(
+            capturedAt: date, location: location, manufacturer: manufacturer,
+            hardwareModel: hardwareModel, operatingSystem: operatingSystem, appVersion: appVersion,
+            buildNumber: buildNumber, mediaFields: mediaFields, colorReference: colorReference)
+    }
+
+    /// PHOTOLOSS1118: one snapshot per burst frame, each at least a millisecond after the one before
+    /// (the frame's own capture time when it has one), so no two frames share a time or a name.
+    static func burstFrameSnapshots(_ snapshot: CaptureMetadataSnapshot, frameTimes: [Date]) -> [CaptureMetadataSnapshot] {
+        var previous: Date?
+        return frameTimes.map { time in
+            var date = max(time, snapshot.capturedAt)
+            if let previous, date.timeIntervalSince(previous) < 0.001 { date = previous.addingTimeInterval(0.001) }
+            previous = date
+            return snapshot.settingCapturedAt(date)
+        }
+    }
+
+    func settingColorReference(_ reference: CameraColorReference?) -> CaptureMetadataSnapshot {
+        CaptureMetadataSnapshot(
+            capturedAt: capturedAt, location: location, manufacturer: manufacturer,
+            hardwareModel: hardwareModel, operatingSystem: operatingSystem, appVersion: appVersion,
+            buildNumber: buildNumber, mediaFields: mediaFields, colorReference: reference)
+    }
+
+    /// The snapshot for a file whose pixels were produced by a look render.
+    /// - A full-frame look at intensity above 0 whose calibration is active went through the correction
+    ///   hook (`CameraLUTInputCorrection`), so the reference is the profile that was applied, with
+    ///   `appliedToPixels` true: a reader must not apply it again.
+    /// - A regional or background-only look corrected only part of the frame, which one matrix cannot
+    ///   describe: no reference is written.
+    /// - Anything else (no look, identity, no active calibration) changed no colour through the
+    ///   correction, so the capture's reference stays as it was (`appliedToPixels` false).
+    func gradedOutput(lutID: String?, intensity: Double, fullFrame: Bool = true) -> CaptureMetadataSnapshot {
+        guard colorReference != nil || lutID != nil else { return self }
+        guard fullFrame else { return settingColorReference(nil) }
+        guard intensity > 0, let applied = Self.appliedColorReference(forLUTID: lutID) else { return self }
+        return settingColorReference(applied)
+    }
+
+    /// `gradedOutput` read from the media fields a look render records (`lutIdentifier`,
+    /// `lutIntensity`, `lutScope`). Fields without a look leave the snapshot as it is.
+    func gradedOutput(fields: [String: String]) -> CaptureMetadataSnapshot {
+        guard let lutID = fields["lutIdentifier"] else { return self }
+        let scope = fields["lutScope"] ?? "full_frame"
+        return gradedOutput(
+            lutID: lutID, intensity: fields["lutIntensity"].flatMap(Double.init) ?? 0,
+            fullFrame: scope == "full_frame")
+    }
+
+    /// `gradedOutput(fields:)` for a file that was already rendered: the reference the render wrote
+    /// into `renderedData` (applied, recorded at render time) is the truth, not the calibration store
+    /// now. A job resumed in a later session, or a calibration changed after the render, then still
+    /// describes the pixels. A full-frame look whose file carries no applied reference ran without a
+    /// correction, so the capture's own reference stays; a regional look writes none.
+    func gradedOutput(fields: [String: String], renderedData: Data) -> CaptureMetadataSnapshot {
+        guard fields["lutIdentifier"] != nil else { return self }
+        guard (fields["lutScope"] ?? "full_frame") == "full_frame" else { return settingColorReference(nil) }
+        if let rendered = CameraColorReference.reference(inImageData: renderedData), rendered.appliedToPixels {
+            return settingColorReference(rendered)
+        }
+        return self
+    }
+
+    /// COLORREF1118: metadata for a still a look render produced (`fields` are the render's media
+    /// fields). The one path `saveProcessedPhoto` and the deferred queue both use.
+    func embeddingProcessedImageMetadata(
+        in data: Data, fields: [String: String], codec: CapturePhotoCodec
+    ) -> Data? {
+        addingMediaFields(fields).gradedOutput(fields: fields, renderedData: data)
+            .embeddingImageMetadata(in: data, codec: codec)
     }
 
     var photoLibraryLocation: CLLocation? { location?.location }
@@ -180,6 +284,10 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
                 value: value
             ))
         }
+        // COLORREF1118: the colour reference, read by BOKKI Filter.
+        if let colorReference, let item = try? colorReference.quickTimeMetadataItem() {
+            items.append(item)
+        }
         return items
     }
 
@@ -205,7 +313,10 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             ]
         ]
         if let location { updates[kCGImagePropertyGPSDictionary] = location.imageGPSDictionary }
-        if let copied = EncodedPhotoMetadataWriter.copying(data, updating: updates, onFailure: { reason in
+        if let copied = EncodedPhotoMetadataWriter.copying(
+            data, updating: updates,
+            // COLORREF1118: the snapshot states what this file carries; nil removes a stale one.
+            colorReference: .exactly(colorReference), onFailure: { reason in
             CameraDiagnostics.shared.record("photo_metadata_lossless_fallback", fields: [
                 "reason": reason, "codec": codec.rawValue
             ])
@@ -245,6 +356,10 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
         // HDRKEEP1101: the shared list also carries the HDR/ISO gain maps this fallback used to drop.
         CameraAuxiliaryImageData.copy(from: source, to: destination)
         guard CGImageDestinationFinalize(destination) else { return nil }
+        // COLORREF1118: the re-encode writes properties only; the XMP group goes in as a container copy.
+        if let carried = colorReference {
+            return carried.embedding(inImageData: output as Data) ?? (output as Data)
+        }
         return output as Data
     }
 

@@ -961,7 +961,9 @@ extension CameraCaptureController {
                             publishOriginalToPhotos: originalPublicationIntent
                         )
                     } catch {
-                        recentResult = native
+                        // PHOTOLOSS1118: captured unsaved for the job; with no job, Photos gets the native still.
+                        recentResult = await rescueUnqueuedPhoto(native, metadataSnapshot: metadataSnapshot,
+                                                                 saveToPhotos: true)
                         throw error
                     }
                     recentResult = CaptureResult(
@@ -995,6 +997,7 @@ extension CameraCaptureController {
                         output, mode: mode,
                         metadata: native.metadata.merging([
                             "lutIdentifier": regionalLUT?.metadataIdentifier ?? item.id,
+                            "lutIntensity": String(colorEffect.intensity),
                             "lutScope": regionalLUT != nil ? "regions" : "full_frame"
                         ]) { _, new in new },
                         saveToPhotos: false, codec: codec, metadataSnapshot: metadataSnapshot
@@ -1123,14 +1126,21 @@ extension CameraCaptureController {
                     // single shot instead of being published untouched.
                     let lutCube = colorEffectSnapshot.item?.cube ?? LUTCatalog.identity3D(size: 17)
                     var lastTakeID: String?
-                    for frame in results {
-                        let takeID = try await DeferredPhotoProcessing.shared.enqueueSinglePhoto(
+                    var firstEnqueueError: Error?
+                    // PHOTOLOSS1118: each frame its own time (and so its own Photos name and EXIF date); one
+                    // shared snapshot gave every job the same name and the duplicate lookup dropped frames 2…N.
+                    let frameSnapshots = CaptureMetadataSnapshot.burstFrameSnapshots(
+                        metadataSnapshot, frameTimes: results.map(\.capturedAt))
+                    for (frame, frameSnapshot) in zip(results, frameSnapshots) {
+                        let takeID: String
+                        do {
+                        takeID = try await DeferredPhotoProcessing.shared.enqueueSinglePhoto(
                             nativeResult: frame,
                             lutCube: lutCube,
                             intensity: colorEffectSnapshot.intensity,
                             codec: captureSettings.photoCodec,
                             backgroundOnly: regionalLUTSnapshot != nil,
-                            metadataSnapshot: metadataSnapshot,
+                            metadataSnapshot: frameSnapshot,
                             regionalLUT: regionalLUTSnapshot,
                             storagePolicy: originalPublicationIntent == false
                                 ? .processedOnly : captureSettings.outputStoragePolicy,
@@ -1144,9 +1154,20 @@ extension CameraCaptureController {
                                 ? Double(captureSettings.portraitLightingIntensity) : nil,
                             lightEffect: lightEffectSnapshot
                         )
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            // PHOTOLOSS1118: this frame has no job; save its native still and go on.
+                            CameraDiagnostics.shared.record(error: error, event: "photo_enqueue_failed")
+                            _ = await rescueUnqueuedPhoto(frame, metadataSnapshot: frameSnapshot,
+                                                          saveToPhotos: captureSettings.saveToPhotos)
+                            firstEnqueueError = firstEnqueueError ?? error
+                            continue
+                        }
                         lastTakeID = takeID
                         schedulePriorityPhotoProcessing(takeID: takeID)
                     }
+                    if lastTakeID == nil, let firstEnqueueError { throw firstEnqueueError }
                     if let lastTakeID, let native = results.last {
                         selectedResult = CaptureResult(
                             kind: native.kind,
@@ -1360,5 +1381,33 @@ extension CameraCaptureController {
     func signature(_ signature: CaptureGraphSignature, backs graph: ActiveCaptureGraph) -> Bool {
         let family = activeGraph(for: signature)
         return family == graph || (graph == .dualAspect && family == .single)
+    }
+}
+
+extension CameraCaptureController {
+    /// PHOTOLOSS1118: a still captured without saving because a processing job was to publish it, whose
+    /// job could not be written (the queue's `defer` then deleted its folder). Its pixels live only in
+    /// `native`, so they go to Photos through the durable pending importer. Returns the result to show.
+    func rescueUnqueuedPhoto(
+        _ native: CaptureResult,
+        metadataSnapshot: CaptureMetadataSnapshot?,
+        saveToPhotos: Bool
+    ) async -> CaptureResult {
+        guard saveToPhotos, !native.savedToPhotos, let data = native.data else { return native }
+        var rescued = native
+        do {
+            rescued.savedToPhotos = try await captureService.savePhotoToLibrary(
+                data,
+                pairedVideoURL: native.pairedVideoURL,
+                isDeferredProxy: native.metadata["resourceType"] == "photoProxy",
+                metadataSnapshot: metadataSnapshot
+            )
+            CameraDiagnostics.shared.record("photo_enqueue_failed_native_saved", fields: [
+                "saved": String(rescued.savedToPhotos)
+            ])
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "photo_enqueue_failed_native_save_failed")
+        }
+        return rescued
     }
 }

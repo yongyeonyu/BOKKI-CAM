@@ -3,6 +3,7 @@ import CoreVideo
 import Foundation
 import ImageIO
 import XCTest
+import CameraLUTRender
 @testable import CameraMediaProcessing
 
 final class EncodedPhotoMetadataWriterTests: XCTestCase {
@@ -84,6 +85,39 @@ final class EncodedPhotoMetadataWriterTests: XCTestCase {
         for type in ["public.jpeg", "public.heic"] {
             XCTAssertNil(EncodedPhotoMetadataWriter.copying(try fixture(type: type), updating: edited),
                          "ImageIO must not silently replace the requested comment with question marks")
+        }
+    }
+
+    /// COLORREF1118: the XMP group travels on the lossless copy path (no failure callback, pixels kept).
+    func testColorReferenceIsWrittenOnTheLosslessCopyPath() throws {
+        let reference = CameraColorReference(
+            matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], chartID: "cc24", deviceModel: "iPhone19,7", cameraID: "back",
+            createdAt: Date(timeIntervalSince1970: 1_790_000_000), appliedToPixels: false)
+        for (type, depth) in [("public.jpeg", false), ("public.heic", false), ("public.heic", true)] {
+            let original = try fixture(type: type, depth: depth)
+            var failure: String?
+            let result = try XCTUnwrap(EncodedPhotoMetadataWriter.copying(
+                original, updating: updates, colorReference: .set(reference), onFailure: { failure = $0 }), "\(type) \(depth)")
+            XCTAssertNil(failure)
+            XCTAssertEqual(CameraColorReference.reference(inImageData: result), reference)
+            let before = try XCTUnwrap(CGImageSourceCreateImageAtIndex(try XCTUnwrap(CGImageSourceCreateWithData(original as CFData, nil)), 0, nil))
+            let after = try XCTUnwrap(CGImageSourceCreateImageAtIndex(try XCTUnwrap(CGImageSourceCreateWithData(result as CFData, nil)), 0, nil))
+            XCTAssertEqual(before.dataProvider?.data as Data?, after.dataProvider?.data as Data?)
+            // A later copy without a reference keeps the one already there.
+            let again = try XCTUnwrap(EncodedPhotoMetadataWriter.copying(result, updating: updates))
+            XCTAssertEqual(CameraColorReference.reference(inImageData: again), reference)
+            // `.remove` takes it out; `.set` replaces it.
+            let removed = try XCTUnwrap(EncodedPhotoMetadataWriter.copying(
+                result, updating: updates, colorReference: .remove, onFailure: { failure = $0 }), "\(type) remove")
+            XCTAssertNil(failure)
+            XCTAssertNil(CameraColorReference.reference(inImageData: removed))
+            var applied = reference
+            applied.appliedToPixels = true
+            let replaced = try XCTUnwrap(EncodedPhotoMetadataWriter.copying(
+                result, updating: updates, colorReference: .exactly(applied)))
+            XCTAssertEqual(CameraColorReference.reference(inImageData: replaced), applied)
+            XCTAssertNil(CameraColorReference.reference(inImageData: try XCTUnwrap(EncodedPhotoMetadataWriter.copying(
+                result, updating: updates, colorReference: .exactly(nil)))))
         }
     }
 

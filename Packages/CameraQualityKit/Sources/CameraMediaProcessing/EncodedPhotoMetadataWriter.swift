@@ -1,3 +1,4 @@
+import CameraLUTRender
 import Foundation
 import ImageIO
 
@@ -6,9 +7,36 @@ import ImageIO
 /// Unsupported containers or metadata mappings return nil so the caller can
 /// retain its existing metadata-writing fallback.
 public enum EncodedPhotoMetadataWriter {
+    /// COLORREF1118: what a copy does with the custom XMP colour reference.
+    public enum ColorReferenceUpdate: Equatable, Sendable {
+        /// The source's reference (if any) stays as it is.
+        case keep
+        /// The copy carries exactly this reference.
+        case set(CameraColorReference)
+        /// The copy carries none.
+        case remove
+
+        /// `.set` for a reference, `.remove` for nil: the caller states what the file must carry.
+        public static func exactly(_ reference: CameraColorReference?) -> ColorReferenceUpdate {
+            reference.map { .set($0) } ?? .remove
+        }
+    }
+
+    /// Source-compatible form of the first COLORREF1118 signature: a reference sets it, nil keeps the source's.
     public static func copying(
         _ data: Data,
         updating updates: [CFString: [CFString: Any]],
+        colorReference: CameraColorReference?,
+        onFailure: ((String) -> Void)? = nil
+    ) -> Data? {
+        copying(data, updating: updates, colorReference: colorReference.map { .set($0) } ?? .keep,
+                onFailure: onFailure)
+    }
+
+    public static func copying(
+        _ data: Data,
+        updating updates: [CFString: [CFString: Any]],
+        colorReference: ColorReferenceUpdate = .keep,   // COLORREF1118: the custom XMP group
         onFailure: ((String) -> Void)? = nil
     ) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -54,6 +82,19 @@ public enum EncodedPhotoMetadataWriter {
                 return nil
             }
         }
+        switch colorReference {
+        case .keep: break
+        case .set(let reference):
+            guard reference.write(to: metadata) else {
+                onFailure?("unsupported_color_reference")
+                return nil
+            }
+        case .remove:
+            guard CameraColorReference.remove(from: metadata) else {
+                onFailure?("unsupported_color_reference_removal")
+                return nil
+            }
+        }
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output, type, 1, nil) else {
             onFailure?("unsupported_destination")
@@ -76,6 +117,18 @@ public enum EncodedPhotoMetadataWriter {
         }
         if let missing = missingUpdate(updates, in: properties) {
             onFailure?("updated_metadata_mismatch:\(missing)")
+            return nil
+        }
+        // COLORREF1118: the XMP group is checked like the property groups — what was asked for is
+        // there, and one the source already carried is not lost.
+        let expectedReference: CameraColorReference?
+        switch colorReference {
+        case .keep: expectedReference = CameraColorReference.reference(inImageData: data)
+        case .set(let reference): expectedReference = reference
+        case .remove: expectedReference = nil
+        }
+        if CameraColorReference.reference(in: copied) != expectedReference {
+            onFailure?("color_reference_mismatch")
             return nil
         }
         guard preservesAuxiliaryPixels(source, copied: copied) else {

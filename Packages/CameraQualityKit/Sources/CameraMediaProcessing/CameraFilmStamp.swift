@@ -1,4 +1,5 @@
 import CoreGraphics
+import CameraLUTRender
 import CoreImage
 import CameraQualityRender
 import CoreText
@@ -145,7 +146,7 @@ public enum CameraFilmStampEncoder {
         CGImageDestinationAddImage(destination, rendered, properties as CFDictionary)
         CameraAuxiliaryImageData.copy(from: source, to: destination)   // HDRKEEP1101: same pixel grid
         guard CGImageDestinationFinalize(destination) else { return nil }
-        return output as Data
+        return CameraColorReference.carrying(from: source, into: output as Data)   // COLORREF1118
     }
 
     /// The stamp `fields` describe for a photo with these properties; nil when there is nothing to draw.

@@ -670,7 +670,9 @@ enum PendingLibraryName {
         var parts = [formatter.string(from: snapshot?.capturedAt ?? Date()), kind]
         if snapshot?.mediaFields["horizon"] == "1", kind != "Video" { parts.append("Horizon") }
         if let unique {
-            let tag = unique.filter { $0.isLetter || $0.isNumber }.prefix(4)
+            // PHOTOLOSS1118: 8 characters, not 4 — a plain burst's frames share the snapshot's capture
+            // time, and 4 hex characters (65,536 values) let two frames of one burst collide.
+            let tag = unique.filter { $0.isLetter || $0.isNumber }.prefix(8)
             if !tag.isEmpty { parts.append(String(tag)) }
         }
         return parts.joined(separator: "_") + ".\(ext)"

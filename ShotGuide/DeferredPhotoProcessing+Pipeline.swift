@@ -378,6 +378,7 @@ extension DeferredPhotoProcessing {
                     job.stage = .blocked
                 }
                 job.failures["processing"] = String(describing: error)
+                await publishOriginalIfRetriesExhausted(&job, at: directory)
             }
             try? Self.persist(job, at: directory)
             throw error
@@ -593,11 +594,16 @@ extension DeferredPhotoProcessing {
                     if lightApplied { metadataFields.merge(lightEffect.metadataFields) { _, new in new } }
                 }
                 try Task.checkCancellation()
+                // COLORREF1118: the capture's reference is the calibration of the camera that was active;
+                // another lens's still gets none (a reader must not correct it with that camera's matrix).
+                let lensReferenceAllowed = Self.colorReference(job.metadataSnapshot?.colorReference, belongsTo: asset.role)
                 let processed = Self.embedMetadata(
                     outputData,
-                    snapshot: job.metadataSnapshot,
+                    snapshot: lensReferenceAllowed ? job.metadataSnapshot
+                        : job.metadataSnapshot?.settingColorReference(nil),
                     codec: outputFormat == .jpeg ? .jpeg : .heif,
-                    fields: metadataFields
+                    fields: metadataFields,
+                    keepsColorReference: lensReferenceAllowed
                 )
                 let suffix = wantsLUT ? "lut" : "processed"
                 let relativePath = "derivatives/ShotGuide-\(safeFilename(asset.id))-\(suffix).\(Self.fileExtension(for: processed))"
@@ -669,9 +675,25 @@ extension DeferredPhotoProcessing {
                                            data: compositionData,
                                            milliseconds: (ProcessInfo.processInfo.systemUptime - lightStartedAt) * 1_000)
                 }
+                // COLORREF1118: the Merge is built from the looked lens stills, so it carries the correction
+                // its reference lens's still recorded when it was rendered (maybe in an earlier session),
+                // not what the calibration store says now. A reference of another camera is dropped.
+                let referenceRole = request.targetFOV.referenceRole
+                let compositionReference: CameraColorReference?
+                if !Self.colorReference(job.metadataSnapshot?.colorReference, belongsTo: referenceRole) {
+                    compositionReference = nil
+                } else if wantsLUT,
+                          let lensData = take.assets.first(where: { $0.role == referenceRole })
+                            .flatMap({ compositionDataByAssetID[$0.id] }),
+                          let rendered = CameraColorReference.reference(inImageData: lensData),
+                          rendered.appliedToPixels {
+                    compositionReference = rendered
+                } else {
+                    compositionReference = job.metadataSnapshot?.colorReference
+                }
                 let outputData = Self.embedMetadata(
                     compositionData,
-                    snapshot: job.metadataSnapshot,
+                    snapshot: job.metadataSnapshot?.settingColorReference(compositionReference),
                     codec: outputFormat == .jpeg ? .jpeg : .heif,
                     fields: [
                         "outputRole": "composition",
@@ -894,6 +916,13 @@ extension DeferredPhotoProcessing {
             if lightApplied, let lightEffect {
                 derivativeMetadata.merge(lightEffect.metadataFields) { _, new in new }
             }
+            // COLORREF1118: the aperture and Portrait passes re-encode without the XMP reference the look
+            // render wrote (applied, at render time); carry it so the embed below sees what the pixels hold.
+            if apertureOutput != output,
+               CameraColorReference.reference(inImageData: apertureOutput) == nil,
+               let rendered = CameraColorReference.reference(inImageData: output) {
+                apertureOutput = rendered.embedding(inImageData: apertureOutput) ?? apertureOutput
+            }
             var processed = Self.embedMetadata(
                 apertureOutput,
                 snapshot: job.metadataSnapshot,
@@ -1039,7 +1068,8 @@ extension DeferredPhotoProcessing {
             let diskName = URL(fileURLWithPath: safePath).lastPathComponent
             return !validPhotoIdentifier(
                 identifier,
-                filenames: [Self.libraryFilename(diskName: diskName, job: job, key: key, original: true), diskName],
+                filenames: [Self.libraryFilename(diskName: diskName, job: job, key: key, original: true),
+                           Self.libraryFilename(diskName: diskName, job: job, key: key, original: true, legacy: true), diskName],
                 pairedFilename: Self.pairedVideoFilename(for: job)
             )
         }
@@ -1226,6 +1256,7 @@ extension DeferredPhotoProcessing {
                 job.stage = .blocked
             }
             job.failures["processing"] = String(describing: error)
+            await publishOriginalIfRetriesExhausted(&job, at: directory)
             try? Self.persist(job, at: directory)
         }
         if includeComposition {
@@ -1377,5 +1408,28 @@ extension DeferredPhotoProcessing {
             fields["orientation"] = String((properties[kCGImagePropertyOrientation] as? Int) ?? 1)
         }
         CameraDiagnostics.shared.record(applied ? "light_effect_applied" : "light_effect_failed", fields: fields)
+    }
+}
+
+extension DeferredPhotoProcessing {
+    /// PHOTOLOSS1118: a render that keeps throwing leaves a final-only job `.blocked` with its original only in
+    /// app storage. Once the automatic retries (`CaptureProcessingRetryState.maximumAttempts`) are used up, the
+    /// original goes to Photos, as a job parked for crashing does (`admitPhotoProcessingAttempt`). A manual
+    /// Retry still renders the processed still afterwards.
+    func publishOriginalIfRetriesExhausted(_ job: inout DeferredPhotoJob, at directory: URL) async {
+        guard job.stage == .blocked, job.saveToPhotos, !job.publishesOriginalsToPhotos,
+              !autoRetryAttempts.canRetry(job.takeID) else { return }
+        job.publishOriginalToPhotos = true
+        do {
+            _ = try await saveOriginals(&job, at: directory)
+            job.failures.removeValue(forKey: "originalSave")
+        } catch {
+            if !(error is CancellationError) { job.failures["originalSave"] = String(describing: error) }
+        }
+        CameraDiagnostics.shared.record("photo_job_failed_original_published", fields: [
+            "job": job.takeID,
+            "originals_saved": String(!job.originalKeys.isEmpty
+                && job.originalKeys.allSatisfy { job.originalPhotoLibraryIdentifiers[$0] != nil })
+        ])
     }
 }

@@ -357,7 +357,7 @@ actor CameraLUTVideoProcessor {
         let outputURL = directory.appendingPathComponent(
             ["LUT", outputIdentifier, UUID().uuidString].joined(separator: "-") + ".mov"
         )
-        let outputMetadata = metadataSnapshot?.addingMediaFields([
+        let lookFields: [String: String] = [
             "lutIdentifier": regionalLUT?.metadataIdentifier ?? item.id,
             "lutIntensity": String(regionalLUT?.maximumIntensity ?? amount),
             "lutScope": regionalLUT != nil
@@ -368,7 +368,11 @@ actor CameraLUTVideoProcessor {
             "backgroundLUTIdentifier": regionalLUT?.background?.descriptor.identifier ?? "identity",
             "backgroundLUTIntensity": String(regionalLUT?.backgroundIntensity ?? 0),
             "softwareAperture": blurFNumber.map { String(format: "f/%.1f", $0) } ?? "off"
-        ]).quickTimeMetadataItems ?? []
+        ]
+        // COLORREF1118: this render ran the look's colour correction over the whole frame (or only part of
+        // it for regions / a background-only look): the saved reference says which.
+        let outputMetadata = metadataSnapshot?.addingMediaFields(lookFields).gradedOutput(fields: lookFields)
+            .quickTimeMetadataItems ?? []
         // SAVEHW1101 (CRITFL1005): a plain full-frame take keeps the source's rate, raster and bit depth.
         var wroteAtSourceRate = false
         if !usesSoftwareRenderer, regionalLUT == nil, !backgroundOnly, blurFNumber == nil,

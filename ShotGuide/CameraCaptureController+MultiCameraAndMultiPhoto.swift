@@ -941,7 +941,10 @@ extension CameraCaptureController {
                         )
                     } catch {
                         CameraDiagnostics.shared.record(error: error, event: "photo_enqueue_failed")
-                        recentResult = nativeResult
+                        // PHOTOLOSS1118: the shot was taken without saving (the job was to publish it); with
+                        // no job its pixels live only here, so the native still goes to Photos.
+                        recentResult = await rescueUnqueuedPhoto(nativeResult, metadataSnapshot: metadataSnapshot,
+                                                                 saveToPhotos: shouldSaveFinalPhoto)
                         throw error
                     }
                     CaptureIdleScheduler.schedule()
@@ -1467,7 +1470,9 @@ extension CameraCaptureController {
                             lutConfiguration: lutConfiguration,
                             lutLibrary: colorEffectLibrary,
                             outputFormat: outputFormat,
-                            saveToPhotos: originalPublicationIntent != false,
+                            // PHOTOLOSS1118: always publish; the storage policy says whether that is the
+                            // processed still only (final-only takes used to be never published).
+                            saveToPhotos: true,
                             outputStoragePolicy: originalPublicationIntent == false ? .processedOnly : settings.outputStoragePolicy,
                             compositionRequest: compositionRequest,
                             metadataSnapshot: metadataSnapshot

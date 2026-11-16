@@ -89,6 +89,10 @@ public enum CubeLUTError: Error, Equatable, CustomStringConvertible {
     case wrongValueCount(expected: Int, actual: Int)
     case invalidDomain
     case invalidPixelData(expected: Int, actual: Int)
+    /// A `DOMAIN_MIN`/`DOMAIN_MAX` other than 0…1: the renderers look a cube up on 0…1 input.
+    case unsupportedDomain
+    /// A 3D cube larger than Core Image's colour cube takes.
+    case cubeTooLarge(size: Int, maximum: Int)
 
     public var description: String {
         switch self {
@@ -104,6 +108,8 @@ public enum CubeLUTError: Error, Equatable, CustomStringConvertible {
         case .wrongValueCount(let expected, let actual): return "expected \(expected) RGB rows, got \(actual)"
         case .invalidDomain: return "domain minimum must be lower than maximum"
         case .invalidPixelData(let expected, let actual): return "expected \(expected) RGBA bytes, got \(actual)"
+        case .unsupportedDomain: return "only cubes with DOMAIN_MIN 0 0 0 and DOMAIN_MAX 1 1 1 are supported"
+        case .cubeTooLarge(let size, let maximum): return "LUT_3D_SIZE \(size) is larger than the supported \(maximum)"
         }
     }
 }
@@ -375,6 +381,10 @@ public actor LUTLatestFrameGate<Frame: Sendable> {
 public struct CubeLUTParser: Sendable {
     public init() {}
 
+    /// The largest `LUT_3D_SIZE` read: Core Image's `CIColorCube`/`CIColorCubeWithColorSpace`
+    /// declare `inputCubeDimension` with `CIAttributeMax` 128.
+    public static let maximum3DSize = 128
+
     public func parse(_ text: String, identifier: String = "custom", name: String = "Custom", source: LUTSource = .userImported) throws -> CubeLUT {
         // LITE1103: an ordinary file needs no per-line strings. Anything unusual goes through the full parser below,
         // so it decides what is accepted and which error is thrown.
@@ -410,6 +420,9 @@ public struct CubeLUTParser: Sendable {
                     throw CubeLUTError.duplicateDirective(directive)
                 }
                 dimension = directive == "LUT_1D_SIZE" ? .oneD : .threeD
+                if dimension == .threeD, parsedSize > Self.maximum3DSize {
+                    throw CubeLUTError.cubeTooLarge(size: parsedSize, maximum: Self.maximum3DSize)
+                }
                 size = parsedSize
                 seen.insert(directive)
             case "DOMAIN_MIN", "DOMAIN_MAX":
@@ -429,6 +442,15 @@ public struct CubeLUTParser: Sendable {
 
         guard sawContent else { throw CubeLUTError.empty }
         guard let dimension, let size else { throw CubeLUTError.invalidSize }
+        // The domain is parsed and stored, but no renderer rescales input to it: refuse rather than
+        // render a cube with another domain wrongly.
+        let unit = [domainMinimum.red, domainMinimum.green, domainMinimum.blue] == [0, 0, 0]
+            && [domainMaximum.red, domainMaximum.green, domainMaximum.blue] == [1, 1, 1]
+        guard unit else {
+            guard domainMinimum.red < domainMaximum.red, domainMinimum.green < domainMaximum.green,
+                  domainMinimum.blue < domainMaximum.blue else { throw CubeLUTError.invalidDomain }
+            throw CubeLUTError.unsupportedDomain
+        }
         let descriptor = LUTDescriptor(identifier: identifier, name: name, source: source, dimension: dimension, size: size)
         return try CubeLUT(descriptor: descriptor, title: title, domainMinimum: domainMinimum, domainMaximum: domainMaximum, values: values)
     }
@@ -469,7 +491,7 @@ extension CubeLUTParser {
                     title = parts.dropFirst().joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: "\""))
                 } else if line.hasPrefix("LUT_3D_SIZE ") {
                     let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-                    guard size == nil, parts.count == 2, let parsed = Int(parts[1]), parsed >= 2, parsed <= 256 else { return nil }
+                    guard size == nil, parts.count == 2, let parsed = Int(parts[1]), parsed >= 2, parsed <= CubeLUTParser.maximum3DSize else { return nil }
                     size = parsed
                     values.reserveCapacity(parsed * parsed * parsed)
                 } else {

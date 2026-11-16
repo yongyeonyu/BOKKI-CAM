@@ -544,10 +544,12 @@ extension CameraCaptureService {
         metadataSnapshot: CaptureMetadataSnapshot? = nil
     ) async throws -> CaptureResult {
         let settings = currentSettings
+        // COLORREF1118: `data` came out of a look render; the reference that render wrote (applied to
+        // the pixels) wins over the capture's unapplied one, and a regional look writes none.
         let metadataSnapshot = enrichedMetadataSnapshot(
             metadataSnapshot,
             settings: settings
-        ).addingMediaFields(metadata)
+        ).addingMediaFields(metadata).gradedOutput(fields: metadata, renderedData: data)
         let embeddedData = metadataSnapshot.embeddingImageMetadata(
             in: data,
             codec: codec ?? settings.photoCodec
@@ -1429,7 +1431,11 @@ extension CameraCaptureService {
                 outputURL: url,
                 videoMediaTimeScale: videoDataOutput.recommendedMediaTimeScaleForAssetWriter,
                 videoSettings: encodingSettings,
-                metadata: writerMetadata(metadataSnapshot.quickTimeMetadataItems, codec: requested.videoCodec.avCodec), includeAudio: movieCarriesCaptureAudio,
+                // COLORREF1118: frames graded live carry the correction in their pixels.
+                metadata: writerMetadata(
+                    (liveGrader == nil ? metadataSnapshot : metadataSnapshot.gradedOutput(
+                        lutID: horizonLiveLUT?.item.id, intensity: horizonLiveLUT?.intensity ?? 0
+                    )).quickTimeMetadataItems, codec: requested.videoCodec.avCodec), includeAudio: movieCarriesCaptureAudio,
                 // OISAU1014A: ordinary recording keeps the selected input's
                 // channel layout; the roll writer's legacy stereo default stays intact.
                 audioSettings: audioDataOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov)
@@ -1566,11 +1572,19 @@ extension CameraCaptureService {
                 ? VideoFramingGeometry.landscapeRatio(requested.aspectRatio)
                 : Self.aspectCropRatio(for: requested.aspectRatio)
             let forceLandscapeAspect = requested.forcesLandscapeVideoOutput
+            // COLORREF1118: with the live look (only recorded beside an ungraded original, below), this
+            // movie's pixels carry the correction; the original companion keeps the unapplied reference.
+            let gradesLive = requested.mode != .cinematic && !AirPodsTrackRecorder.shared.isActive
+                && horizonLiveLUT != nil
+            let directSnapshot = gradesLive
+                ? metadataSnapshot.gradedOutput(
+                    lutID: horizonLiveLUT?.item.id, intensity: horizonLiveLUT?.intensity ?? 0)
+                : metadataSnapshot
             let direct = try HorizonLockRecorder(
                 outputURL: renderedURL,
                 videoMediaTimeScale: videoDataOutput.recommendedMediaTimeScaleForAssetWriter,
                 videoSettings: videoSettings,
-                metadata: writerMetadata(metadataSnapshot.quickTimeMetadataItems, codec: requested.videoCodec.avCodec),
+                metadata: writerMetadata(directSnapshot.quickTimeMetadataItems, codec: requested.videoCodec.avCodec),
                 includeAudio: requested.includeAudio,
                 trackTransform: CGAffineTransform(
                     rotationAngle: effectiveCaptureRotationAngle() * .pi / 180
@@ -1685,6 +1699,19 @@ extension CameraCaptureService {
                 "available_codecs": movieOutput.availableVideoCodecTypes.map(\.rawValue).joined(separator: ","),
                 "mode": requested.mode.rawValue
             ])
+            if requested.mode == .cinematic, horizonLockRecorder != nil {
+                // REVCAP1116: the Cinematic + Horizon recorder is already attached above; leaving it
+                // would make every later start fail with alreadyRecording.
+                horizonLockRecorder?.cancel()
+                horizonLockRecorder = nil
+                videoDataMultiplexer.setHorizonLock(processor: horizonLockProcessor, sink: nil,
+                                                   transformObserver: horizonLockTransformObserver)
+                configureAudioWaveformDelegate()
+                recordingSettings = nil
+                recordingURL = nil
+                Self.removeFailedRecording(at: url, stage: "codec")
+                lifecycle = .failed
+            }
             throw CaptureError.configurationFailed(
                 "\(requested.videoCodec.rawValue) is not offered at this format. Choose another format or codec."
             )

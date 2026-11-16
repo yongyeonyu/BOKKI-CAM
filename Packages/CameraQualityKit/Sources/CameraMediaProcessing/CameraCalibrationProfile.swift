@@ -140,22 +140,22 @@ public struct CameraCalibrationProfile: Codable, Equatable, Sendable {
     }
 
     /// sRGB-linear → P3-linear (Core Image's working space is linear sRGB primaries).
-    static let srgbToP3 = simd_double3x3(rows: [
-        SIMD3(0.8224621, 0.1775380, 0.0000000),
-        SIMD3(0.0331941, 0.9668058, 0.0000000),
-        SIMD3(0.0170827, 0.0723974, 0.9105199),
-    ])
+    static let srgbToP3 = CameraColorReference.srgbToP3
 
     /// The correction in Core Image's linear working space, as a filter on `image`.
+    /// COLORREF1118: the one implementation lives in `CameraColorReference`.
     public func apply(to image: CIImage) -> CIImage {
-        let m = simd_double3x3(rows: [SIMD3(matrix[0], matrix[1], matrix[2]),
-                                      SIMD3(matrix[3], matrix[4], matrix[5]),
-                                      SIMD3(matrix[6], matrix[7], matrix[8])])
-        let w = Self.srgbToP3.inverse * m * Self.srgbToP3
-        func row(_ r: Int) -> CIVector { CIVector(x: w[0][r], y: w[1][r], z: w[2][r], w: 0) }
-        return image.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": row(0), "inputGVector": row(1), "inputBVector": row(2)
-        ])
+        CameraColorReference.apply(matrix: matrix, to: image)
+    }
+}
+
+extension CameraColorReference {
+    /// COLORREF1118: the reference for a capture corrected (or to be corrected) with `profile`.
+    public init(profile: CameraCalibrationProfile, appliedToPixels: Bool) {
+        self.init(
+            matrix: profile.matrix, chartID: profile.chartID, focus: profile.focus,
+            deviceModel: profile.deviceModel, cameraID: profile.cameraID,
+            createdAt: profile.createdAt, appliedToPixels: appliedToPixels)
     }
 }
 
@@ -208,10 +208,19 @@ public final class CameraCalibrationStore: @unchecked Sendable {
     }()
 
     init() {
-        // Every look starts from the corrected picture while a profile is active.
-        CameraLUTInputCorrection.install { image, lutID in
+        Self.installInputCorrection()
+    }
+
+    /// Every look starts from the corrected picture while a profile is active. Also what a test that
+    /// replaced the global hook calls to put the app's one back.
+    public static func installInputCorrection() {
+        CameraLUTInputCorrection.install({ image, lutID in
             CameraCalibrationStore.shared.current(for: lutID)?.apply(to: image) ?? image
-        }
+        }, reference: { lutID in
+            CameraCalibrationStore.shared.current(for: lutID).map {
+                CameraColorReference(profile: $0, appliedToPixels: false)
+            }
+        })
     }
 
     private var directory: URL {

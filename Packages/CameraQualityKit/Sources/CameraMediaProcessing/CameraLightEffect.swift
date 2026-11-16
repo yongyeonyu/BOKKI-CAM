@@ -232,7 +232,7 @@ public enum CameraLightEffectEncoder {
         CGImageDestinationAddImage(destination, rendered, properties as CFDictionary)
         CameraAuxiliaryImageData.copy(from: source, to: destination)   // HDRKEEP1101: same pixel grid
         guard CGImageDestinationFinalize(destination) else { return nil }
-        return output as Data
+        return CameraColorReference.carrying(from: source, into: output as Data)   // COLORREF1118
     }
 }
 

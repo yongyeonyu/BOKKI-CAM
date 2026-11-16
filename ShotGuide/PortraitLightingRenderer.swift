@@ -548,7 +548,13 @@ struct PortraitDepthReviewView: View {
                     guard let rendered = PortraitLightingRenderer.renderAdjustedPortrait(
                         review: review, fNumber: value, subject: subject, background: background
                     ) else { throw CocoaError(.fileWriteUnknown) }
-                    let data = review.metadataSnapshot?.embeddingImageMetadata(in: rendered, codec: review.codec)
+                    // COLORREF1118: a subject or background look corrects only its region, which one
+                    // matrix cannot describe (the format has no partial mark): such a copy carries none.
+                    let regionallyGraded = subject.map { !$0.isIdentity } == true
+                        || background.map { !$0.isIdentity } == true
+                    let snapshot = regionallyGraded
+                        ? review.metadataSnapshot?.settingColorReference(nil) : review.metadataSnapshot
+                    let data = snapshot?.embeddingImageMetadata(in: rendered, codec: review.codec)
                         ?? rendered
                     let options = PHAssetResourceCreationOptions()
                     options.originalFilename = String(

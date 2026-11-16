@@ -90,7 +90,7 @@ struct CubeLUTFastParserTests {
         let accepted = [
             "LUT_3D_SIZE 2\n" + body,
             "# comment\r\nTITLE \"A b\"\r\nLUT_3D_SIZE 2\r\n" + body.replacingOccurrences(of: "\n", with: "\r\n"),
-            "LUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 2 2 2\n" + body,
+            "LUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n" + body,
             "LUT_3D_SIZE 2\n" + body.replacingOccurrences(of: "1 ", with: "1e0 "),
             "LUT_3D_SIZE 2\n" + body.replacingOccurrences(of: "\n", with: " # c\n"),
             "LUT_3D_SIZE 2\n" + body.replacingOccurrences(of: "1 ", with: "0.1234567890123456789 "),
@@ -103,6 +103,28 @@ struct CubeLUTFastParserTests {
                         "LUT_3D_SIZE 2\n" + body.replacingOccurrences(of: "1 ", with: "1.2.3 ")]
         for text in rejected {
             #expect(throws: (any Error).self, "\(text)") { try parser.parse(text) }
+        }
+    }
+
+    /// A domain other than 0…1 is refused at import (no renderer rescales to it), and a cube past
+    /// Core Image's colour cube limit is refused before its rows are read.
+    @Test func nonUnitDomainsAndOversizedCubesAreRefused() throws {
+        let body = "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n"
+        #expect(throws: CubeLUTError.unsupportedDomain) {
+            try parser.parse("LUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 2 2 2\n" + body)
+        }
+        #expect(throws: CubeLUTError.unsupportedDomain) {
+            try parser.parse("LUT_3D_SIZE 2\nDOMAIN_MIN -0.1 0 0\n" + body)
+        }
+        #expect(throws: CubeLUTError.invalidDomain) {
+            try parser.parse("LUT_3D_SIZE 2\nDOMAIN_MIN 1 1 1\nDOMAIN_MAX 0 0 0\n" + body)
+        }
+        let limit = CubeLUTParser.maximum3DSize
+        #expect(throws: CubeLUTError.cubeTooLarge(size: limit + 1, maximum: limit)) {
+            try parser.parse("LUT_3D_SIZE \(limit + 1)\n" + body)
+        }
+        #expect(throws: CubeLUTError.wrongValueCount(expected: limit * limit * limit, actual: 8)) {
+            try parser.parse("LUT_3D_SIZE \(limit)\n" + body)
         }
     }
 }

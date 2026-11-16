@@ -477,10 +477,15 @@ actor DualAspectVideoProcessor {
             videoComposition = AVVideoComposition(configuration: configuration)
         }
 
+        // COLORREF1118: only the Core Image grade branch above runs the look's correction.
+        let gradedInThisPass = grade != nil && !(rotationTimeline != nil && paneOrientation != nil && defaultPaneOrientation != nil)
+        let outputSnapshot = gradedInThisPass
+            ? grade.flatMap { metadataSnapshot?.gradedOutput(lutID: $0.item.id, intensity: $0.intensity) }
+            : metadataSnapshot
         // SAVEHW1101 (CRITFL1005): keeps the source's rate per pixel and bit depth when it can.
         let wroteAtSourceQuality = usesSoftwareRenderer ? false : try await CompositedVideoWriter.exportKeepingSourceQuality(
             asset: composition, videoComposition: videoComposition, outputURL: outputURL,
-            metadata: metadataSnapshot?.quickTimeMetadataItems ?? [],
+            metadata: outputSnapshot?.quickTimeMetadataItems ?? [],
             diagnostics: { CameraDiagnostics.shared.record("dual_aspect_\($0)", fields: $1) })
         if !wroteAtSourceQuality {
             guard let exporter = AVAssetExportSession(
@@ -488,7 +493,7 @@ actor DualAspectVideoProcessor {
                 presetName: AVAssetExportPresetHEVCHighestQuality
             ) else { throw CaptureError.captureFailed("The simultaneous-ratio video encoder could not be created.") }
             exporter.videoComposition = videoComposition
-            exporter.metadata = metadataSnapshot?.quickTimeMetadataItems ?? []
+            exporter.metadata = outputSnapshot?.quickTimeMetadataItems ?? []
             try await exporter.export(to: outputURL, as: .mov)
         }
         try await Self.validateOutput(

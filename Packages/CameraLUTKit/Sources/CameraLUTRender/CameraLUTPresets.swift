@@ -1,5 +1,6 @@
 import CameraLUTCore
 import Foundation
+import os
 
 public enum CameraLUTPresetError: Error, Equatable, LocalizedError {
     case missingCube(String)
@@ -140,7 +141,20 @@ public enum CameraLUTPresets {
 
     /// Identity, the cities in order, then the look the user tunes. `directory` holds the `.cube` files.
     /// A look that is a formula with no cube file gets a cube that only names it.
+    /// One missing or unreadable cube is left out (logged, and kept in `lastSkippedCubes`) instead of
+    /// failing the whole library. Kept `throws` for existing callers; it no longer throws.
     public static func load(cubesIn directory: URL) throws -> [CubeLUT] {
+        load(cubesIn: directory, onSkipped: nil)
+    }
+
+    /// The bundled looks left out by the last `load`, as look name → reason. Empty when all loaded.
+    public static var lastSkippedCubes: [String: String] { skippedLock.withLock { skipped } }
+    private static let skippedLock = NSLock()
+    nonisolated(unsafe) private static var skipped: [String: String] = [:]
+    private static let logger = Logger(subsystem: "com.bokki.cameralutkit", category: "presets")
+
+    /// `load(cubesIn:)`, telling `onSkipped` (look name, error) about each bundled cube left out.
+    public static func load(cubesIn directory: URL, onSkipped: ((String, Error) -> Void)?) -> [CubeLUT] {
         // LITE1103: every core parses, one file each. LUTSTEP1111: high-performance looks are listed only where they run.
         let cities = Self.cities.filter { city in
             CameraLUTHighPerformance.isEnabled || CameraLUTRecipe.recipe(forIdentifier: "shotguide-" + city.file)?.isStepped != true
@@ -161,7 +175,20 @@ public enum CameraLUTPresets {
                 }
             }
         }
-        return [LUTCatalog.identity3D(size: 17)] + (try parsed.map { try $0!.get() })   // LUTRECIPE1102: one look the user tunes, after the cities
+        var loaded: [CubeLUT] = []
+        var left: [String: String] = [:]
+        for (index, result) in parsed.enumerated() {
+            switch result! {
+            case .success(let cube): loaded.append(cube)
+            case .failure(let error):
+                let name = cities[index].name
+                left[name] = String(describing: error)
+                logger.error("Bundled LUT \(name, privacy: .public) left out: \(String(describing: error), privacy: .public)")
+                onSkipped?(name, error)
+            }
+        }
+        skippedLock.withLock { skipped = left }
+        return [LUTCatalog.identity3D(size: 17)] + loaded   // LUTRECIPE1102: one look the user tunes, after the cities
             + [LUTCatalog.identity3D(size: 2, identifier: CameraLUTRecipe.customIdentifier, name: "Custom")]
     }
 }

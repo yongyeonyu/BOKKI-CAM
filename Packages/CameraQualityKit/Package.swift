@@ -53,7 +53,8 @@ let package = Package(
                 "CameraMediaProcessing",
                 "CameraQualityCore",
                 .product(name: "CameraContracts", package: "CameraContracts"),
-                .product(name: "CameraLUTCore", package: "CameraLUTKit")
+                .product(name: "CameraLUTCore", package: "CameraLUTKit"),
+                .product(name: "CameraLUTRender", package: "CameraLUTKit")
             ]
         )
     ]

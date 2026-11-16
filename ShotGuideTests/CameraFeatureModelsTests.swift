@@ -47,6 +47,8 @@ import struct CameraCore.SensorUprightSnapshot
 import enum ImagePipeline.MultiPhotoOutputFormat
 import UniformTypeIdentifiers
 import VideoModes
+import CameraLUTRender
+import CameraMediaProcessing
 import XCTest
 import struct CameraCore.RegularVideoFramePacing
 import SwiftUI
@@ -5665,6 +5667,144 @@ final class CameraFeatureModelsTests: XCTestCase {
             now: now,
             hasFullAccuracy: true
         ))
+    }
+
+    /// COLORREF1118: the colour reference rides in the QuickTime metadata and in photo XMP; a regional
+    /// look drops it, and a snapshot without one writes nothing.
+    func testCaptureMetadataSnapshotCarriesTheColorReference() throws {
+        let reference = CameraColorReference(
+            matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], chartID: "cc24", deviceModel: "iPhone17,1", cameraID: "back",
+            createdAt: Date(timeIntervalSince1970: 1_800_000_000), appliedToPixels: false)
+        let plain = CaptureMetadataSnapshot.current(location: nil)
+        XCTAssertNil(plain.colorReference)
+        XCTAssertFalse(plain.quickTimeMetadataItems.contains { $0.identifier == CameraColorReference.quickTimeIdentifier })
+        let snapshot = CaptureMetadataSnapshot.current(location: nil, colorReference: reference)
+        XCTAssertEqual(CameraColorReference.reference(in: snapshot.quickTimeMetadataItems), reference)
+        XCTAssertEqual(snapshot.addingMediaFields(["a": "b"]).colorReference, reference)
+        let regional = snapshot.gradedOutput(fields: ["lutIdentifier": "x", "lutIntensity": "1", "lutScope": "regional"])
+        XCTAssertNil(regional.colorReference)
+        XCTAssertEqual(snapshot.gradedOutput(fields: ["lutIdentifier": "identity", "lutIntensity": "0"]).colorReference, reference)
+    }
+
+    // MARK: COLORREF1118 render-time reference
+
+    private func colorReferenceFixture(applied: Bool, chart: String = "cc24") -> CameraColorReference {
+        CameraColorReference(
+            matrix: [1.05, -0.02, -0.03, 0.01, 0.98, 0.01, -0.01, 0.02, 0.99], chartID: chart,
+            deviceModel: "iPhone17,1", cameraID: "WideAngleCamera-back",
+            createdAt: Date(timeIntervalSince1970: 1_800_000_000), appliedToPixels: applied)
+    }
+
+    private func colorReferenceHEIC(_ reference: CameraColorReference?) throws -> Data {
+        let image = CIImage(color: CIColor(red: 0.5, green: 0.4, blue: 0.3)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 48))
+        let data = try XCTUnwrap(CIContext().heifRepresentation(
+            of: image, format: .RGBA8, colorSpace: try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))))
+        return try reference.map { try XCTUnwrap($0.embedding(inImageData: data)) } ?? data
+    }
+
+    private func swapCube() throws -> CubeLUT {
+        let rows = (0..<8).map { i in "\(Double(i >> 2 & 1)) \(Double(i >> 1 & 1)) \(Double(i & 1))" }
+        return try CubeLUTParser().parse("LUT_3D_SIZE 2\n" + rows.joined(separator: "\n"),
+                                         identifier: "swap", name: "Swap", source: .builtIn)
+    }
+
+    /// The look render corrects through the global hook and marks the file applied; the save path
+    /// (`saveProcessedPhoto` and the deferred queue both use `embeddingProcessedImageMetadata`) must keep
+    /// that, not write the capture's unapplied reference over it, or BOKKI Filter corrects twice.
+    func testProcessedPhotoKeepsTheRendersAppliedReference() throws {
+        _ = CameraCalibrationStore.shared
+        defer { CameraCalibrationStore.installInputCorrection() }
+        let captured = colorReferenceFixture(applied: false)
+        let hook = colorReferenceFixture(applied: false, chart: "hook")
+        CameraLUTInputCorrection.install({ image, _ in image }, reference: { _ in hook })
+        let rendered = try CameraEncodedImageProcessor().process(
+            originalData: try colorReferenceHEIC(captured), lut: try swapCube(), intensity: 1, outputFormat: .heif).data
+        XCTAssertEqual(CameraColorReference.reference(inImageData: rendered)?.appliedToPixels, true)
+
+        // The calibration changes (or the job resumes in a later session) before the file is saved.
+        CameraLUTInputCorrection.install(nil)
+        let snapshot = CaptureMetadataSnapshot.current(location: nil, colorReference: captured)
+        let fields = ["lutIdentifier": "swap", "lutIntensity": "1", "lutScope": "full_frame"]
+        let saved = try XCTUnwrap(snapshot.embeddingProcessedImageMetadata(in: rendered, fields: fields, codec: .heif))
+        var expected = hook
+        expected.appliedToPixels = true
+        XCTAssertEqual(CameraColorReference.reference(inImageData: saved), expected)
+
+        // A regional look writes none, even over a file that carried one.
+        let regional = try XCTUnwrap(snapshot.embeddingProcessedImageMetadata(
+            in: rendered, fields: fields.merging(["lutScope": "regions"]) { _, new in new }, codec: .heif))
+        XCTAssertNil(CameraColorReference.reference(inImageData: regional))
+        // An original keeps the capture's unapplied one.
+        let original = try XCTUnwrap(snapshot.embeddingImageMetadata(in: try colorReferenceHEIC(nil), codec: .heif))
+        XCTAssertEqual(CameraColorReference.reference(inImageData: original), captured)
+    }
+
+    /// With a calibration active (through the hook the store installs), a full-frame look marks the reference
+    /// applied; intensity 0, identity and a regional look do not.
+    func testGradedOutputWithAnActiveCalibration() {
+        _ = CameraCalibrationStore.shared
+        defer { CameraCalibrationStore.installInputCorrection() }
+        let active = colorReferenceFixture(applied: false, chart: "active")
+        CameraLUTInputCorrection.install({ image, _ in image }, reference: { $0 == "shotguide-seoul" ? active : nil })
+        XCTAssertEqual(CaptureMetadataSnapshot.colorReference(forLUTID: "shotguide-seoul"), active)
+        let snapshot = CaptureMetadataSnapshot.current(location: nil, colorReference: active)
+        var applied = active
+        applied.appliedToPixels = true
+        XCTAssertEqual(snapshot.gradedOutput(lutID: "shotguide-seoul", intensity: 0.8).colorReference, applied)
+        XCTAssertEqual(snapshot.gradedOutput(fields: ["lutIdentifier": "shotguide-seoul", "lutIntensity": "1"])
+            .colorReference, applied)
+        XCTAssertEqual(snapshot.gradedOutput(lutID: "shotguide-seoul", intensity: 0).colorReference, active)
+        XCTAssertEqual(snapshot.gradedOutput(lutID: "identity", intensity: 1).colorReference, active)
+        XCTAssertEqual(snapshot.gradedOutput(lutID: "shotguide-other", intensity: 1).colorReference, active)
+        XCTAssertNil(snapshot.gradedOutput(lutID: "shotguide-seoul", intensity: 1, fullFrame: false).colorReference)
+    }
+
+    /// COLORREF1118: a lens other than the one the calibration was made on gets no reference.
+    func testMultiPhotoLensReferenceBelongsToTheActiveCameraOnly() {
+        let wide = colorReferenceFixture(applied: false)
+        XCTAssertTrue(DeferredPhotoProcessing.colorReference(wide, belongsTo: .backWide))
+        XCTAssertFalse(DeferredPhotoProcessing.colorReference(wide, belongsTo: .backUltraWide))
+        XCTAssertFalse(DeferredPhotoProcessing.colorReference(wide, belongsTo: .backTelephoto))
+        XCTAssertTrue(DeferredPhotoProcessing.colorReference(nil, belongsTo: .backTelephoto))
+    }
+
+    /// PHOTOLOSS1118: the frames of one graded burst get their own capture times and Photos names, so
+    /// the duplicate lookup (name, ±2 s) can never take frame 1 for frame 2.
+    func testBurstFramesGetDistinctTimesAndLibraryNames() {
+        let base = CaptureMetadataSnapshot.current(capturedAt: Date(timeIntervalSince1970: 1_800_000_000.25), location: nil)
+        let frameTimes = Array(repeating: base.capturedAt, count: 5)
+        let snapshots = CaptureMetadataSnapshot.burstFrameSnapshots(base, frameTimes: frameTimes)
+        XCTAssertEqual(Set(snapshots.map(\.capturedAt)).count, 5)
+        XCTAssertEqual(snapshots.map(\.capturedAt), snapshots.map(\.capturedAt).sorted())
+        let jobs = snapshots.map { snapshot in
+            DeferredPhotoJobManifest(kind: .singlePhoto, takeID: UUID().uuidString, lutIdentifier: "shotguide-seoul",
+                             metadataSnapshot: snapshot, originalFiles: ["original": "originals/a.heic"],
+                             lutFile: nil, saveToPhotos: true, createdAt: snapshot.capturedAt)
+        }
+        let names = jobs.map {
+            DeferredPhotoProcessing.libraryFilename(diskName: "ShotGuide-x-processed.heic", job: $0,
+                                                    key: "derivative:processed", original: false)
+        }
+        XCTAssertEqual(Set(names).count, names.count)
+        XCTAssertEqual(Set(names.map { $0.split(separator: "_").prefix(3).joined(separator: "_") }).count,
+                       names.count, "the time part alone also differs per frame")
+        // Even with one shared time, two jobs never share a name; the old name stays readable for readback.
+        let shared = [UUID().uuidString, UUID().uuidString].map {
+            DeferredPhotoJobManifest(kind: .singlePhoto, takeID: $0, lutIdentifier: "shotguide-seoul",
+                             metadataSnapshot: base, originalFiles: ["original": "originals/a.heic"],
+                             lutFile: nil, saveToPhotos: true, createdAt: base.capturedAt)
+        }
+        let sharedNames = shared.map {
+            DeferredPhotoProcessing.libraryFilename(diskName: "a.heic", job: $0, key: "original", original: true)
+        }
+        XCTAssertNotEqual(sharedNames[0], sharedNames[1])
+        XCTAssertEqual(
+            DeferredPhotoProcessing.libraryFilename(diskName: "a.heic", job: shared[0], key: "original", original: true, legacy: true),
+            DeferredPhotoProcessing.libraryFilename(diskName: "a.heic", job: shared[1], key: "original", original: true, legacy: true))
+        XCTAssertEqual(DeferredPhotoProcessing.libraryTag(takeID: "abc"), DeferredPhotoProcessing.libraryTag(takeID: "abc"))
+        // Plain burst (pending importer): 8 characters of the job's ID.
+        XCTAssertTrue(PendingLibraryName.make(base, kind: "Photo", ext: "heic", unique: "0123abcd-ffff")
+            .hasSuffix("_0123abcd.heic"))
     }
 
     func testCaptureMetadataSnapshotBuildsPublicQuickTimeMetadataWithoutUniqueDeviceID() {

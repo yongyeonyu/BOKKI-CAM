@@ -46,6 +46,31 @@ public struct CameraPreparedLUTCube: Equatable, Sendable {
     }
 }
 
+/// An auxiliary image (an HDR gain map) taken from a source file, to be attached to an output.
+public struct CameraLUTAuxiliaryImage: @unchecked Sendable {
+    public let type: CFString
+    public let info: CFDictionary
+
+    public init(type: CFString, info: CFDictionary) {
+        self.type = type
+        self.info = info
+    }
+
+    /// The source's HDR gain map (Apple's or the ISO one), if it has one.
+    public static func gainMap(from source: CGImageSource, at index: Int = 0) -> CameraLUTAuxiliaryImage? {
+        for type in [kCGImageAuxiliaryDataTypeISOGainMap, kCGImageAuxiliaryDataTypeHDRGainMap] {
+            if let info = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, index, type) {
+                return CameraLUTAuxiliaryImage(type: type, info: info)
+            }
+        }
+        return nil
+    }
+
+    public static func gainMap(inImageData data: Data) -> CameraLUTAuxiliaryImage? {
+        CGImageSourceCreateWithData(data as CFData, nil).flatMap { gainMap(from: $0) }
+    }
+}
+
 public final class CameraLUTRenderer: @unchecked Sendable {
     public static let shared = CameraLUTRenderer()
 
@@ -69,6 +94,20 @@ public final class CameraLUTRenderer: @unchecked Sendable {
     private let context: CIContext
     private let cacheLock = NSLock()
     private var preparedCubes: [UInt64: CameraPreparedLUTCube] = [:]
+    /// Least recently used first; `preparedCubes` keeps at most `preparedCubeLimit` (a 33³ float cube is
+    /// ~575 KB, a 65³ one ~4.4 MB, and every imported or tuned look used to stay for the process's life).
+    private var preparedCubeOrder: [UInt64] = []
+    static let preparedCubeLimit = 8
+    var preparedCubeCount: Int { cacheLock.withLock { preparedCubes.count } }
+
+    /// Call with `cacheLock` held.
+    private func touchPreparedCube(_ fingerprint: UInt64) {
+        if let index = preparedCubeOrder.firstIndex(of: fingerprint) { preparedCubeOrder.remove(at: index) }
+        preparedCubeOrder.append(fingerprint)
+        while preparedCubeOrder.count > Self.preparedCubeLimit {
+            preparedCubes[preparedCubeOrder.removeFirst()] = nil
+        }
+    }
 
     public init(context: CIContext = CIContext(options: [.cacheIntermediates: false])) {
         self.context = context
@@ -81,6 +120,7 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         let fingerprint = Self.fingerprint(of: lut)
         cacheLock.lock()
         if let cached = preparedCubes[fingerprint] {
+            touchPreparedCube(fingerprint)
             cacheLock.unlock()
             return cached
         }
@@ -97,6 +137,7 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         )
         cacheLock.lock()
         preparedCubes[fingerprint] = prepared
+        touchPreparedCube(fingerprint)
         cacheLock.unlock()
         return prepared
     }
@@ -232,17 +273,19 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         colorContract: CameraImageColorContract = .displayP3SDR,
         quality: Double = 1.0,  // PHOTOQ1101 (user: no compression)
         metadata: CGImageMetadata? = nil,
-        properties: [CFString: Any] = [:]
+        properties: [CFString: Any] = [:],
+        auxiliaryImages: [CameraLUTAuxiliaryImage] = []   // COLORREF1118: e.g. the source's HDR gain map
     ) throws -> Data {
         try validate(colorContract)
-        if metadata != nil || !properties.isEmpty {
+        if metadata != nil || !properties.isEmpty || !auxiliaryImages.isEmpty {
             return try encodedRepresentation(
                 of: image,
                 type: UTType.jpeg.identifier as CFString,
                 colorContract: colorContract,
                 quality: quality,
                 metadata: metadata,
-                properties: properties
+                properties: properties,
+                auxiliaryImages: auxiliaryImages
             )
         }
         guard let data = context.jpegRepresentation(
@@ -263,20 +306,25 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         colorContract: CameraImageColorContract = .displayP3SDR,
         quality: Double = 1.0,  // PHOTOQ1101 (user: no compression)
         metadata: CGImageMetadata? = nil,
-        properties: [CFString: Any] = [:]
+        properties: [CFString: Any] = [:],
+        auxiliaryImages: [CameraLUTAuxiliaryImage] = []   // COLORREF1118: e.g. the source's HDR gain map
     ) throws -> Data {
         try validate(colorContract)
-        guard colorContract.output.bitDepth == .eight else {
-            throw CameraLUTRenderError.tenBitEncodingRequiresFileDestination
+        // COLORREF1118: a 10-bit contract writes a 10-bit file (it used to be refused).
+        if colorContract.output.bitDepth != .eight {
+            return try heif10Representation(
+                of: image, colorContract: colorContract, quality: quality,
+                metadata: metadata, properties: properties, auxiliaryImages: auxiliaryImages)
         }
-        if metadata != nil || !properties.isEmpty {
+        if metadata != nil || !properties.isEmpty || !auxiliaryImages.isEmpty {
             return try encodedRepresentation(
                 of: image,
                 type: UTType.heic.identifier as CFString,
                 colorContract: colorContract,
                 quality: quality,
                 metadata: metadata,
-                properties: properties
+                properties: properties,
+                auxiliaryImages: auxiliaryImages
             )
         }
         guard let data = context.heifRepresentation(
@@ -291,6 +339,36 @@ public final class CameraLUTRenderer: @unchecked Sendable {
             throw CameraLUTRenderError.outputUnavailable
         }
         return data
+    }
+
+    /// COLORREF1118: a 10-bit HEIF (no banding in gradients, no quality loss against a 10-bit source).
+    /// Metadata, properties and auxiliary images (a source HDR gain map) are written with it.
+    public func heif10Representation(
+        of image: CIImage,
+        colorContract: CameraImageColorContract = .displayP3SDR,
+        quality: Double = 1.0,
+        metadata: CGImageMetadata? = nil,
+        properties: [CFString: Any] = [:],
+        auxiliaryImages: [CameraLUTAuxiliaryImage] = []
+    ) throws -> Data {
+        try validate(colorContract)
+        let space = try colorSpace(for: colorContract.output)
+        let clamped = LUTIntensity.clamped(quality)
+        if metadata == nil, properties.isEmpty, auxiliaryImages.isEmpty {
+            do {
+                return try context.heif10Representation(
+                    of: image, colorSpace: space,
+                    options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: clamped])
+            } catch {
+                throw CameraLUTRenderError.outputUnavailable
+            }
+        }
+        // ImageIO writes a 10-bit HEIC from a 16-bit float picture.
+        guard let cgImage = context.createCGImage(image, from: image.extent, format: .RGBAh, colorSpace: space) else {
+            throw CameraLUTRenderError.outputUnavailable
+        }
+        return try encode(cgImage, type: UTType.heic.identifier as CFString, quality: clamped,
+                          metadata: metadata, properties: properties, auxiliaryImages: auxiliaryImages)
     }
 
     public func createCGImage(
@@ -386,9 +464,22 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         colorContract: CameraImageColorContract,
         quality: Double,
         metadata: CGImageMetadata?,
-        properties: [CFString: Any]
+        properties: [CFString: Any],
+        auxiliaryImages: [CameraLUTAuxiliaryImage] = []
     ) throws -> Data {
         let cgImage = try createCGImage(image, colorContract: colorContract)
+        return try encode(cgImage, type: type, quality: LUTIntensity.clamped(quality),
+                          metadata: metadata, properties: properties, auxiliaryImages: auxiliaryImages)
+    }
+
+    private func encode(
+        _ cgImage: CGImage,
+        type: CFString,
+        quality: Double,
+        metadata: CGImageMetadata?,
+        properties: [CFString: Any],
+        auxiliaryImages: [CameraLUTAuxiliaryImage]
+    ) throws -> Data {
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
             output,
@@ -399,7 +490,7 @@ public final class CameraLUTRenderer: @unchecked Sendable {
             throw CameraLUTRenderError.outputUnavailable
         }
         var destinationProperties = properties
-        destinationProperties[kCGImageDestinationLossyCompressionQuality] = LUTIntensity.clamped(quality)
+        destinationProperties[kCGImageDestinationLossyCompressionQuality] = quality
         if let metadata {
             CGImageDestinationAddImageAndMetadata(
                 destination,
@@ -413,6 +504,9 @@ public final class CameraLUTRenderer: @unchecked Sendable {
                 cgImage,
                 destinationProperties as CFDictionary
             )
+        }
+        for auxiliary in auxiliaryImages {
+            CGImageDestinationAddAuxiliaryDataInfo(destination, auxiliary.type, auxiliary.info)
         }
         guard CGImageDestinationFinalize(destination) else {
             throw CameraLUTRenderError.outputUnavailable

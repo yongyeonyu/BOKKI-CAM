@@ -329,7 +329,8 @@ actor DualCapturePiPVideoProcessor {
         if let requestedBitRate, requestedBitRate > 0 {
             metadataFields["pipRequestedBitRate"] = String(requestedBitRate)
         }
-        let exportMetadata = metadataSnapshot?.addingMediaFields(metadataFields).quickTimeMetadataItems ?? []
+        let exportMetadata = metadataSnapshot?.addingMediaFields(metadataFields)
+            .settingColorReference(nil).quickTimeMetadataItems ?? []   // COLORREF1118: two cameras, no single matrix
         do {
             try await CompositedVideoWriter.export(
                 composition: composition,

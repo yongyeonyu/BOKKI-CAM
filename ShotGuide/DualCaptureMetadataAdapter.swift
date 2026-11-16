@@ -19,7 +19,10 @@ func dualCaptureMetadataItems(
     { additionalFields in
         guard let snapshot else { return [] }
         let fields = cameraFields.merging(["cameraRole": role]) { current, _ in current }
-        return snapshot.addingMediaFields(fields)
+        // COLORREF1118: the loaded calibration belongs to the camera the app was last set to, and a
+        // PiP composite mixes two cameras, so a dual capture carries no colour reference.
+        return snapshot.settingColorReference(nil)
+            .addingMediaFields(fields)
             .addingMediaFields(additionalFields)
             .quickTimeMetadataItems
     }
