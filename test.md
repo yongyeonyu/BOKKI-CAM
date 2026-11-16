@@ -14,6 +14,8 @@ git show 1903d9a:test.md
 
 ## 현재 상태 (2026-11-16)
 
+- 2026-11-16(REALTIME1116, 커밋 `b021309` 앱을 나가도 처리 계속, `abb887c` A20 Pro Multi Camera "Finish?" 생략): iPhone 11 Pro `ShotGuideTests` 일부 실행 2회 — 처리 큐·저널·사진 처리 60/0(`/Volumes/BOKKICamWork/logs/realtime1116a/unit.log`), 저장 계획·녹화 단계 포함 69/0(`realtime1116d/unit.log`). ShotGuideCameraKit `RecordedTakeSavePlanTests`·`DeviceFeatureTableTests` 호스트 통과. iPhone 18 Pro Max 실측(Debug, `-ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun -ShotGuideUITestPerformanceSoak -ShotGuideUITestMinimumFreeBytes 15000000000 -ShotGuideUITestRecordingResolution uhd4K -ShotGuideUITestRecordingAspect 16:9`, 60초×3, 모두 completed, 발열 0~1): Multi Camera 실시간 PiP 정지→전체 저장 2.3초, 실시간 합성 거절(`-ShotGuideUITestForceDeferredPiP`) 뒤 묻지 않고 합성 저장 27.2~27.3초(질문 없음 `awaits_finish_approval=false`), 10분 실시간 PiP 26.0초. Video + LUT(Summer Platform) 실시간 4K30 저장 0.9~1.0초·누락 6/1823, 4K60 1.0초·누락 22/3641(시작 1초 안의 끊김). Multi Camera 4K60 요청은 30 fps로 적용됨. 결과 JSON은 `/Volumes/BOKKICamWork/logs/realtime1116c/night/`(외장 이미지라 보관 안 됨). 측정 영상이 iPhone 18 사진 앱에 약 36 GB 남음.
+
 
 - 2026-11-16(REVIEW1116, 6개 영역 리뷰 수정 + COLORREF1118 + REFACTOR1116 병합 `092f2f1` 이후): iPhone 11 Pro `ShotGuideTests` 881 통과·0 실패(`Scripts/run_device_unit_tests.sh`, 로그 `/Volumes/BOKKICamWork/logs/unit-final/unit.log`, 외장 이미지라 보관 안 됨). 같은 날 병합 전 실행에서 `MultiCamRotationTests.testMCROTA1009…` 1건 간헐 실패(backlog REVIEW1116). 패키지 호스트 테스트: CameraContracts 125, CameraEngineKit 43, CameraPreviewKit 29, CameraOverlayKit 19+Swift Testing(정렬기 14), CameraLUTKit 103·건너뜀 7, CameraQualityKit 148·건너뜀 5 모두 0 실패. ShotGuideCameraKit 멀티캠 필터 22건 통과. iPhone 18은 사용자 보유로 미실행.
 

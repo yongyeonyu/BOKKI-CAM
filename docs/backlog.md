@@ -474,6 +474,9 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - 불확실: 블루투스 UID 평문 저장, 확장 타깃 개인정보 매니페스트 미감사 (docs/review-2026-10-19/release-readiness.md:15)
 
 - [CORRUPT1105] 실시간 LUT NaN 수정: iPhone 11 ISO 3074 수동 노출 5개 LUT 통과. iPhone 18 어두운 장면, 기기 적용 ISO 로그 확인 남음. 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
+- [REALTIME1116] Multi Camera 4K60 요청이 `fallbackReasons` 없이 30 fps로 적용됨(iPhone 18 Pro Max 11/16). 기기 한계면 사유를 남기고, 아니면 원인 확인.
+- [REALTIME1116] 단일 카메라 실시간 HUD는 새 기능·UI라 결정 필요 [손](HUD는 지금 Multi Camera 전용). 실시간 Voice Clear는 두 번째 실시간 오디오 writer가 필요한 큰 작업. AirPods WAV는 이미 촬영 중 기록됨.
+- [REALTIME1116] iPhone 18 사진 앱의 측정 영상(약 36 GB, 11/16 21:09~21:44) 삭제 [손].
 - [FINISH1105] 질문 창과 진행 화면 직접 조작 확인, 합성본 화면 확인 [손]. iPhone 18 대기열의 측정 촬영 항목 정리. Dual Aspect + Berlin 저장 56.6초 원인. 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
 - [STORCLR1106] iPhone 18에서 앱 내부 파일 자동 삭제 확인(사진 작업 폴더, Dual Aspect, AirPods 녹음).
 - [LIVECOLOR1105] 실시간·후처리 실제 촬영 색 비교 [손].
