@@ -305,6 +305,8 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         return (baked.tfMax, hasher.finalize(), grey)
     }
 
+#if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+    // REFACTOR1117: probe-only readbacks stay out of Release.
     /// `-ShotGuideUITestLiveLUTBakeStress`: the lattice's values, to say how far apart two bakes that differ are.
     func latticeForStress(buffer: CVPixelBuffer) -> [Float16]? {
         guard let baked = bake(buffer: buffer) else { return nil }
@@ -321,6 +323,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     func bakeForStress(buffer: CVPixelBuffer) -> (tfMax: Float, lattice: Int, grey: Bool)? {
         bake(buffer: buffer).map(Self.fingerprint)
     }
+#endif
 
     private func bake(buffer: CVPixelBuffer) -> Baked? {
         let attachments = CVBufferCopyAttachments(buffer, .shouldPropagate) as NSDictionary? ?? [:]
