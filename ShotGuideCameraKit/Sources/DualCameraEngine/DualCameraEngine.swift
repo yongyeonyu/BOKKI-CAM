@@ -39,33 +39,6 @@ public struct DualCaptureFormatRecoveryPolicy: Sendable {
     }
 }
 
-public struct DualCameraPair: Codable, Equatable, Sendable {
-    public let frontCameraID: String
-    public let backCameraID: String
-
-    public init(frontCameraID: String, backCameraID: String) {
-        self.frontCameraID = frontCameraID
-        self.backCameraID = backCameraID
-    }
-}
-
-public enum DualCameraAvailability: String, Codable, Sendable {
-    case available
-    case unavailable
-}
-
-public struct DualCameraRoutingDecision: Codable, Equatable, Sendable {
-    public let availability: DualCameraAvailability
-    public let pair: DualCameraPair?
-    public let reason: String?
-
-    public init(availability: DualCameraAvailability, pair: DualCameraPair? = nil, reason: String? = nil) {
-        self.availability = availability
-        self.pair = pair
-        self.reason = reason
-    }
-}
-
 public struct SyncPlanner: Sendable {
     public init() {}
 

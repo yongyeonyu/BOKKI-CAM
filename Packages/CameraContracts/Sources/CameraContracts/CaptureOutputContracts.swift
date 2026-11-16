@@ -110,34 +110,6 @@ public struct AudioMixProfile: Codable, Equatable, Sendable {
     }
 }
 
-public struct AudioSyncSnapshot: Codable, Equatable, Sendable {
-    public let epochID: String
-    public let sampleRate: Double
-    public let channelCount: Int
-    public let firstSamplePTS: CaptureClock
-    public let firstHostTime: CaptureClock
-    public let offsetNanoseconds: Int64
-    public let generation: UInt64
-
-    public init(
-        epochID: String,
-        sampleRate: Double,
-        channelCount: Int,
-        firstSamplePTS: CaptureClock,
-        firstHostTime: CaptureClock,
-        offsetNanoseconds: Int64 = 0,
-        generation: UInt64 = 0
-    ) {
-        self.epochID = epochID
-        self.sampleRate = sampleRate.isFinite ? max(0, sampleRate) : 0
-        self.channelCount = max(0, channelCount)
-        self.firstSamplePTS = firstSamplePTS
-        self.firstHostTime = firstHostTime
-        self.offsetNanoseconds = offsetNanoseconds
-        self.generation = generation
-    }
-}
-
 public enum HUDWidgetMediaKind: String, Codable, CaseIterable, Sendable {
     case image
     case gif

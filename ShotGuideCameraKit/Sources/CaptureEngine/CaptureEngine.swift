@@ -372,14 +372,6 @@ public actor CaptureEngine {
         if layer.session === session { layer.session = nil }
     }
 
-    /// Rotation for the attached preview connections (the handle's only graph control).
-    public func setPreviewRotation(degrees: Double) {
-        for entry in previewLayers.values {
-            guard let connection = entry.layer?.connection, connection.isVideoRotationAngleSupported(degrees) else { continue }
-            connection.videoRotationAngle = degrees
-        }
-    }
-
     private func reattachPreviews() {
         previewLayers = previewLayers.filter { $0.value.layer != nil }
         for entry in previewLayers.values {

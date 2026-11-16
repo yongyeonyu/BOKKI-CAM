@@ -327,22 +327,6 @@ public struct CameraOrientationResolution: Codable, Equatable, Sendable {
     }
 }
 
-public struct CameraResourceBudget: Codable, Equatable, Sendable {
-    public let maximumResidentBytes: UInt64
-    public let maximumBufferedFrames: Int
-    public let thermalLevel: Int
-
-    public init(
-        maximumResidentBytes: UInt64,
-        maximumBufferedFrames: Int,
-        thermalLevel: Int
-    ) {
-        self.maximumResidentBytes = maximumResidentBytes
-        self.maximumBufferedFrames = max(1, maximumBufferedFrames)
-        self.thermalLevel = min(max(thermalLevel, 0), 3)
-    }
-}
-
 public struct CameraEngineEvent: Codable, Equatable, Sendable {
     public let name: String
     public let generation: UInt64
@@ -381,40 +365,6 @@ public struct CinematicFocusCommand: Codable, Equatable, Sendable {
         self.normalizedX = min(max(normalizedX, 0), 1)
         self.normalizedY = min(max(normalizedY, 0), 1)
         self.strength = strength
-    }
-}
-
-public enum PanoramaDirection: String, Codable, Sendable {
-    case left
-    case right
-    case up
-    case down
-}
-
-public enum PanoramaCompletion: String, Codable, Sendable {
-    case capturing
-    case completed
-    case cancelledNoMovement
-    case failed
-}
-
-public struct PanoramaCaptureState: Codable, Equatable, Sendable {
-    public let direction: PanoramaDirection
-    public let accumulatedTranslation: Double
-    public let alignmentConfidence: Double
-    public let progress: Double
-    public let speed: Double
-    public let levelError: Double
-    public let completion: PanoramaCompletion
-
-    public init(direction: PanoramaDirection, accumulatedTranslation: Double, alignmentConfidence: Double, progress: Double, speed: Double, levelError: Double, completion: PanoramaCompletion) {
-        self.direction = direction
-        self.accumulatedTranslation = max(0, accumulatedTranslation)
-        self.alignmentConfidence = min(max(alignmentConfidence, 0), 1)
-        self.progress = min(max(progress, 0), 1)
-        self.speed = max(0, speed)
-        self.levelError = levelError
-        self.completion = completion
     }
 }
 
@@ -1225,29 +1175,6 @@ public struct CaptureSetManifest: Codable, Equatable, Sendable {
         self.assets = assets
         self.audioStems = audioStems
         self.synchronization = synchronization
-    }
-}
-
-public enum DiagnosticSeverity: String, Codable, Sendable {
-    case debug
-    case info
-    case warning
-    case error
-}
-
-public struct DiagnosticEvent: Codable, Equatable, Sendable {
-    public let id: String
-    public let timestamp: CaptureClock
-    public let severity: DiagnosticSeverity
-    public let name: String
-    public let fields: [String: String]
-
-    public init(id: String = UUID().uuidString, timestamp: CaptureClock, severity: DiagnosticSeverity, name: String, fields: [String: String] = [:]) {
-        self.id = id
-        self.timestamp = timestamp
-        self.severity = severity
-        self.name = name
-        self.fields = fields
     }
 }
 

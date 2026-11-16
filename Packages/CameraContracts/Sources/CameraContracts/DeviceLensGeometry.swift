@@ -139,15 +139,6 @@ public struct DeviceLensGeometrySnapshot: Codable, Equatable, Sendable {
         self.telephotoToWide = telephotoToWide
     }
 
-    public func intrinsics(for role: MultiCameraRole) -> LensIntrinsicsReading? {
-        switch role {
-        case .backWide: wide
-        case .backUltraWide: ultraWide
-        case .backTelephoto: telephoto
-        default: nil
-        }
-    }
-
     public mutating func setIntrinsics(_ reading: LensIntrinsicsReading?, for role: MultiCameraRole) {
         switch role {
         case .backWide: wide = reading
