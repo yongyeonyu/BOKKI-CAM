@@ -24,12 +24,10 @@
 - [ ] 기기 확인 [11][18]: 녹화 중 writer 실패 시 그때까지 찍은 부분이 저장되는지(`recordingEndedEarlyByWriterFailure`), Horizon 수평본 실패 시 원본이 테이크로 남는지(`horizonCopyError`), 정지 시간 초과·끊김 뒤 늦은 finish가 저장되는지.
 - [ ] 기기 확인 [11][18]: 색 보정 LUT 연사가 프레임마다 사진 앱에 모두 들어가는지(이름에 테이크 태그 8자리), 큐 쓰기 실패·렌더 3회 실패 시 원본이 사진 앱에 가는지.
 - [ ] 기기 확인 [18]: 음성 따라가기 — 모델 미설치 첫 테이크는 시간 속도로 진행하고 다음 테이크부터 듣는지, AirPods 연결·해제 중에도 계속 따라가는지(0.5초 무음 뒤 새 경로로 전환), 이전 줄로 옮긴 뒤 되돌아가지 않는지.
-- [ ] Multi Camera 한쪽만 남은 테이크(`DualCaptureSideMissingError`)는 사진 앱 저장 끔 설정과 상관없이 저장됨(복구 경로와 같음). 설정을 따를지 결정 [결정].
 - [ ] Multi Camera 세그먼트 교체가 finishWriting을 최대 5초 기다리는 동안 공용 오디오 콜백이 멈춤(같은 리뷰 #3). 다음 writer를 먼저 띄우면 인코더 3개가 잠시 겹쳐 iPhone 11 Pro 확인이 필요해 보류.
 - [ ] Multi Camera 세그먼트 병합이 `AVAssetExportPresetHighestQuality`로 재인코딩해 HEVC·비트레이트·HDR을 잃고, 세그먼트 사이 시간 공백을 없앰(#5). 병합 메타데이터(크기·fps)도 빠짐.
 - [ ] COLORREF1118: 입력 보정이 룩 기준이라 Multi Photo 초광각·망원에도 광각 매트릭스가 적용됨(메타데이터에는 이제 기준을 쓰지 않음). 렌즈별 보정은 미구현.
 - [ ] 손상·누락된 기본 LUT 큐브는 건너뛰고 `lastSkippedCubes`에 남기지만 앱(`CameraLUTLibrary.swift`)에서 진단으로 알리지 않음.
-- [ ] 사용자가 사진 앱에서 지운 완료 작업 때문에 `hasPendingJobs`가 계속 true → 백그라운드 작업이 매번 예약됨. 다시 올릴지 받아들일지 결정 [결정].
 - [ ] `MultiCamRotationTests.testMCROTA1009ActualCaptureKeepsItsRasterIndependentOfPreview` 간헐 실패 [11]: 11/16 한 번 1.4초 테이크 28.6fps(back pressure 드롭 3회) 뒤 다음 테이크 "first frames … not received". 수정 전 HEAD 단독 4/4 통과, 병합 후 전체 실행 881/881 통과로 재현 안 됨. 다음 테이크가 첫 프레임을 못 받는 원인 미확인.
 
 ### REVIEW1111 (11/11 전체 리뷰, 정적 읽기, 줄 번호는 `c00087c` 기준)
@@ -463,7 +461,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 
 ## 7. 출시·포털
 
-- [ ] BOKKI Chart 심사 진행 여부 확인, BOKKI CAM 1.0.3 재제출 시점. 11/16에 1.0.3에 빌드 130(129 + 음성 따라 스크롤 VOICEFOLLOW1116)을 연결하고 심사 메모 첫 줄을 130으로 바꿈(상태 PREPARE_FOR_SUBMISSION). 음성 따라가기는 iPhone 18 Pro Max에서 메인 스레드 수정(7646956) 뒤 실제 목소리로 다시 확인할 것. 새 빌드를 올리면 연결과 메모의 빌드 번호를 다시 바꾼다.
+- [ ] BOKKI Chart 심사 진행 여부 확인, BOKKI CAM 1.0.3 재제출 시점. 11/16에 1.0.3에 빌드 131(REVIEW1116 수정 포함)을 연결하고 심사 메모를 131로 바꾸며 음성 따라가기(5번)·131 수정(6번) 항목을 넣음(상태 PREPARE_FOR_SUBMISSION). 홈페이지 CAM 문구·개인정보처리방침은 사이트 `b2145db`로 미리보기 배포(preview.bokkiyaw.pages.dev), 실제 배포는 대표 승인 뒤. 승인되면 사이트 표기를 Available on the App Store와 링크로 바꾼다. 음성 따라가기는 iPhone 18 Pro Max에서 메인 스레드 수정(7646956) 뒤 실제 목소리로 다시 확인할 것. 새 빌드를 올리면 연결과 메모의 빌드 번호를 다시 바꾼다.
 - [ ] SUBMIT1115: 가격은 11/16에 미국 $9.99로 변경(경쟁 앱 비교 후 결정, Kino·Moment II와 같은 가격대. 한국 17,000원, 일본 1,500엔, 영국 £9.99 자동 환산). 유료 앱 계약·세금·은행 정보 상태는 App Store Connect 웹에서 확인 [손].
 - [ ] 사업자등록 [손]: 11/15 결정 — 유료 유지, 출시 전후(판매 시작 20일 안)에 대표님이 직접 등록. 업종·과세 유형(간이/일반)·영세율은 세무서·세무사 확인.
 - [ ] EU 판매 [손]: 꺼진 27곳은 EU 27개국 전부(상태 `CANNOT_SELL`, DSA 거래자 신고 없음으로 추정). 사업자등록 뒤 거래자 신고 여부를 정한다. 신고하면 주소·전화·메일이 EU 스토어에 공개된다.

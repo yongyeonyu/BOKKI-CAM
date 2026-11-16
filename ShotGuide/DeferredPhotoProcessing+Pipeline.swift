@@ -269,7 +269,8 @@ extension DeferredPhotoProcessing {
                 return !pendingOutputsAreComplete(
                     for: job,
                     at: directory,
-                    includeComposition: true
+                    includeComposition: true,
+                    deletedCounts: true  // PHOTODEL1116
                 )
             }
             return job.isRunnable
@@ -304,7 +305,8 @@ extension DeferredPhotoProcessing {
                 guard !pendingOutputsAreComplete(
                     for: job,
                     at: directory,
-                    includeComposition: includeComposition
+                    includeComposition: includeComposition,
+                    deletedCounts: true  // PHOTODEL1116
                 ) else { continue }
                 job.stage = .outputsPersisted
                 try? Self.persist(job, at: directory)

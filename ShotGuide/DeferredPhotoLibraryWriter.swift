@@ -21,19 +21,22 @@ struct DeferredPhotoLibraryWriter {
     private let readback: (String, [String], String?) -> Bool
     private let lookup: (String, Date, String?) -> String?
     private let saved: ([String]) -> Void
+    private let exists: (String) -> Bool
 
     init(
         authorization: @escaping () -> Bool,
         createAssets: @escaping ([PhotoSaveItem]) async throws -> [String: String],
         readback: @escaping (String, [String], String?) -> Bool,
         lookup: @escaping (String, Date, String?) -> String?,
-        saved: @escaping ([String]) -> Void
+        saved: @escaping ([String]) -> Void,
+        exists: @escaping (String) -> Bool = liveAssetExists
     ) {
         self.authorization = authorization
         self.createAssets = createAssets
         self.readback = readback
         self.lookup = lookup
         self.saved = saved
+        self.exists = exists
     }
 
     static var live: Self {
@@ -51,6 +54,9 @@ struct DeferredPhotoLibraryWriter {
     func validPhotoIdentifier(_ identifier: String, filenames: [String], pairedFilename: String? = nil) -> Bool {
         readback(identifier, filenames, pairedFilename)
     }
+
+    /// PHOTODEL1116: true while Photos still has an asset under this identifier, whatever its name.
+    func photoAssetExists(_ identifier: String) -> Bool { exists(identifier) }
 
     func existingPhotoIdentifier(filename: String, capturedAt: Date, pairedFilename: String? = nil) -> String? {
         lookup(filename, capturedAt, pairedFilename)
@@ -187,6 +193,10 @@ struct DeferredPhotoLibraryWriter {
         }) else { return false }
         guard let pairedFilename else { return true }
         return resources.contains { $0.originalFilename == pairedFilename }
+    }
+
+    static func liveAssetExists(_ identifier: String) -> Bool {
+        PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count > 0
     }
 
     private static func liveExistingPhotoIdentifier(

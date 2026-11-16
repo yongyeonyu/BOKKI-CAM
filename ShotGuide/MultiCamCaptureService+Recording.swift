@@ -985,6 +985,7 @@ extension MultiCamCaptureService {
     /// DeferredCaptureJob with its original published to Photos. If the journal cannot be written,
     /// the folder is marked preserved, so the next launch adopts it and the sweep never ages it out.
     /// The error is still thrown, so Stop reports that one of the two videos was not saved.
+    /// Decided 11/16 (REVIEW1116): it reaches Photos even with Save to Photos off, so a half-failed take is never lost.
     private static func queueKeptSide(of sideMissing: DualCaptureSideMissingError) async {
         let kept = sideMissing.keptVideoURL
         let directory = kept.deletingLastPathComponent()

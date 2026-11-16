@@ -518,6 +518,57 @@ final class DeferredPhotoProcessingTests: XCTestCase {
         XCTAssertEqual((manifest["derivativeFiles"] as? [String: String])?.count, 0)
     }
 
+    // PHOTODEL1116: a completed take the user later deleted in Photos is done, not pending. An asset
+    // still in Photos under another name (an older build's wrong mapping) is still saved again.
+    @MainActor
+    func testPHOTODEL1116CompletedTakeDeletedInPhotosIsNotSavedAgain() async throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PHOTODEL1116-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let calls = DeferredPhotoWriterCalls()
+        func writer(readable: Bool, exists: Bool) -> DeferredPhotoLibraryWriter {
+            DeferredPhotoLibraryWriter(
+                authorization: { true },
+                createAssets: { items in
+                    calls.created.append(items)
+                    return Dictionary(uniqueKeysWithValues: items.map { ($0.key, "photodel-asset") })
+                },
+                readback: { identifier, _, _ in readable && identifier == "photodel-asset" },
+                lookup: { _, _, _ in nil },
+                saved: { calls.saved.append($0) },
+                exists: { _ in exists }
+            )
+        }
+        let store = DeferredPhotoJobStore(applicationSupportDirectory: support)
+        let first = DeferredPhotoProcessing(jobStore: store, photoLibraryWriter: writer(readable: true, exists: true))
+        let takeID = try await first.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: try makeSyntheticJPEG(), mode: .photo),
+            lutCube: try makeChannelSwapLUT(identifier: "PHOTODEL1116"),
+            intensity: 1,
+            codec: .jpeg,
+            backgroundOnly: false,
+            metadataSnapshot: nil,
+            publishOriginalToPhotos: false
+        )
+        _ = try await first.processPriority(takeID: takeID)
+        _ = await first.processPending()
+        let manifestURL = support.appendingPathComponent("ShotGuide/DeferredPhotos/\(takeID)/manifest.json")
+        XCTAssertEqual(try (JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])?["stage"] as? String, "completed")
+        let savedBefore = calls.created.count
+
+        let deleted = DeferredPhotoProcessing(jobStore: store, photoLibraryWriter: writer(readable: false, exists: false))
+        let deletedPending = await deleted.hasPendingJobs()
+        XCTAssertFalse(deletedPending)
+        let deletedComplete = await deleted.processPending()
+        XCTAssertTrue(deletedComplete)
+        XCTAssertEqual(calls.created.count, savedBefore)
+        XCTAssertEqual(try (JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])?["stage"] as? String, "completed")
+
+        let renamed = DeferredPhotoProcessing(jobStore: store, photoLibraryWriter: writer(readable: false, exists: true))
+        let renamedPending = await renamed.hasPendingJobs()
+        XCTAssertTrue(renamedPending)
+    }
+
     @MainActor
     func testLUTFST1011FinalOnlyLUTFailureAndRetryNeverPublishesOriginal() async throws {
         let support = FileManager.default.temporaryDirectory

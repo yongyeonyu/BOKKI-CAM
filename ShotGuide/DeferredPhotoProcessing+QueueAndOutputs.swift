@@ -315,7 +315,8 @@ extension DeferredPhotoProcessing {
 
     func priorityOutputsAreComplete(
         for job: DeferredPhotoJob,
-        at directory: URL
+        at directory: URL,
+        deletedCounts: Bool = false
     ) -> Bool {
         guard Self.derivativeArtifactsAreComplete(for: job, at: directory) else {
             return false
@@ -334,7 +335,7 @@ extension DeferredPhotoProcessing {
                 filenames: [Self.libraryFilename(diskName: diskName, job: job, key: "derivative:\(key)", original: false),
                            Self.libraryFilename(diskName: diskName, job: job, key: "derivative:\(key)", original: false, legacy: true),
                             diskName],
-                pairedFilename: pairedFilename
+                pairedFilename: pairedFilename, deletedCounts: deletedCounts
             )
         }
     }
@@ -342,17 +343,19 @@ extension DeferredPhotoProcessing {
     func pendingOutputsAreComplete(
         for job: DeferredPhotoJob,
         at directory: URL,
-        includeComposition: Bool
+        includeComposition: Bool,
+        deletedCounts: Bool = false
     ) -> Bool {
-        guard priorityOutputsAreComplete(for: job, at: directory) else { return false }
+        guard priorityOutputsAreComplete(for: job, at: directory, deletedCounts: deletedCounts) else { return false }
         guard includeComposition else { return true }
         return Self.localArtifactsAreComplete(for: job, at: directory)
-            && photoLibraryOutputsAreComplete(for: job)
-            && originalsAreComplete(for: job)
+            && photoLibraryOutputsAreComplete(for: job, deletedCounts: deletedCounts)
+            && originalsAreComplete(for: job, deletedCounts: deletedCounts)
     }
 
     private func photoLibraryOutputsAreComplete(
-        for job: DeferredPhotoJob
+        for job: DeferredPhotoJob,
+        deletedCounts: Bool = false
     ) -> Bool {
         let derivativesComplete = job.publishedDerivativeKeys.allSatisfy { key in
             guard let identifier = job.derivativePhotoLibraryIdentifiers[key],
@@ -367,7 +370,7 @@ extension DeferredPhotoProcessing {
                 filenames: [Self.libraryFilename(diskName: diskName, job: job, key: "derivative:\(key)", original: false),
                            Self.libraryFilename(diskName: diskName, job: job, key: "derivative:\(key)", original: false, legacy: true),
                             diskName],
-                pairedFilename: pairedFilename
+                pairedFilename: pairedFilename, deletedCounts: deletedCounts
             )
         }
         let compositionsComplete = job.expectedCompositionKeys.allSatisfy { key in
@@ -385,13 +388,14 @@ extension DeferredPhotoProcessing {
                 identifier,
                 filenames: [Self.libraryFilename(diskName: diskName, job: job, key: item.key, original: false),
                            Self.libraryFilename(diskName: diskName, job: job, key: item.key, original: false, legacy: true), diskName]
-                    + Self.legacyOutputFilenames(for: item, job: job)
+                    + Self.legacyOutputFilenames(for: item, job: job),
+                deletedCounts: deletedCounts
             )
         }
         return derivativesComplete && compositionsComplete
     }
 
-    func originalsAreComplete(for job: DeferredPhotoJob) -> Bool {
+    func originalsAreComplete(for job: DeferredPhotoJob, deletedCounts: Bool = false) -> Bool {
         guard job.publishesOriginalsToPhotos else { return true }
         guard job.storagePolicy == .originalAndProcessed else { return true }
         guard job.saveToPhotos else { return true }
@@ -405,7 +409,7 @@ extension DeferredPhotoProcessing {
                 identifier,
                 filenames: [Self.libraryFilename(diskName: diskName, job: job, key: key, original: true),
                            Self.libraryFilename(diskName: diskName, job: job, key: key, original: true, legacy: true), diskName],
-                pairedFilename: pairedFilename
+                pairedFilename: pairedFilename, deletedCounts: deletedCounts
             )
         }
     }
@@ -1037,12 +1041,20 @@ extension DeferredPhotoProcessing {
         photoLibraryWriter.validPhotoIdentifier(identifier, filename: filename, pairedFilename: pairedFilename)
     }
 
+    /// PHOTODEL1116: `deletedCounts` is for jobs already marked completed. Their outputs were read back
+    /// once; an identifier Photos no longer has means the user deleted it there, so it counts as done
+    /// instead of being saved again (and keeping the background task scheduled). An asset that exists
+    /// under another name (an older build's wrong mapping) still fails, so that rescue stays.
     func validPhotoIdentifier(
         _ identifier: String,
         filenames: [String],
-        pairedFilename: String? = nil
+        pairedFilename: String? = nil,
+        deletedCounts: Bool = false
     ) -> Bool {
-        photoLibraryWriter.validPhotoIdentifier(identifier, filenames: filenames, pairedFilename: pairedFilename)
+        if photoLibraryWriter.validPhotoIdentifier(identifier, filenames: filenames, pairedFilename: pairedFilename) {
+            return true
+        }
+        return deletedCounts && !photoLibraryWriter.photoAssetExists(identifier)
     }
 
     /// FILENAME1031: the Photos name — capture date, time and milliseconds (bursts stay distinct), then what the
