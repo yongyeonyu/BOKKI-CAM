@@ -138,9 +138,6 @@
 | 컴포넌트 | 규격 |
 |---|---|
 | `BokkiScrim` | 상/하단 그라디언트. 시작 불투명도 기본 0.72, 0.55 지점 0.55배, 끝 0. 터치 통과 |
-| `BokkiGlassChip` | 높이 32pt, 캡슐, 유리 면 + hairline. 선택 시 `glassPressed`. 상태 불투명도 적용 |
-| `BokkiStatusDot` | 기본 8pt. `isPulsing`일 때만 1.2초 반복. 모션 줄이기에서 정지. 라벨과 함께 사용 |
-| `BokkiReadout` | 값 + 단위. 수치 스타일 강제, 단위는 `micro`·`textTertiary` |
 | `BokkiPanelSurface` | `panel` 면 + hairline + 반경 + 그림자. `View.bokkiPanel()` |
 | `BokkiCapsuleButtonStyle` | 최소 높이 44pt. primary(시안 면+잉크) / quiet(유리 면+흰색) / destructive(레코드 면+잉크) |
 
@@ -164,7 +161,6 @@
 - Dynamic Type: `BokkiTextStyle`은 고정 크기다. 본문·설정 패널은 `body`/`headline`에 `.dynamicTypeSize(...DynamicTypeSize.accessibility2)` 범위를 허용하고, 수치·HUD는 고정을 유지한다(레이아웃이 픽셀 단위로 맞물려 있음).
 - VoiceOver: `BokkiControlState.accessibilityValue`가 "selected / in progress / unavailable"를 읽는다. **영어인 이유**: 앱 UI가 영어 고정인데 이 값만 한국어여서, VoiceOver가 "Timer, off, 사용 불가"처럼 영어 라벨 뒤에 한국어를 이어 읽고 있었다(UXOPT1024S에서 정정). 접근성 문자열도 화면 언어를 따라야 한다.
 - 미지원 사유는 `BokkiControlStatus.reason`으로 화면과 VoiceOver 양쪽에 전달한다. 빈 사유는 `disabled`로 강등되므로 사유 없는 미지원이 만들어지지 않는다(단위 테스트가 고정).
-- `BokkiStatusDot`은 `accessibilityHidden`이며 부모 라벨이 의미를 갖는다.
 
 ## 9. 마이그레이션
 
