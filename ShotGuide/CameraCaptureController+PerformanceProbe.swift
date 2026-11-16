@@ -64,6 +64,8 @@ import SensorEngine
 import SwiftUI
 import UIKit
 
+// REFACTOR1116: probe harness is compiled only into Debug and acceptance builds; Release keeps a no-op entry point.
+#if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
 // RFTOP1019A: acceptance and performance probe harness moved out of CameraCaptureController.swift unchanged.
 // IP11OPT001: deterministic real-camera actions, opt-in only. No preferences persist.
 /// LITE1103: main-thread frame pacing; camera frames on a native layer are not visible to the app.
@@ -2119,3 +2121,12 @@ extension CameraCaptureController {
         CameraDiagnostics.shared.record("torch_probe_step", fields: ["step": "done"])
     }
 }
+
+#else
+
+extension CameraCaptureController {
+    /// REFACTOR1116: Release has no probe harness; launch arguments cannot start one.
+    func startPerformanceProbeIfRequested() {}
+}
+
+#endif
