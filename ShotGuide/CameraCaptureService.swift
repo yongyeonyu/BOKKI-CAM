@@ -186,6 +186,8 @@ actor CameraCaptureService {
     var liveLUTFrameGrader: LiveLUTFrameGrader?
     /// LIGHTVID1114: the Light effect the next plain Video take draws on its frames; nil for none.
     var liveLightEffect: CameraLightEffect?
+    /// REALTIME1116: the HUD state a Video take draws into its frames while recording; nil draws none.
+    var liveHUDState: RealtimeMultiCameraPiPState?
 
     var horizonLockAudioDelegate: HorizonLockAudioSampleBufferDelegate?
     var horizonLockTransformObserver: (@Sendable (HorizonLockTransform) -> Void)?

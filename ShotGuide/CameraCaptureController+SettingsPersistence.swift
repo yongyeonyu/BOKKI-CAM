@@ -373,6 +373,7 @@ extension CameraCaptureController {
         settings.photoStampDate = defaults.bool(forKey: "camera.photo.stamp.date")          // STAMP1101
         settings.photoStampCamera = defaults.bool(forKey: "camera.photo.stamp.camera")
         settings.photoStampPlace = defaults.bool(forKey: "camera.photo.stamp.place")
+        settings.videoRideHUDEnabled = defaults.bool(forKey: "camera.video.rideHUD.enabled")   // REALTIME1116
         if let storedRideHUD = defaults.object(forKey: "camera.rideHUD.enabled") as? Bool {
             settings.rideHUDEnabled = storedRideHUD
         } else {
@@ -527,6 +528,7 @@ extension CameraCaptureController {
         defaults.set(settings.photoStampCamera, forKey: "camera.photo.stamp.camera")
         defaults.set(settings.photoStampPlace, forKey: "camera.photo.stamp.place")
         defaults.set(settings.rideHUDEnabled, forKey: "camera.rideHUD.enabled")
+        defaults.set(settings.videoRideHUDEnabled, forKey: "camera.video.rideHUD.enabled")   // REALTIME1116
         defaults.set(settings.rideHUDStyle.rawValue, forKey: "camera.rideHUD.style")
         defaults.set(
             settings.rideHUDDerivedOutput.rawValue,

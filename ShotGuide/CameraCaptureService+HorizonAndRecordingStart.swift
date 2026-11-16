@@ -1418,7 +1418,8 @@ extension CameraCaptureService {
             var compression = encodingSettings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
             compression[AVVideoAllowFrameReorderingKey] = false
             // APICAM1105: frames written untouched can keep the camera's HDR metadata instead of the encoder recomputing it.
-            let keepsHDRMetadata = requested.hdrEnabled && liveGrader == nil && lightRenderer == nil
+            let drawsHUD = requested.videoCodec != .proRes422 && liveHUDState != nil
+            let keepsHDRMetadata = requested.hdrEnabled && liveGrader == nil && lightRenderer == nil && !drawsHUD
             videoDataOutput.preservesDynamicHDRMetadata = keepsHDRMetadata
             if keepsHDRMetadata { compression[kVTCompressionPropertyKey_PreserveDynamicHDRMetadata as String] = true }
             encodingSettings[AVVideoCompressionPropertiesKey] = compression
@@ -1478,8 +1479,14 @@ extension CameraCaptureService {
             }
             horizonLockRecorder = bufferedSink
             // SAVEHW1101: the take grades on the GPU on its way to the writer instead of after Stop.
-            if liveGrader != nil || lightRenderer != nil {
-                let frameGrader = LiveLUTFrameGrader(grader: liveGrader, light: lightRenderer)
+            // REALTIME1116: the GPS HUD is drawn last, over the look and the Light effect, upright on the final canvas.
+            let hudRenderer = drawsHUD ? liveHUDState.map { state in
+                LiveHUDFrameRenderer(state: state, rotationDegrees: Double(remainingAngle),
+                    canvasForFrame: { [recorder] in recorder.finalCanvas(for: $0) },
+                    hostSeconds: { CMSyncConvertTime($0, from: sourceClock, to: CMClockGetHostTimeClock()).seconds })
+            } : nil
+            if liveGrader != nil || lightRenderer != nil || hudRenderer != nil {
+                let frameGrader = LiveLUTFrameGrader(grader: liveGrader, light: lightRenderer, hud: hudRenderer)
                 liveLUTFrameGrader = frameGrader
                 videoDataMultiplexer.setLiveGrader(frameGrader)
                 horizonLiveLUTActive = liveGrader != nil
@@ -1492,6 +1499,12 @@ extension CameraCaptureService {
                 fields["rotation"] = String(Int(effectiveCaptureRotationAngle()))
                 fields["with_look"] = String(liveGrader != nil)
                 CameraDiagnostics.shared.record("light_video_take_started", fields: fields)
+            }
+            if liveHUDState != nil {
+                CameraDiagnostics.shared.record("hud_video_take_started", fields: [
+                    "drawn": String(hudRenderer != nil), "width": String(format.width), "height": String(format.height),
+                    "rotation": String(Int(remainingAngle)), "with_look": String(liveGrader != nil),
+                    "audit": "REALTIME1116"])
             }
             videoDataMultiplexer.setHorizonLock(processor: nil, sink: bufferedSink, transformObserver: nil)
             configureAudioWaveformDelegate()

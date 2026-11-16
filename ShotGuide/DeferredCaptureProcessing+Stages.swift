@@ -832,17 +832,9 @@ extension DeferredCaptureProcessing {
                     try checkPriorityResources()
                     let scratch = try makeScratchDirectory(job: job, label: key)
                     defer { try? fileManager.removeItem(at: scratch) }
-                    let sourceCopy = try copyInput(
-                        currentURL,
-                        to: scratch.appendingPathComponent("source.mov")
-                    )
                     do {
-                        let renderedURL = try await VoiceIsolationProcessor.process(
-                            movieURL: sourceCopy,
-                            outputURL: scratch.appendingPathComponent("voice.mov"),
-                            workingDirectory: scratch.appendingPathComponent("work", isDirectory: true),
-                            originalAudioURL: try Self.originalAudioArchiveURL(job: job, key: target.key)
-                        )
+                        let renderedURL = try await isolatedVoiceMovie(job: job, from: currentURL, key: target.key,
+                                                                       scratch: scratch)
                         try Task.checkCancellation()
                         let saved = try checkpointGeneratedStage(
                             renderedURL,
@@ -1198,5 +1190,40 @@ extension DeferredCaptureProcessing {
             exporter.metadata = try await asset.load(.metadata)
         }
         try await exporter.export(to: outputURL, as: .mov)
+    }
+}
+
+extension DeferredCaptureProcessing {
+    /// REVTOP1027 / REALTIME1116: the voice isolated while the take recorded is used when it is there (a packet copy of
+    /// the video); otherwise, or if it cannot be used, the take's audio is isolated now.
+    func isolatedVoiceMovie(job: DeferredCaptureJob, from currentURL: URL, key: String, scratch: URL) async throws -> URL {
+        let output = scratch.appendingPathComponent("voice.mov")
+        let originalAudio = try Self.originalAudioArchiveURL(job: job, key: key)
+        if let live = LiveVoiceSidecar.read(from: job.directory) {
+            let started = ProcessInfo.processInfo.systemUptime
+            do {
+                let url = try await VoiceIsolationProcessor.processWithLiveVoice(
+                    movieURL: currentURL, liveAudioURL: LiveVoiceSidecar.audioURL(in: job.directory),
+                    liveAudioOffsetSeconds: live.offsetSeconds, outputURL: output, originalAudioURL: originalAudio)
+                CameraDiagnostics.shared.record("voice_isolation_live_used", fields: [
+                    "mux_seconds": String(format: "%.2f", ProcessInfo.processInfo.systemUptime - started),
+                    "offset_seconds": String(format: "%.4f", live.offsetSeconds),
+                    "silenced_buffers": String(live.silencedBuffers), "audit": "REALTIME1116"])
+                return url
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "voice_isolation_live_fell_back")
+            }
+        }
+        let started = ProcessInfo.processInfo.systemUptime
+        let sourceCopy = try copyInput(currentURL, to: scratch.appendingPathComponent("source.mov"))
+        let url = try await VoiceIsolationProcessor.process(
+            movieURL: sourceCopy, outputURL: output,
+            workingDirectory: scratch.appendingPathComponent("work", isDirectory: true),
+            originalAudioURL: originalAudio)
+        CameraDiagnostics.shared.record("voice_isolation_after_stop", fields: [
+            "seconds": String(format: "%.2f", ProcessInfo.processInfo.systemUptime - started), "audit": "REALTIME1116"])
+        return url
     }
 }

@@ -34,6 +34,17 @@ final class RecordedTakeSavePlanTests: XCTestCase {
         XCTAssertFalse(live.finishesWithoutAsking, "a composite made while recording has nothing left")
     }
 
+    // REALTIME1116: a Video take with the GPS HUD keeps its original beside the HUD copy, with no question.
+    func testREALTIME1116SingleCameraHUDKeepsOriginalWithoutAsking() {
+        let hud = plan(hud: true)
+        XCTAssertTrue(hud.keepsEveryOriginal)
+        XCTAssertFalse(hud.awaitsFinishApproval)
+        XCTAssertFalse(hud.dropsFinish)
+        XCTAssertFalse(hud.compositesPiP)
+        XCTAssertTrue(plan(corrected: true, hud: true).keepsEveryOriginal, "a leveled HUD copy keeps the original too")
+        XCTAssertFalse(plan().keepsEveryOriginal, "no HUD, the storage setting decides")
+    }
+
     // LITE1103
     func testOriginalsOnlyIsMultiCameraWithoutARealtimeComposite() {
         XCTAssertTrue(plan(multiCam: true).originalsOnly)
@@ -107,7 +118,9 @@ final class RecordedTakeSavePlanTests: XCTestCase {
         XCTAssertFalse(value.awaitsFinishApproval)
         XCTAssertFalse(value.dropsFinish)
         XCTAssertFalse(value.compositesPiP)
-        XCTAssertFalse(value.keepsEveryOriginal)
+        // REALTIME1116: Video records a HUD now, and its original is kept beside the HUD copy.
+        XCTAssertTrue(value.keepsEveryOriginal)
+        XCTAssertFalse(plan(look: true, regional: true, aperture: true).keepsEveryOriginal)
     }
 
     // OUTDEF1103

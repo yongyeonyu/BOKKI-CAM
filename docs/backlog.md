@@ -475,8 +475,10 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 
 - [CORRUPT1105] 실시간 LUT NaN 수정: iPhone 11 ISO 3074 수동 노출 5개 LUT 통과. iPhone 18 어두운 장면, 기기 적용 ISO 로그 확인 남음. 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
 - [REALTIME1116] Multi Camera fps 사유가 두 번씩 남음(`front_frame_rate_fallback` 중복, `negotiated.fallbackReasons`와 다시 추가하는 검사). 기능 영향 없음.
-- [REALTIME1116] 단일 카메라 실시간 HUD 구현(사용자 결정 11/16: 넣음). HUD는 지금 Multi Camera 전용이며 켜는 위치는 기존 HUD 조작을 재사용(UIMIN1017A).
-- [REALTIME1116] 실시간 Voice Clear 구현(사용자 결정 11/16): 촬영 중 두 번째 오디오 writer로 음성 분리본을 만든다. AirPods WAV는 이미 촬영 중 기록됨.
+- [REALTIME1116] 실시간 Video HUD는 원본 없이 HUD가 들어간 파일 1개만 남깁니다(A13에서 두 번째 4K 인코더는 무리). 원본도 따로 둘지 사용자 결정 [손].
+- [REALTIME1116] A13 4K60 LUT+HUD는 약 절반 누락이라 정지 후 합성으로 돌렸습니다(사용자 결정은 "누락돼도 실시간"). 이대로 둘지 사용자 결정 [손]. 4K60 HUD만(LUT 없이)은 재지 않았습니다.
+- [REALTIME1116] 실시간 Voice Clear를 켤 기종 결정 [손]. iPhone 18은 측정하지 않음. 음성 싱크를 직접 촬영으로 귀로 확인 [손].
+- [REALTIME1116] Video HUD 버튼·지도 표시 직접 촬영 확인, iPhone 18 Video HUD 측정 [18][손].
 - [REALTIME1116] iPhone 18 사진 앱의 측정 영상(약 36 GB, 11/16 21:09~21:44) 삭제 [손](사용자가 직접 삭제하기로 함).
 - [FINISH1105] 질문 창과 진행 화면 직접 조작 확인, 합성본 화면 확인 [손]. iPhone 18 대기열의 측정 촬영 항목 정리. Dual Aspect + Berlin 저장 56.6초 원인. 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
 - [STORCLR1106] iPhone 18에서 앱 내부 파일 자동 삭제 확인(사진 작업 폴더, Dual Aspect, AirPods 녹음).

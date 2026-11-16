@@ -99,6 +99,7 @@ extension CameraCaptureController {
         usesMultiCam: Bool,
         usesScreenCapture: Bool
     ) async {
+        LiveVoiceTap.shared.attach(nil)   // REALTIME1116
         if usesScreenCapture {
             await multiCameraScreenRecording.finishCancelledStart()
             recordingUsesScreenCapture = false

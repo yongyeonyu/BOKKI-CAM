@@ -5,6 +5,7 @@ import enum CameraCore.AppScreenRecordingPolicy
 import enum CameraCore.CaptureLUTPublicationPolicy
 import enum CameraCore.RideHUDMapCameraPolicy
 import enum CameraCore.RideHUDMapOrientation
+import enum CameraCore.VideoFramingGeometry
 @preconcurrency import AVFoundation
 import struct CameraCore.PhotoQRCodePayload
 import struct CameraCore.RecordingElapsedClock
@@ -360,6 +361,7 @@ extension CameraCaptureController {
         if previousSettings.mode != updated.mode
             || previousSettings.locationTaggingEnabled != updated.locationTaggingEnabled
             || previousSettings.rideHUDEnabled != updated.rideHUDEnabled
+            || previousSettings.videoRideHUDEnabled != updated.videoRideHUDEnabled
             || previousSettings.rideHUDStyle != updated.rideHUDStyle {
             updateLocationService(active: isLifecycleActive)
         }
@@ -1225,7 +1227,7 @@ extension CameraCaptureController {
         )
         if skipsPhotoSaveForUITesting { captureSettings.saveToPhotos = false }
         recordingWantsPhotoLibrarySave = captureSettings.saveToPhotos
-        let recordsRideHUD = captureSettings.mode == .dualCapture && captureSettings.rideHUDEnabled
+        let recordsRideHUD = captureSettings.recordsRideHUD   // REALTIME1116: Video has its own switch
         recordingRideTelemetryTimeline = RideTelemetryTimeline()
         isRecordingRideTelemetry = recordsRideHUD
         if recordsRideHUD {
@@ -1239,8 +1241,9 @@ extension CameraCaptureController {
         recordingRideHUDStyleSnapshot = recordsRideHUD ? captureSettings.rideHUDStyle : nil
         recordingRideHUDLayoutSnapshot = recordsRideHUD ? .current() : nil
         recordingRideMeasurementSnapshot = recordsRideHUD ? .resolved() : nil
+        // REALTIME1116: Video's HUD switch always means a saved HUD video.
         recordingRideHUDDerivedOutputSnapshot = recordsRideHUD
-            ? captureSettings.rideHUDDerivedOutput
+            ? (captureSettings.mode == .video ? .synchronizedHUD : captureSettings.rideHUDDerivedOutput)
             : nil
         if recordsRideHUD, let rideTelemetry, rideLocation != nil {
             recordingRideTelemetryTimeline.append(RideTelemetryTimelineSample(
@@ -1308,6 +1311,15 @@ extension CameraCaptureController {
                 backgroundEnabled: captureSettings.backgroundCompositionEnabled,
                 hostSeconds: Self.currentHostTimeSeconds
             )
+        } else if !usesMultiCam, recordsRideHUD, captureSettings.rideHUDDerivedOutput == .synchronizedHUD,
+                  liveHUDRecordingWanted(captureSettings), captureSettings.sharesHighRateMovieData {
+            // REALTIME1116: the same HUD state the Multi Camera recorder reads, drawn into the Video frames.
+            recordingCompositionSession = RecordingCompositionSession(
+                configuration: dualPreviewConfiguration, hudStyle: captureSettings.rideHUDStyle,
+                measurementSystem: recordingRideMeasurementSnapshot ?? .resolved(),
+                hudLayout: recordingRideHUDLayoutSnapshot ?? .current(),
+                backgroundEnabled: captureSettings.backgroundCompositionEnabled,
+                hostSeconds: Self.currentHostTimeSeconds)
         } else { recordingCompositionSession = nil }
         recordingCommonEpoch = captureSettings.mode == .dualAspect ? commonEpoch : nil
         recordingDualAspectRotationSamples.removeAll(keepingCapacity: true)
@@ -1487,6 +1499,32 @@ extension CameraCaptureController {
                     }
                     await captureService.setHorizonLiveLUT(liveLUT, intensity: colorEffectSnapshot.intensity)
                     await captureService.setLiveLightEffect(activeVideoLightEffect(captureSettings))   // LIGHTVID1114
+                    if let composition = recordingCompositionSession {
+                        // REALTIME1116: the first map is ready before the first frame, like Multi Camera.
+                        let aspect = captureSettings.forcesLandscapeVideoOutput
+                            ? VideoFramingGeometry.landscapeRatio(captureSettings.aspectRatio)
+                            : VideoFramingGeometry.videoAspectCropRatio(for: captureSettings.aspectRatio)
+                        let portrait = cameraOrientationState.videoRotationAngle.truncatingRemainder(dividingBy: 180) != 0
+                        let widthOverHeight = max(0.1, aspect ?? 16 / 9)
+                        await composition.prepareTelemetry(rideLocation == nil ? nil : rideTelemetry,
+                            canvasAspectRatio: portrait && !captureSettings.forcesLandscapeVideoOutput
+                                ? widthOverHeight : 1 / widthOverHeight)
+                        try Task.checkCancellation()
+                    }
+                    await captureService.setLiveHUD(recordingCompositionSession?.state)   // REALTIME1116
+                    // REALTIME1116: Voice Clear while recording where the device table allows it (off until measured).
+                    if LiveLUTPolicy.isolatesVoiceLive, captureSettings.mode == .video, captureSettings.includeAudio,
+                       audioPlan.recordsAudio, captureSettings.effectiveMicrophoneMode != .auto,
+                       captureSettings.voiceClearEnabled, !AirPodsTrackRecorder.shared.isActive,
+                       LiveVoiceIsolationWriter.isAvailable, await captureService.usesEnhancedMicrophoneRoute() {
+                        let url = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("ShotGuide-voice-\(UUID().uuidString).m4a")
+                        LiveVoiceTap.shared.attach(LiveVoiceIsolationWriter(
+                            outputURL: url, hostSeconds: await captureService.audioSampleHostSecondsConverter()))
+                        CameraDiagnostics.shared.record("voice_live_started", fields: ["audit": "REALTIME1116"])
+                    } else {
+                        LiveVoiceTap.shared.attach(nil)
+                    }
                     try await captureService.startRecording(
                         settings: captureSettings,
                         metadataSnapshot: metadataSnapshot,

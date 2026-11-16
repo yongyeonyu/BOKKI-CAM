@@ -75,7 +75,8 @@ public struct RecordedTakeSavePlan: Equatable, Sendable {
         dropsFinish = originalsOnly && !hasFinish
         compositesPiP = !dropsFinish && facts.isPictureInPicture
         compositesLUTInPiP = hasFinish && compositesPiP && lutEffect
-        keepsEveryOriginal = ((facts.lutBakedLive && !facts.hasSharedDualAspectPlan) || originalsOnly)
-            && !facts.hasCorrectedVideos
+        // REALTIME1116: a single-camera HUD video is an extra copy; the take without the HUD is kept.
+        keepsEveryOriginal = (((facts.lutBakedLive && !facts.hasSharedDualAspectPlan) || originalsOnly)
+            && !facts.hasCorrectedVideos) || (!facts.usesMultiCam && facts.hasHUD)
     }
 }

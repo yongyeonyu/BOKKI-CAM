@@ -777,8 +777,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
 
     var supportsAudioWaveform: Bool {
         let mode = camera.settings.mode
-        let hidesForDashboard = (mode == .dualCapture || mode == .dualAspect)
-            && camera.settings.rideHUDEnabled && camera.settings.rideHUDStyle == .dashboard
+        let hidesForDashboard = showsRideHUDOverlay && camera.settings.rideHUDStyle == .dashboard
         return mode.requiresVideoRecording && mode != .timeLapse && !hidesForDashboard
     }
 
@@ -786,6 +785,13 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         // Reserve before the first audio sample so the mode row does not jump
         // sideways when the microphone becomes ready.
         supportsAudioWaveform && !isWaveformEditing
+    }
+
+    /// REALTIME1116: the live HUD overlay shows where a take records it (Multi Camera, Dual Aspect, Video).
+    var showsRideHUDOverlay: Bool {
+        let settings = camera.settings
+        if settings.mode == .dualCapture || settings.mode == .dualAspect { return settings.rideHUDEnabled }
+        return settings.recordsRideHUD
     }
 
     var multiCameraLandscapePresentation: Bool {

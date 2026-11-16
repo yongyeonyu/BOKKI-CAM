@@ -34,10 +34,26 @@ public struct DeviceFeatures: Equatable, Sendable {
     /// of asking "Finish?" (FINISH1105). On only where the encoder headroom was measured or is the same hardware.
     public var finishesMultiCameraWithoutAsking = false
 
+    /// REALTIME1116 (user: build it, measure it on iPhone 11 Pro, keep it off until the numbers are in): Voice Clear
+    /// isolates the voice while the take records instead of after Stop. Off on every model.
+    public var isolatesVoiceLive = false
+
     public func allowsLiveLUT(frameRate: Double, hasGlow: Bool = false) -> Bool {
         let limit = hasGlow ? liveLUTMaxFrameRateWithGlow ?? liveLUTMaxFrameRate : liveLUTMaxFrameRate
         if limit == .infinity { return true }
         return frameRate > 0 && frameRate <= limit + 0.5
+    }
+
+    /// REALTIME1116 (user: every phone that grades looks live draws the Video GPS HUD live too, even if frames drop).
+    /// Any other take keeps its clean original and gets a HUD copy after Stop, without asking.
+    /// iPhone 11 Pro (2026-11-17, 3 x 60 s each, look + HUD): 4K30 lost about 4% of frames late, 4K60 about half,
+    /// so its live HUD stops at 30 fps (`liveHUDMaxFrameRate`) and a 60 fps take gets its HUD copy after Stop.
+    public var liveHUDMaxFrameRate: Double?
+
+    public func drawsVideoHUDLive(frameRate: Double) -> Bool {
+        guard allowsLiveLUT(frameRate: frameRate) else { return false }
+        guard let limit = liveHUDMaxFrameRate else { return true }
+        return frameRate <= limit + 0.5
     }
 
     static let off = DeviceFeatures(liveLUTMaxFrameRate: 0, composesPiPInRealtime: false, evidence: .unmeasured)
@@ -48,7 +64,7 @@ public enum DeviceFeatureTable {
     /// of about 3,660 at 4K60; every look without them lost 13 or fewer.
     private static let a13Live = DeviceFeatures(liveLUTMaxFrameRate: 60, composesPiPInRealtime: false, evidence: .measured,
                                                 allowsMultiCamHorizon: false, composesMultiPhoto: false,
-                                                liveLUTMaxFrameRateWithGlow: 30)
+                                                liveLUTMaxFrameRateWithGlow: 30, liveHUDMaxFrameRate: 30)
     private static let upTo30 = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: false, evidence: .newerThanMeasured)
     /// LIVECOMP1107 (user, 2026-11-07): Multi Camera composes while recording on iPhone 15 Pro and later. Only
     /// iPhone 18 Pro Max was measured; heat and lost frames on these are still to be checked.

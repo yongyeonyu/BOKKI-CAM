@@ -837,6 +837,22 @@ enum LiveLUTPolicy {
         return features.allowsLiveLUT(frameRate: frameRate, hasGlow: (finish?.bloom ?? 0) > 0 || (finish?.halation ?? 0) > 0)
     }
 
+    /// REALTIME1116: the Video GPS HUD is drawn while recording wherever looks are; `-camera.video.liveLUT` overrides.
+    static func drawsVideoHUDLive(frameRate: Double) -> Bool {
+        if UserDefaults.standard.object(forKey: overrideKey) != nil {
+            return UserDefaults.standard.bool(forKey: overrideKey)
+        }
+        return features.drawsVideoHUDLive(frameRate: frameRate)
+    }
+
+    /// REALTIME1116: Voice Clear while recording. Off in the table; `-camera.audio.liveVoiceClear YES` measures it.
+    static var isolatesVoiceLive: Bool {
+        if UserDefaults.standard.object(forKey: "camera.audio.liveVoiceClear") != nil {
+            return UserDefaults.standard.bool(forKey: "camera.audio.liveVoiceClear")
+        }
+        return features.isolatesVoiceLive
+    }
+
     static var composesPiPInRealtime: Bool {
         if UserDefaults.standard.object(forKey: overrideKey) != nil {
             return UserDefaults.standard.bool(forKey: overrideKey)
@@ -888,10 +904,18 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
     private var poolSignature: String?
     private var format: CMVideoFormatDescription?
 
-    init(grader: LiveLUTMetalGrader?, light: LiveLightTrailRenderer? = nil) {
+    private let hud: LiveHUDFrameRenderer?
+    private var drawnHUD = 0
+    private var undrawnHUD = 0
+
+    init(grader: LiveLUTMetalGrader?, light: LiveLightTrailRenderer? = nil, hud: LiveHUDFrameRenderer? = nil) {
         self.grader = grader
         self.light = light
+        self.hud = hud
     }
+
+    /// REALTIME1116: frames that took the GPS HUD, and frames that should have and did not.
+    var hudCounts: (drawn: Int, undrawn: Int)? { hud == nil ? nil : lock.withLock { (drawnHUD, undrawnHUD) } }
 
     /// Frames that took the look, and frames that should have and did not.
     var counts: (graded: Int, missed: Int) { lock.withLock { (graded, missed) } }
@@ -930,8 +954,48 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
                 lock.withLock { unlit += 1 }
             }
         }
+        if let hud {
+            // REALTIME1116: the overlay is blended onto a buffer this grader owns, only where it draws; the camera's
+            // own buffer is copied first (a plane copy, not a full-frame render: on iPhone 11 Pro the 4K render
+            // dropped about 7% of frames).
+            var target: CVPixelBuffer? = current !== source ? current : nil
+            if target == nil, let copy = makeBuffer(like: source), Self.copyPlanes(from: source, to: copy) {
+                propagate(from: source, to: copy)
+                target = copy
+            }
+            if let target, hud.blend(onto: target, presentationTime: CMSampleBufferGetPresentationTimeStamp(sample)) {
+                current = target
+                lock.withLock { drawnHUD += 1 }
+            } else {
+                lock.withLock { undrawnHUD += 1 }
+            }
+        }
         guard current !== source, let output = makeSample(current, matching: sample) else { return sample }
         return output
+    }
+
+    static func copyPlanes(from source: CVPixelBuffer, to destination: CVPixelBuffer) -> Bool {
+        guard CVPixelBufferGetPixelFormatType(source) == CVPixelBufferGetPixelFormatType(destination),
+              CVPixelBufferGetPlaneCount(source) == CVPixelBufferGetPlaneCount(destination) else { return false }
+        CVPixelBufferLockBaseAddress(source, .readOnly); CVPixelBufferLockBaseAddress(destination, [])
+        defer { CVPixelBufferUnlockBaseAddress(destination, []); CVPixelBufferUnlockBaseAddress(source, .readOnly) }
+        let planes = max(1, CVPixelBufferGetPlaneCount(source))
+        for plane in 0..<planes {
+            let planar = CVPixelBufferIsPlanar(source)
+            guard let from = planar ? CVPixelBufferGetBaseAddressOfPlane(source, plane) : CVPixelBufferGetBaseAddress(source),
+                  let to = planar ? CVPixelBufferGetBaseAddressOfPlane(destination, plane) : CVPixelBufferGetBaseAddress(destination)
+            else { return false }
+            let rows = planar ? CVPixelBufferGetHeightOfPlane(source, plane) : CVPixelBufferGetHeight(source)
+            let fromStride = planar ? CVPixelBufferGetBytesPerRowOfPlane(source, plane) : CVPixelBufferGetBytesPerRow(source)
+            let toStride = planar ? CVPixelBufferGetBytesPerRowOfPlane(destination, plane) : CVPixelBufferGetBytesPerRow(destination)
+            if fromStride == toStride {
+                memcpy(to, from, rows * fromStride)
+            } else {
+                let width = min(fromStride, toStride)
+                for row in 0..<rows { memcpy(to + row * toStride, from + row * fromStride, width) }
+            }
+        }
+        return true
     }
 
     /// A frame the GPU pass could not serve still takes the look, so the file has no ungraded frames in it.
@@ -958,7 +1022,7 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
             pool = nil
             var created: CVPixelBufferPool?
             guard CVPixelBufferPoolCreate(
-                kCFAllocatorDefault, [kCVPixelBufferPoolMinimumBufferCountKey as String: 4] as CFDictionary,
+                kCFAllocatorDefault, [kCVPixelBufferPoolMinimumBufferCountKey as String: hud == nil ? 4 : 6] as CFDictionary,
                 [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat, kCVPixelBufferWidthKey as String: width,
                  kCVPixelBufferHeightKey as String: height, kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary,
                 &created) == kCVReturnSuccess else { return nil }
@@ -984,5 +1048,89 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
         guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescription: format,
                                                        sampleTiming: &timing, sampleBufferOut: &output) == noErr else { return nil }
         return output
+    }
+}
+
+/// REALTIME1116 (user: every phone that grades looks live draws the Video GPS HUD live too, even if frames drop).
+/// Draws the same overlay the Multi Camera recorder and the after-Stop HUD copy draw, onto a single-camera frame on its
+/// way to the writer. Frames arrive in sensor orientation; the writer turns them by `rotationDegrees` and keeps the
+/// centered `canvas` of each, so the overlay is drawn upright for that canvas and turned back into the frame.
+final class LiveHUDFrameRenderer: @unchecked Sendable {
+    let state: RealtimeMultiCameraPiPState
+    private let rotationDegrees: Double
+    private let canvasForFrame: @Sendable (CGSize) -> CGSize
+    private let hostSeconds: @Sendable (CMTime) -> Double
+    private let context = CameraGPUResources.context(.realtime)
+    // Only the video callback queue touches these.
+    private var cachedOverlay: CIImage?
+    private var cachedTime = -Double.infinity
+    private var cachedSignature: RideHUDOverlaySignature?
+    private var cachedFrame: CGSize = .zero
+    private(set) var overlayDraws = 0
+
+    init(state: RealtimeMultiCameraPiPState, rotationDegrees: Double,
+         canvasForFrame: @escaping @Sendable (CGSize) -> CGSize, hostSeconds: @escaping @Sendable (CMTime) -> Double) {
+        self.state = state
+        self.rotationDegrees = rotationDegrees
+        self.canvasForFrame = canvasForFrame
+        self.hostSeconds = hostSeconds
+    }
+
+    /// The overlay for a frame, in the frame's own (sensor) coordinates; nil when there is nothing to draw yet.
+    func overlay(frame: CGSize, presentationTime: CMTime) -> CIImage? {
+        let seconds = hostSeconds(presentationTime)
+        guard seconds.isFinite, let snapshot = state.snapshot(atHostTimeSeconds: seconds),
+              let style = snapshot.hudStyle,
+              let timestamp = snapshot.presentationTimestamp(atHostSeconds: seconds) else { return nil }
+        let canvas = canvasForFrame(frame)
+        let quarterTurn = Int((rotationDegrees / 90).rounded()) % 2 != 0
+        let upright = CGRect(origin: .zero, size: quarterTurn ? CGSize(width: canvas.height, height: canvas.width) : canvas)
+        // PIPBG1003A: telemetry changes at sensor cadence; the bitmap is redrawn at most five times a second, or as
+        // soon as GPS is lost or found (GPSHUD1004).
+        if cachedOverlay == nil || frame != cachedFrame || seconds - cachedTime >= 0.2
+            || cachedSignature?.hasLocation != (snapshot.hudState != nil) {
+            cachedTime = seconds
+            let signature = RideHUDOverlaySignature(state: snapshot.hudState, timestamp: timestamp, mapImage: snapshot.mapImage)
+            if cachedOverlay == nil || frame != cachedFrame || signature != cachedSignature {
+                let drawn = RideHUDVideoProcessor.makeOverlayFrame(style: style, state: snapshot.hudState,
+                    timestamp: timestamp, measurementSystem: snapshot.measurementSystem, sourceExtent: upright,
+                    layout: snapshot.hudLayout, mapImage: snapshot.mapImage)
+                cachedOverlay = Self.intoFrame(drawn, upright: upright, frame: frame, canvas: canvas,
+                                               rotationDegrees: rotationDegrees)
+                cachedSignature = signature
+                cachedFrame = frame
+                overlayDraws += 1
+            }
+        }
+        return cachedOverlay
+    }
+
+    /// The writer turns pixel rows clockwise by `rotationDegrees` (y down); in Core Image (y up) that is the opposite
+    /// turn, so the upright overlay turns back by `rotationDegrees` and lands on the centered canvas.
+    static func intoFrame(_ overlay: CIImage, upright: CGRect, frame: CGSize, canvas: CGSize, rotationDegrees: Double) -> CIImage {
+        let turn = CGAffineTransform(rotationAngle: rotationDegrees * .pi / 180)
+        let turned = upright.applying(turn).standardized
+        let origin = CGPoint(x: (frame.width - canvas.width) / 2, y: (frame.height - canvas.height) / 2)
+        return overlay.transformed(by: turn.concatenating(
+            CGAffineTransform(translationX: origin.x - turned.minX, y: origin.y - turned.minY)))
+    }
+
+    /// Draws the overlay over `buffer` in place, only inside the overlay's own extent.
+    func blend(onto buffer: CVPixelBuffer, presentationTime: CMTime) -> Bool {
+        let frame = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+        guard let overlay = overlay(frame: frame, presentationTime: presentationTime) else { return false }
+        let area = overlay.extent.intersection(CGRect(origin: .zero, size: frame)).integral
+        guard !area.isNull, !area.isEmpty else { return true }
+        let destination = CIRenderDestination(pixelBuffer: buffer)
+        destination.blendKernel = .sourceOver
+        destination.colorSpace = CIImage(cvPixelBuffer: buffer).colorSpace
+            ?? CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
+        do {
+            try context.startTask(toRender: overlay.cropped(to: area), from: area, to: destination, at: area.origin)
+                .waitUntilCompleted()
+            return true
+        } catch {
+            return false
+        }
     }
 }

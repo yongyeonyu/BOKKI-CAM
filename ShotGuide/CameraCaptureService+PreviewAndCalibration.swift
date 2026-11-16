@@ -243,6 +243,17 @@ extension CameraCaptureService {
         liveLightEffect = effect.flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// REALTIME1116: an audio sample's time in host seconds, the clock the movie's origin is kept on.
+    func audioSampleHostSecondsConverter() -> @Sendable (CMTime) -> Double {
+        let clock = UncheckedSendableBox(session.synchronizationClock ?? CMClockGetHostTimeClock())
+        return { CMSyncConvertTime($0, from: clock.value, to: CMClockGetHostTimeClock()).seconds }
+    }
+
+    /// REALTIME1116: the controller passes the HUD state only for a Video take written from the data output.
+    func setLiveHUD(_ state: RealtimeMultiCameraPiPState?) {
+        liveHUDState = state
+    }
+
     /// SAVEHW1101: bakes the look for the format the camera is delivering, before the take's first frame.
     func makeLiveLUTGrader(_ live: (item: CameraLUTItem, intensity: Double)) -> LiveLUTMetalGrader? {
         guard let grader = LiveLUTMetalGrader(item: live.item, intensity: live.intensity,
@@ -922,6 +933,7 @@ extension CameraCaptureService {
         horizonLockRecorder = nil
         horizonLockProcessor?.setLiveLUT(nil, intensity: 0)   // LUTLIVE1101
         liveLightEffect = nil
+        liveHUDState = nil
         liveLUTFrameGrader = nil
         horizonLiveLUTActive = false
         horizonLiveLUT = nil

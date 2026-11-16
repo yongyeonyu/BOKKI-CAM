@@ -346,6 +346,8 @@ final class CameraRecordingRepeatProbe {
             // WAVFIX1004: allow an explicit audio/PIP acceptance plan when a
             // device has no GPS fix, without inventing HUD location samples.
             settings.setRideHUDEnabledForRecording(!LaunchArguments.contains(arguments, .uiTestRecordingWithoutHUD))
+            // REALTIME1116: Video's own HUD switch is opt-in, so existing Video runs are unchanged.
+            settings.videoRideHUDEnabled = LaunchArguments.contains(arguments, .uiTestRecordingVideoHUD)
             settings.rideHUDStyle = .dashboard
             CameraDiagnostics.shared.record("probe_settings_requested", fields: [
                 "aspect": settings.aspectRatio.rawValue, "resolution": settings.videoResolution.rawValue,

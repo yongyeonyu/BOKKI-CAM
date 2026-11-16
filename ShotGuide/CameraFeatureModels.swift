@@ -1134,6 +1134,22 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     /// STAMP1101 (user): film data-back stamp lines on saved photos, each switched on its own.
     /// Stored optional so settings documents and queued jobs written before the stamp still decode.
     var photoStampDateStored: Bool? = nil
+    /// REALTIME1116 (user): Video's own GPS HUD switch, off until the user turns it on in Video.
+    /// Multi Camera keeps `rideHUDEnabled`; style and layout are shared.
+    var videoRideHUDEnabledStored: Bool? = nil
+    var videoRideHUDEnabled: Bool {
+        get { videoRideHUDEnabledStored ?? false }
+        set { videoRideHUDEnabledStored = newValue }
+    }
+    /// REALTIME1116: whether a take in this mode records the GPS HUD. Time-lapse Video has no
+    /// real-time clock for the telemetry timeline, so it records none.
+    var recordsRideHUD: Bool {
+        switch mode {
+        case .dualCapture: rideHUDEnabled
+        case .video: videoRideHUDEnabled && timeLapseIntervalSeconds <= 0
+        default: false
+        }
+    }
     var photoStampCameraStored: Bool? = nil
     var photoStampPlaceStored: Bool? = nil
     var photoStampDate: Bool {

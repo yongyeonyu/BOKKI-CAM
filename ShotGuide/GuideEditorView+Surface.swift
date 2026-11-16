@@ -606,30 +606,63 @@ extension GuideEditorView {
 
                 // CINTOP1031B: Video's mode-specific controls sit in a sub widget under the top bar
                 // (shared controls stay in the top bar), like Multi Camera's layout widget.
+                // REALTIME1116 (user): Video's GPS HUD switch sits beside Cinematic in the same widget.
+                let videoSubWidgetHasCinematic = camera.availableModes.contains(.cinematic)
+                let videoSubWidgetHasHUD = camera.settings.mode == .video && camera.settings.timeLapseIntervalSeconds <= 0
                 if [.video, .cinematic].contains(camera.settings.mode),
-                   camera.availableModes.contains(.cinematic), !isCreatorPromptEditing {
+                   videoSubWidgetHasCinematic || videoSubWidgetHasHUD, !isCreatorPromptEditing {
                     let cinematicOn = camera.settings.mode == .cinematic
-                    Button {
-                        // SUBDRG1101 (user): releasing a drag only moves the button; it takes a tap to toggle.
-                        guard !subWidgetMoved else {
-                            subWidgetMoved = false
-                            return
+                    let hudOn = camera.settings.videoRideHUDEnabled
+                    HStack(spacing: 0) {
+                        if videoSubWidgetHasCinematic {
+                            Button {
+                                // SUBDRG1101 (user): releasing a drag only moves the button; it takes a tap to toggle.
+                                guard !subWidgetMoved else {
+                                    subWidgetMoved = false
+                                    return
+                                }
+                                camera.setMode(cinematicOn ? .video : .cinematic)
+                            } label: {
+                                Label("Cinematic", systemImage: cinematicOn ? "film.fill" : "film")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(cinematicOn ? Color.yellow : Color.white)
+                                    .padding(.horizontal, 16)
+                                    .frame(height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Cinematic")
+                            .accessibilityValue(cinematicOn ? "on" : "off")
+                            .accessibilityIdentifier("shotguide.camera.cinematicToggle")
                         }
-                        camera.setMode(cinematicOn ? .video : .cinematic)
-                    } label: {
-                        Label("Cinematic", systemImage: cinematicOn ? "film.fill" : "film")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(cinematicOn ? Color.yellow : Color.white)
-                            .padding(.horizontal, 16)
-                            .frame(height: 44)
-                            .background(.black.opacity(0.52), in: Capsule())
-                            .contentShape(Capsule())
+                        if videoSubWidgetHasCinematic && videoSubWidgetHasHUD {
+                            Divider().frame(height: 20).overlay(.white.opacity(0.35))
+                        }
+                        if videoSubWidgetHasHUD {
+                            Button {
+                                guard !subWidgetMoved else {
+                                    subWidgetMoved = false
+                                    return
+                                }
+                                var updated = camera.settings
+                                updated.videoRideHUDEnabled.toggle()
+                                camera.applySettings(updated)
+                                if !updated.videoRideHUDEnabled { endRideHUDEditing() }
+                            } label: {
+                                Image(systemName: hudOn ? "map.fill" : "map")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(hudOn ? Color.yellow : Color.white)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("GPS HUD")
+                            .accessibilityValue(hudOn ? "on" : "off")
+                            .accessibilityIdentifier("shotguide.camera.video.rideHUD")
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .background(.black.opacity(0.52), in: Capsule())
                     .disabled(camera.isRecording || camera.countdown != nil)
-                    .accessibilityLabel("Cinematic")
-                    .accessibilityValue(cinematicOn ? "on" : "off")
-                    .accessibilityIdentifier("shotguide.camera.cinematicToggle")
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { recordSubWidgetFrame($0) }
                     .simultaneousGesture(subWidgetDragGesture)
                     .rotationEffect(.degrees(cameraContentRotationDegrees))
@@ -689,8 +722,7 @@ extension GuideEditorView {
                         .zIndex(3)
                 }
 
-                if camera.settings.mode == .dualCapture || camera.settings.mode == .dualAspect,
-                   camera.settings.rideHUDEnabled {
+                if showsRideHUDOverlay {
                     GeometryReader { hudProxy in
                         if camera.settings.rideHUDStyle == .dashboard {
                             // HUDREC1009: all widgets share the same video canvas as the map/export.

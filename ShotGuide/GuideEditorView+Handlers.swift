@@ -759,8 +759,7 @@ extension GuideEditorView {
     func beginRideHUDEditing(selecting widget: RideHUDWidgetID? = nil) {
         guard !camera.isRecording,
               !previewCustomization.editing,
-              camera.settings.rideHUDEnabled,
-              camera.settings.mode == .dualCapture || camera.settings.mode == .dualAspect else { return }
+              showsRideHUDOverlay else { return }
         if !isRideHUDEditing {
             isRideHUDEditing = true
             CameraDiagnostics.shared.record("ride_hud_editing_changed", fields: [

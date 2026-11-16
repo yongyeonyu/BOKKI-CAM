@@ -368,6 +368,19 @@ extension CameraCaptureController {
     func liveLUTRecordingWanted(_ settings: ShotGuideCaptureSettings) -> Bool {
         (liveLUTGradingEligible(settings) && lutIntensity > 0 && !settings.horizonLockMode.isEnabled)
             || activeVideoLightEffect(settings) != nil   // LIGHTVID1114
+            || liveHUDRecordingWanted(settings)          // REALTIME1116
+    }
+
+    /// REALTIME1116 (user: every phone that grades looks live draws the Video GPS HUD live too, even if frames drop):
+    /// plain Video written from the data output, with no look or a look that grades live. Horizon Lock, time-lapse,
+    /// ProRes, regional looks and the software aperture keep their own frame paths; their HUD is drawn after Stop.
+    func liveHUDRecordingWanted(_ settings: ShotGuideCaptureSettings) -> Bool {
+        guard settings.mode == .video, settings.recordsRideHUD, !settings.horizonLockMode.isEnabled,
+              settings.videoCodec != .proRes422, activeRegionalLUT == nil, activeSoftwareApertureFNumber == nil,
+              LiveLUTPolicy.drawsVideoHUDLive(frameRate: settings.frameRate) else { return false }
+        let look = availableLUTs.first { $0.id == selectedLUTIdentifier }
+        let lookDraws = look.map { !$0.hasNoEffect } == true && lutIntensity > 0
+        return !lookDraws || liveLUTGradingEligible(settings)
     }
 
     private func syncLiveLUTRecording() {
@@ -1043,9 +1056,7 @@ extension CameraCaptureController {
     }
 
     func updateLocationService(active: Bool) {
-        let rideHUD = active
-            && settings.mode == .dualCapture
-            && settings.rideHUDEnabled
+        let rideHUD = active && settings.recordsRideHUD   // REALTIME1116
         if usesRideHUDPreviewFixture {
             return
         }
@@ -1060,7 +1071,7 @@ extension CameraCaptureController {
             lastRideTrackLocation = nil
             rideTelemetry = nil
             // HUDREC1009: suspension clears GPS, while retaining this take's metrics.
-            if isRecordingRideTelemetry || (settings.mode == .dualCapture && settings.rideHUDEnabled) {
+            if isRecordingRideTelemetry || settings.recordsRideHUD {
                 rideTelemetryReducer.clearLocation()
             } else {
                 rideTelemetryReducer.reset()

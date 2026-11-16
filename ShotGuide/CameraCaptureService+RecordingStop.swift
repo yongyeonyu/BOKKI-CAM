@@ -87,6 +87,7 @@ extension CameraCaptureService {
             await drainCaptureCallbackQueue(audioWaveformQueue)
             // LUTLIVE1101: the sink is detached and drained; read the take's live-grade counts, then clear.
             let liveLUTCounts = horizonLiveLUTActive ? (liveLUTFrameGrader?.counts ?? processor?.liveLUTCounts) : nil
+            let liveHUDCounts = liveLUTFrameGrader?.hudCounts   // REALTIME1116
             if let light = liveLUTFrameGrader?.lightCounts {
                 CameraDiagnostics.shared.record("light_video_take_finished", fields: [
                     "lit": String(light.lit), "unlit": String(light.unlit)])
@@ -96,6 +97,7 @@ extension CameraCaptureService {
             horizonLiveLUTActive = false
             horizonLiveLUT = nil
             liveLightEffect = nil
+            liveHUDState = nil
             guard recordingLifecycleGeneration == recorderGeneration,
                   horizonLockRecorder === recorder,
                   horizonLockProcessor === processor else {
@@ -215,6 +217,15 @@ extension CameraCaptureService {
                     guard recordingLifecycleGeneration == recorderGeneration else { throw CaptureError.cancelled }
                 }
                 if originalCompanion != nil { metadata["horizonOriginalCompanion"] = "true" }
+                if let liveHUDCounts, horizonCopyError == nil {
+                    // REALTIME1116: a take with any HUD frame is not drawn again after Stop (that would double it).
+                    metadata["hudLiveDrawnFrames"] = String(liveHUDCounts.drawn)
+                    metadata["hudLiveUndrawnFrames"] = String(liveHUDCounts.undrawn)
+                    if liveHUDCounts.drawn > 0 { metadata["hudBakedLive"] = "true" }
+                    CameraDiagnostics.shared.record("hud_live_bake_finished", fields: [
+                        "drawn_frames": String(liveHUDCounts.drawn), "undrawn_frames": String(liveHUDCounts.undrawn),
+                        "audit": "REALTIME1116"])
+                }
                 if let liveLUTCounts, horizonCopyError == nil {
                     // A take with any graded frame is marked baked: grading it again would double the
                     // look on those frames. Missed frames (render failures) are reported, not hidden.

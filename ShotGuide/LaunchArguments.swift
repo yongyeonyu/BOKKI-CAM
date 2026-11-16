@@ -117,6 +117,7 @@ enum LaunchFlag {
     case uiTestRecordingTimeLapseInterval
     case uiTestRecordingLayout
     case uiTestRecordingDualFPS
+    case uiTestRecordingVideoHUD
     case uiTestRecordingStabilization
     case uiTestRecordingCodec
     case uiTestRecordingMicrophone
@@ -284,6 +285,7 @@ enum LaunchFlag {
         // IP18ALL1107: iPhone 18 coverage (layout, Multi Camera fps, stabilization, codec, mic, photo format).
         case .uiTestRecordingLayout: "-ShotGuideUITestRecordingLayout"
         case .uiTestRecordingDualFPS: "-ShotGuideUITestRecordingDualFPS"
+        case .uiTestRecordingVideoHUD: "-ShotGuideUITestRecordingVideoHUD"
         case .uiTestRecordingStabilization: "-ShotGuideUITestRecordingStabilization"
         case .uiTestRecordingCodec: "-ShotGuideUITestRecordingCodec"
         case .uiTestRecordingMicrophone: "-ShotGuideUITestRecordingMicrophone"

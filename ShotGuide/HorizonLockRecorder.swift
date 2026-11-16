@@ -938,6 +938,7 @@ final class HorizonLockAudioSampleBufferDelegate: NSObject, AVCaptureAudioDataOu
             written = remapped
         }
         lock.withLock { sink }?.appendAudio(written, routeID: routeID)
+        LiveVoiceTap.shared.consume(sampleBuffer)   // REALTIME1116
     }
 }
 

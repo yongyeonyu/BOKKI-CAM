@@ -183,6 +183,32 @@ public enum VoiceIsolationProcessor {
         )
     }
 
+    /// REALTIME1116: the Voice Clear copy from audio isolated while the take recorded (`LiveVoiceIsolationWriter`).
+    /// `liveAudioOffsetSeconds` is where the live audio's first sample falls on the movie timeline; a negative value
+    /// (the microphone started before the first frame) trims that much from the live audio's head.
+    public static func processWithLiveVoice(
+        movieURL: URL,
+        liveAudioURL: URL,
+        liveAudioOffsetSeconds: Double,
+        outputURL: URL,
+        originalAudioURL: URL?
+    ) async throws -> URL {
+        guard liveAudioOffsetSeconds.isFinite, abs(liveAudioOffsetSeconds) < 5 else {
+            throw Failure("The live Voice Clear audio is not aligned with the video")
+        }
+        if let originalAudioURL {
+            try await exportOriginalAudio(from: movieURL, to: originalAudioURL)
+        }
+        try? FileManager.default.removeItem(at: outputURL)
+        return try await VideoAudioPassthroughMuxer.replaceAudio(
+            videoURL: movieURL,
+            audioURL: liveAudioURL,
+            destination: outputURL,
+            audioStartSeconds: max(0, -liveAudioOffsetSeconds),
+            audioOffsetSeconds: max(0, liveAudioOffsetSeconds)
+        )
+    }
+
     /// Keeps the untouched source audio next to the processed take ("original preserved").
     static func exportOriginalAudio(from movieURL: URL, to audioURL: URL) async throws {
         try FileManager.default.createDirectory(

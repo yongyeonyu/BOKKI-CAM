@@ -144,6 +144,8 @@ extension CameraCaptureController {
         var correctedVideoOffsetsFromCommonStart: [Double]?
         var correctionFailureReason: String?
         var commonStartSeconds = 0.0
+        var singleHUDClockMissing = false
+        var hudBakedLive = false
         var realtimeCompositionURL: URL?
         var compositionVideoBitRate: Int?
         var realtimeCompositionHostStartSeconds: Double?
@@ -236,6 +238,23 @@ extension CameraCaptureController {
                 correctionFailureReason = message
             }
             originals = [staged.url]
+            // REALTIME1116: the voice isolated while recording waits in the take folder for the voice stage.
+            if let liveVoice = LiveVoiceTap.shared.detach() {
+                await keepLiveVoice(liveVoice, in: staged.directory)
+            }
+            // REALTIME1116: a HUD drawn while recording is in the take's one file; nothing is drawn again.
+            hudBakedLive = native.metadata["hudBakedLive"] == "true"
+            // REALTIME1116: the HUD timeline maps movie time to host time from the movie's first frame.
+            let singleHUD = rideHUDDerivedOutputSnapshot == .synchronizedHUD && !hudBakedLive
+                && rideTelemetryTimelineSnapshot.hasPresentation
+            if singleHUD {
+                if let origin = await captureService.recordingAudioHostOrigin() {
+                    commonStartSeconds = origin
+                } else {
+                    singleHUDClockMissing = true
+                    CameraDiagnostics.shared.record("single_hud_clock_unavailable", fields: ["audit": "REALTIME1116"])
+                }
+            }
             if native.mode == .cinematic || native.metadata["horizonOriginalCompanion"] == "true",
                let derivative = native.pairedVideoURL {
                 let destination = staged.directory.appendingPathComponent(
@@ -243,7 +262,7 @@ extension CameraCaptureController {
                 do {
                     try FileManager.default.moveItem(at: derivative, to: destination)
                     correctedVideoURLs = [destination]
-                    if AirPodsTrackRecorder.shared.isActive {
+                    if AirPodsTrackRecorder.shared.isActive || singleHUD {
                         if let offset = await captureService.recordingCorrectedAudioOffset() {
                             correctedVideoOffsetsFromCommonStart = [offset]
                         } else {
@@ -284,7 +303,7 @@ extension CameraCaptureController {
             sharedPlan = nil
         }
         let hud: DeferredCaptureHUD?
-        if rideHUDDerivedOutputSnapshot == .synchronizedHUD,
+        if rideHUDDerivedOutputSnapshot == .synchronizedHUD, !singleHUDClockMissing, !hudBakedLive,
            let style = rideHUDStyleSnapshot,
            rideTelemetryTimelineSnapshot.hasPresentation {
             hud = DeferredCaptureHUD(
@@ -353,7 +372,8 @@ extension CameraCaptureController {
             regionalLUT: dropsFinish ? nil : regionalLUTSnapshot,
             completesCompositionInForeground: recordingMode == .creator && !dropsFinish,
             backgroundCompositionEnabled: compositionSessionSnapshot?.backgroundEnabled ?? settings.backgroundCompositionEnabled,
-            pipLayoutTimeline: compositionSessionSnapshot?.samples(commonStartSeconds: commonStartSeconds) ?? [],
+            pipLayoutTimeline: recordingUsesMultiCam
+                ? compositionSessionSnapshot?.samples(commonStartSeconds: commonStartSeconds) ?? [] : [],
             realtimeCompositionURL: realtimeCompositionURL,
             compositionVideoBitRate: compositionVideoBitRate,
             realtimeCompositionHostStartSeconds: realtimeCompositionHostStartSeconds,
@@ -1813,6 +1833,36 @@ extension CameraCaptureController {
         if soakResult == "pass", isLifecycleActive, hasActiveCaptureSession,
            !isModeTransitioning, let restartSource {
             capture(source: restartSource)
+        }
+    }
+}
+
+extension CameraCaptureController {
+    /// REALTIME1116: closes the live Voice Clear file and records where it sits on the movie timeline. A failure only
+    /// costs the speed-up: the voice stage isolates the take after Stop as before.
+    func keepLiveVoice(_ writer: LiveVoiceIsolationWriter, in directory: URL) async {
+        do {
+            let result = try await writer.finish()
+            guard let origin = await captureService.recordingAudioHostOrigin() else {
+                try? FileManager.default.removeItem(at: result.url)
+                throw CaptureError.captureFailed("The movie's start time is unknown.")
+            }
+            let destination = LiveVoiceSidecar.audioURL(in: directory)
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.moveItem(at: result.url, to: destination)
+            let sidecar = LiveVoiceSidecar(offsetSeconds: result.firstSampleSeconds - origin,
+                audioSeconds: result.audioSeconds, processingSeconds: result.processingSeconds,
+                silencedBuffers: result.silencedBuffers, maximumBacklog: result.maximumBacklog)
+            try sidecar.write(to: directory)
+            CameraDiagnostics.shared.record("voice_live_finished", fields: [
+                "offset_seconds": String(format: "%.4f", sidecar.offsetSeconds),
+                "audio_seconds": String(format: "%.2f", result.audioSeconds),
+                "processing_seconds": String(format: "%.2f", result.processingSeconds),
+                "realtime_factor": String(format: "%.3f", result.processingSeconds / max(result.audioSeconds, 0.001)),
+                "silenced_buffers": String(result.silencedBuffers), "maximum_backlog": String(result.maximumBacklog),
+                "audit": "REALTIME1116"])
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "voice_live_unavailable")
         }
     }
 }

@@ -32,6 +32,24 @@ final class DeviceFeatureTableTests: XCTestCase {
         }
     }
 
+    func testREALTIME1116VideoHUDIsLiveWhereLooksAre() {
+        let a13 = DeviceFeatureTable.features(machineIdentifier: "iPhone12,3")
+        XCTAssertTrue(a13.drawsVideoHUDLive(frameRate: 30))
+        XCTAssertFalse(a13.drawsVideoHUDLive(frameRate: 60))   // about half the frames were late at 4K60
+        XCTAssertFalse(a13.drawsVideoHUDLive(frameRate: 120))
+        XCTAssertFalse(a13.drawsVideoHUDLive(frameRate: 0))
+        XCTAssertTrue(DeviceFeatureTable.features(machineIdentifier: "iPhone19,2").drawsVideoHUDLive(frameRate: 60))
+        for model in ["iPhone12,8", "iPad16,4", ""] {
+            XCTAssertFalse(DeviceFeatureTable.features(machineIdentifier: model).drawsVideoHUDLive(frameRate: 30), model)
+        }
+    }
+
+    func testREALTIME1116LiveVoiceClearIsOffEverywhere() {
+        for model in ["iPhone12,3", "iPhone12,8", "iPhone15,4", "iPhone19,2", "iPhone19,7", "iPad16,4", ""] {
+            XCTAssertFalse(DeviceFeatureTable.features(machineIdentifier: model).isolatesVoiceLive, model)
+        }
+    }
+
     func testHWGATE1105UnmeasuredStaysOff() {
         for model in ["iPhone12,8", "iPad16,4", "iPad19,1", ""] {
             XCTAssertEqual(DeviceFeatureTable.features(machineIdentifier: model).liveLUTMaxFrameRate, 0, model)
