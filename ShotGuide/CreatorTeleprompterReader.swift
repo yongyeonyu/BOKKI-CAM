@@ -40,6 +40,15 @@ struct CreatorTeleprompterReader: View {
     private struct DocumentCache: Sendable {
         let script: String
         let document: TeleprompterDocument
+        /// VOICEFOLLOW1116: built with the document off the main thread (about 10 ms for 20k characters
+        /// on iPhone 11 Pro); the reader only moves its cursor.
+        let aligner: TeleprompterVoiceAligner
+
+        init(script: String) {
+            self.script = script
+            document = TeleprompterDocument(script: script)
+            aligner = TeleprompterVoiceAligner(document: document)
+        }
     }
 
     private struct GlyphWipe: Sendable {
@@ -166,7 +175,7 @@ struct CreatorTeleprompterReader: View {
                 let cached = documentCache?.script == key.script ? documentCache : nil
                 let lineCount = 1
                 let prepared = await Task.detached(priority: .userInitiated) {
-                    let cache = cached ?? DocumentCache(script: key.script, document: TeleprompterDocument(script: key.script))
+                    let cache = cached ?? DocumentCache(script: key.script)
                     let result = TeleprompterReadingPlan(document: cache.document,
                                                          charactersPerLine: key.columns,
                                                          visibleLines: lineCount,
@@ -385,10 +394,10 @@ struct CreatorTeleprompterReader: View {
 
     /// Re-anchor the speech cursor at the start of the line on screen (after a manual move or resume).
     private func resyncVoice() {
-        guard let document = documentCache?.document, let passages = plan?.passages,
+        guard var aligner = documentCache?.aligner, let passages = plan?.passages,
               passages.indices.contains(playback.index) else { voiceAligner = nil; return }
-        voiceAligner = TeleprompterVoiceAligner(document: document,
-                                                startOffset: passages[playback.index].sourceRange.lowerBound)
+        aligner.reset(to: passages[playback.index].sourceRange.lowerBound)
+        voiceAligner = aligner
     }
 
     private func handleTranscript(_ text: String, isFinal: Bool) {
