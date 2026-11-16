@@ -37,29 +37,12 @@
 - 곧 버릴 세션 그래프에 연결·출력을 추가하지 않는다. 모드 전환은 "필요한 변경만"(같은 그래프면 warm reconfigure, 다른 그래프면 먼저 stop).
 - `beginConfiguration/commitConfiguration`은 전환 한 번에 한 번으로 묶는다.
 - 진단 로그는 이벤트별 상태 변화 시점에만 남긴다. 프레임 단위 이벤트는 샘플링(초당 1회 이하)한다.
-- 모드 전환 목표(11 Pro, 요청→ready 중앙값): 같은 그래프 ≤ 0.35s, 그래프 교차 ≤ 0.6s. 측정은 진단 로그 `camera_mode_change_requested` → `camera_start_ready`/`*_warm_reconfiguration_ready`의 `log_host_seconds` 차이.
+- 모드 전환(11 Pro, 요청→ready 중앙값): 회귀선은 같은 그래프 ≤ 0.82s, 그래프 교차 ≤ 1.39s(UXOPT09 실측 0.746·1.260 + 10%, 넘으면 회귀). 목표는 같은 그래프 ≤ 0.60s, 교차 ≤ 1.00s. 처음 정한 0.35/0.6s는 측정 없이 정한 값이라 쓰지 않는다. 측정은 진단 로그 `camera_mode_change_requested` → `camera_start_ready`/`*_warm_reconfiguration_ready`의 `log_host_seconds` 차이.
 - 백그라운드 처리 큐는 촬영·녹화 중 양보(낮은 QoS 또는 일시 정지)하고, 진행률 기록은 디스크에 틱마다 쓰지 않는다.
 - `PHSAVE1025`: 사진의 Photos 커밋(`performChanges` + ID 확인)은 셔터 임계 구역 밖에서 실행한다. 셔터는 인코딩된 payload가 디스크에 원자적으로 기록되고 저널이 남은 시점(=`stagePhotoToLibrary` 반환)까지만 기다린다. 커밋은 셔터 해제 후 백그라운드에서 수행하고, 실패는 사진 유실이 아니라 지연으로 다룬다(payload·저널이 남아 있으므로 `resumeAuthorizedPhotoLibraryRecovery`가 재개). `savedToPhotos=true`는 커밋 완료 시점에만 게시하여 "셔터 → 자산 확인" 지표의 의미를 유지한다. 썸네일은 full-resolution 디코드가 아니라 다운샘플로 만든다. 이 규칙은 해상도·코덱·`photoQualityPrioritization`을 낮추라는 뜻이 아니다(CRITFL1005).
 - `RECSP1015A`: 녹화 시작·종료 입력을 일반 처리 busy gate로 버리지 않는다. 종료/시작 취소를 우선하고, 명시적인 다음 녹화 요청은 정상 파일 마감 뒤 한 번만 실행한다. 썸네일 생성·앨범 저장·선택 효과 처리 완료를 다음 촬영 가능 시점과 구분한다. 화면 비활성화 시 종료는 허용하되 새 촬영/재시작을 만들지 않으며, 파일 마감 실패는 원본/복구 데이터와 실제 오류를 보존하고 미리보기를 복구한다. 버튼 상태 변화·첫 기록 프레임·파일 마감·Photos 완료를 각각 측정한다.
 - `CRITFL1005`: 발열 `nominal/fair/serious`, 저전력 모드, 메모리 `warning`, 높은 처리 부하에서는 사용자가 선택한 기능·해상도·FPS·HDR·화질을 자동 축소하거나 생략하지 않는다. 버퍼·캐시·동시 작업 수·CPU/GPU 경로·처리 순서만 조절하여 완료를 이어간다. 발열 또는 메모리 `critical`에서는 녹화 안전 종료와 처리 대기를 적용한다. 실제 하드웨어/API 미지원·권한 거부·파일 IO 오류는 별도 원인으로 기록하며 성공으로 처리하지 않는다.
 - 듀얼 원본과 PIP의 기본 bitrate planner는 선택 품질의 요청률을 그대로 적용한다. 고정 aggregate 상한 또는 초기 write throughput 추정으로 선제 축소하지 않는다. 저장소 추정/불명확한 throughput/writer backpressure는 noncritical에서 관찰만 하고, 감소 단계는 fresh thermal/memory critical에서만 허용한다. critical 해제 시 다음 관찰에서 감소 상태를 복구한다. 요청·적용 bitrate와 원인을 각각 진단에 남긴다.
-
-## 5. 코드 구조
-- 앱 타깃(`ShotGuide/`)은 화면과 조립만, 정책·계산·순수 로직은 `ShotGuideCameraKit/Sources/<Module>`에 둔다. 새 정책은 먼저 패키지에 만들고 테스트한다.
-- 모드 목록의 기준은 `CameraCapability.availableModes`(CameraContracts) + `standardDescriptors`(CameraModePolicyRegistry). 모드를 빼거나 넣을 때 둘 다 바꾼다.
-- 한 파일에 새 책임을 붙이기 전에 기존 모듈에 맞는 자리가 있는지 찾는다. 1만 줄 이상 파일(CameraCaptureController)에는 새 기능을 직접 늘리지 않고 확장 파일이나 패키지로 뺀다.
-- 주석에는 요청 ID를 남긴다(`// APRFIN2801: …`). 디버그용 임시 코드·AI 설명용 래퍼를 남기지 않는다.
-
-## 6. 빌드·설치 (동시에 두 개 금지)
-- DerivedData는 하나만 재사용: `/private/tmp/HZBLK92301-device-derived`. 새 경로를 만들지 않는다(전체 재빌드·디스크 낭비).
-- 빌드 전에 `pgrep -fl "xcodebuild.*HZBLK92301"`로 실행 중인 빌드가 없는지 확인한다.
-- 로그는 `/private/tmp/SG2801-devlogs/<이름>.log`. 성공 판정은 로그의 `** BUILD SUCCEEDED **`.
-- 명령은 [development-validation.md](development-validation.md).
-- 호스트 메모리가 부족하면(≤4GB) 전체 테스트 대신 대상 테스트, 병렬 서브에이전트·빌드 축소.
-
-## 7. 파일·문자열
-- `Localizable.xcstrings`는 텍스트로만 편집한다. JSON 재직렬화 금지(파일 전체 포맷이 바뀜).
-- 비밀키·토큰·기기 UDID 외 개인정보를 문서/Git에 넣지 않는다.
 
 ## 4A. 카메라 방향·손전등·오디오 경로 규칙 (2026-11-08 실측)
 - **회전 방향이 경로마다 다르다.** 미리보기는 Core Image로 돌려 캡처 각과 반대 방향이다. 파일은 트랙 변환이라 캡처 각 방향이다. 한 값을 두 곳에 같이 쓰면 안 된다(DALAND1108).
@@ -71,8 +54,29 @@
 - **메인 스레드에서 `AVAudioSession` 값을 읽지 않는다.** 경로 전환 중에는 전환이 끝날 때까지 동기 XPC로 기다린다. 진단 로그용 읽기도 포함되며, 경로 변경 알림은 메인 스레드로 올 수 있다(AIRSTALL1108).
 - **쓰기 입력 채널 수와 원본 채널 수를 맞춘다.** AirPods 연결 시 3채널 입력이 2채널 AAC에 들어가 쓰기가 실패했다(-11800/-12780). 수평 보정본은 앞 채널만 남겨 기록한다(HZAUD1108).
 
+## 5. 코드 구조
+- 앱 타깃(`ShotGuide/`)은 화면과 조립만, 정책·계산·순수 로직은 `ShotGuideCameraKit/Sources/<Module>`에 둔다. 새 정책은 먼저 패키지에 만들고 테스트한다.
+- 모드 목록의 기준은 `CameraCapability.availableModes`(CameraContracts) + `standardDescriptors`(CameraModePolicyRegistry). 모드를 빼거나 넣을 때 둘 다 바꾼다.
+- 한 파일에 새 책임을 붙이기 전에 기존 모듈에 맞는 자리가 있는지 찾는다. 2,000줄 넘는 파일(2026-11-16 기준 `MultiPhotoCaptureService.swift` 5.8천 줄, `DualCaptureRecordingCoordinator.swift`, `CameraFeatureModels.swift`, `MultiPhotoPreview.swift`, `CameraCaptureController+PerformanceProbe.swift`)에는 새 기능을 직접 늘리지 않고 확장 파일이나 패키지로 뺀다(LITE1103 목표는 가장 큰 파일 2,000줄 이하).
+- `CameraCore` 패키지 target은 `sources:`를 파일별로 나열한다. 새 파일은 `Package.swift`에도 넣는다. 앱 타깃은 동기화 그룹이 아니라 새 파일마다 pbxproj를 고쳐야 하므로 새 코드는 패키지에 둔다.
+- 주석에는 요청 ID를 남긴다(`// APRFIN2801: …`). 디버그용 임시 코드·AI 설명용 래퍼를 남기지 않는다.
+
+## 6. 빌드·임시 파일·기기 잠금 (동시에 두 개 금지)
+1. 임시 파일, 빌드 산출물(DerivedData, SPM `.build`·scratch), 시뮬레이터 파일은 외장 디스크 `/Volumes/외장형HDD/dev-scratch/<프로젝트>/`(이 저장소는 `BOKKI-Cam`)에 둔다. 내장 디스크(`/private/tmp`, `~/Library/Developer/Xcode/DerivedData`)에 새로 만들지 않는다.
+2. 외장 디스크는 exFAT라 서명이 깨진다. 서명된 빌드(기기 설치·TestFlight)는 `dev-scratch/BOKKI-Cam/BOKKICamWork.sparseimage`(HFS+)를 `/Volumes/BOKKICamWork`에 마운트해 그 안에서 만든다: DerivedData `/Volumes/BOKKICamWork/dd`, SPM `/Volumes/BOKKICamWork/spm`, 로그 `/Volumes/BOKKICamWork/logs/<이름>.log`.
+3. 다 쓰면 지운다(이번 용도에 만든 것만). 다른 세션의 폴더·이미지, 실기기 산출물, 배포 archive·dSYM은 지우지 않는다.
+4. 빌드는 `lockf -t 900 /tmp/bokki-build.lock xcodebuild …`로 한 번에 하나만 돌린다. 성공 판정은 로그의 `** BUILD SUCCEEDED **`.
+5. 실기기 실행 전 기기 잠금 폴더 `/tmp/bokki-device-<UDID>.lock`을 `mkdir`로 잡고, 끝나면 자기 잠금만 지운다. 다른 세션의 잠금은 오래돼 보여도 지우지 않고 묻는다. 같은 경로를 `lockf`로 잡지 않는다(폴더라서 스크립트가 30분 기다리다 멈춘다).
+6. Release·TestFlight 빌드는 커밋된 코드만 있는 깨끗한 git worktree에서 만든다. 다른 작업이 진행 중인 체크아웃에서 만들지 않는다.
+7. 명령은 [development-validation.md](development-validation.md). 호스트 메모리가 부족하면(≤4GB) 전체 테스트 대신 대상 테스트, 병렬 서브에이전트·빌드 축소.
+
+## 7. 파일·문자열
+- `Localizable.xcstrings`는 텍스트로만 편집한다. JSON 재직렬화 금지(파일 전체 포맷이 바뀜).
+- 비밀키·토큰·기기 UDID 외 개인정보를 문서/Git에 넣지 않는다.
+
 ## 8. 진단 로그 읽기
-- 복사: `xcrun devicectl device copy from --device <UDID> --domain-type appDataContainer --domain-identifier com.taption.shotguide --source "Library/Application Support/ShotGuide/Diagnostics/camera-latest.jsonl" --destination /private/tmp/SG2801-devlogs/<name>.jsonl`. 20,000,000바이트면 잘린 것이므로 다시 복사.
+- `devicectl device copy from`은 약 9 MB를 넘는 파일에서 중간에 끊긴다(6 MB, 5 MB에서 멈춘 기록도 있음). 진단 로그 전체(`Diagnostics/camera-latest.jsonl`, 최대 32 MB)를 복사하지 말고, 앱을 `-ShotGuideUITestPerformance -ShotGuideUITestLogTail`로 따로 실행해 `Documents/SAVEHW1101/log-tail.jsonl`(마지막 4 MB)을 받는다. 프로브와 같이 주면 프로브가 돌지 않는다. 받은 파일은 외장 디스크 scratch에 둔다.
+- 복사는 앱을 종료한 뒤 한다(실행 중이면 0바이트가 자주 나옴). 촬영 저장이 끝나기 전에는 종료하지 않는다.
 - 줄마다 `json.loads`, 깨진 줄은 건너뛴다. `timestamp`는 UTC(KST=+9), 간격 측정은 `fields.log_host_seconds`.
 
 ## 9. 서브에이전트
@@ -96,4 +100,5 @@
 - 비용 최적화는 취소된 작업 중지·한정 버퍼 재사용·정확한 실패 cache·불필요한 복사/디스크 기록·빌드 중복 제거로 진행한다. 포맷·해상도·FPS·HDR·비트레이트·기능 축소로 대신하지 않는다.
 - source hash가 같은 유효한 검증은 재사용하고 변경/실패 범위만 다시 검사한다. 테스트 전체 성공은 별도 Photos/UI 수락의 성공을 뜻하지 않는다.
 - 완료·통과한 기록은 문서에서 지우고 남은 항목만 `docs/backlog.md`에 둔다. 이력은 git으로 본다(DOCCUT1102). 완료 ID만 temp에서 제거한다.
+- 날짜 붙은 리뷰·점검·결정 문서를 따로 만들지 않는다. 남은 항목은 backlog에 한 줄씩, 사용자가 정한 제품 규칙은 그 주제 문서(`shotguide-session-protocol.md`, `device-feature-table.md`, 이 문서)에 넣는다.
 - 이전 Photos 삭제/녹화가 진행 중인 기기는 종료·재설치·중복 요청하지 않는다. 기존 작업의 완료 readback 후에만 후속 검증을 시작한다.

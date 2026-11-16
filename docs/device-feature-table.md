@@ -7,8 +7,11 @@
 - 같은 칩·메모리는 같은 기능을 씁니다(사용자 결정). 몸체가 크게 다른 Duo는 따로 둡니다.
 - 실제로 측정한 기기는 iPhone 11 Pro(`iPhone12,3`), iPhone 18 Pro Max(`iPhone19,7`) 두 대뿐입니다. 나머지 근거는 추론입니다.
 - 고사양 LUT(LUTPIXEL1111·LUTTONE1111, 사용자 결정 2026-11-11)는 iPhone 18 Pro·Pro Max(`iPhone19,2`, `19,3`, `19,7`)에서만 켭니다. 공식 필터를 픽셀마다 계산하고 로컬 톤을 더하며, LUT 목록에 CPU 아이콘이 붙습니다. `DeviceFeatures.gradesFormulaPerPixel`.
-- 없는 기종과 iPad는 기본값이 꺼짐입니다. 앱은 iPhone 전용 빌드(`TARGETED_DEVICE_FAMILY = 1`)라 iPad에서는 호환 모드로 돕니다.
-- iPhone 11 Pro 4K30 실시간 LUT는 발열 2에서 시작한 10분에서도 프레임 누락 3~5로 통과했습니다.
+- 표에 없는 iPhone(이 표보다 새 기종)은 영상 LUT를 30 fps까지 실시간으로 하고 실시간 합성은 하지 않습니다(UNLISTED1114, 사용자 결정 2026-11-14). iPad는 꺼짐입니다. 앱은 iPhone 전용 빌드(`TARGETED_DEVICE_FAMILY = 1`)라 iPad에서는 호환 모드로 돕니다.
+- A13 iPhone 11·11 Pro·11 Pro Max는 실시간 LUT를 60 fps까지 켜되, 번짐(bloom·halation·glow)이 있는 룩은 30 fps까지입니다. iPhone 11 Pro 4K60에서 번짐 룩은 약 3,660프레임 중 131~663 누락, 번짐 없는 룩은 13 이하였습니다. 4K30은 발열 2에서 시작한 10분에서도 누락 3~5로 통과했습니다. 같은 기종들은 Multi Camera + Horizon을 끕니다(30 fps 유지 불가, 저장된 Horizon 선택을 Multi Camera로 가져가지 않음). SE(2nd)는 실시간 LUT가 꺼져 있습니다.
+- iPhone 12~17의 실시간 LUT는 4K30까지(11/5 결정, iPhone 14 실측 항목은 닫음). 실시간 합성은 iPhone 15 Pro 이상으로 넓혔고 15 Pro~17 실기기 발열·누락은 미확인입니다(LIVECOMP1107).
+- iPhone 18 전용: 16:9·손떨림 보정을 출력 2개로 촬영 중에도 바로 바꾸는 것(11/7 결정). Dual Aspect 후면 회전은 Auto(저장돼 있던 270°를 되돌림, 11/8).
+- LUT 선택 화면은 아직 기종별 fps 제한을 보여 주지 않습니다(backlog).
 - Multi Photo 합성은 iPhone 11, 11 Pro, 11 Pro Max, SE(2nd)에서 끕니다(MPCOMP1106). 합성은 세 장이 50 ms 안에 찍혀야 하는데, iPhone 11 Pro에서는 측정한 34장 모두 식은 상태에서도 이 기준을 넘었습니다(2026-11-06 직접 촬영 969 ms). 끄면 렌즈별 사진만 저장되고 큐에 남지 않습니다. iPhone 18 Pro Max는 켠 채로 둡니다.
 - 시뮬레이터로는 성능을 확인할 수 없습니다. 실제 카메라, 하드웨어 인코더, 발열이 없습니다.
 
@@ -16,9 +19,9 @@
 
 | 기종 | 식별자 | 칩 | 메모리 | 후면 | 전면 | 실시간 LUT | 실시간 합성 | 근거 |
 |---|---|---|---|---|---|---|---|---|
-| iPhone 11 | iPhone12,1 | A13 Bionic | 4 GB | 12/12 MP | 12 MP | 30 fps까지 | 끔 | 같은 칩·메모리 |
-| iPhone 11 Pro | iPhone12,3 | A13 Bionic | 4 GB | 12/12/12 MP | 12 MP | 4K30까지 | 끔 | 측정 |
-| iPhone 11 Pro Max | iPhone12,5 | A13 Bionic | 4 GB | 12/12/12 MP | 12 MP | 30 fps까지 | 끔 | 같은 칩·메모리 |
+| iPhone 11 | iPhone12,1 | A13 Bionic | 4 GB | 12/12 MP | 12 MP | 60 fps까지(번짐 룩 30) | 끔 | 같은 칩·메모리 |
+| iPhone 11 Pro | iPhone12,3 | A13 Bionic | 4 GB | 12/12/12 MP | 12 MP | 60 fps까지(번짐 룩 30) | 끔 | 측정 |
+| iPhone 11 Pro Max | iPhone12,5 | A13 Bionic | 4 GB | 12/12/12 MP | 12 MP | 60 fps까지(번짐 룩 30) | 끔 | 같은 칩·메모리 |
 | iPhone SE (2nd generation) | iPhone12,8 | A13 Bionic | 3 GB | 12 MP | 7 MP | 끔 | 끔 | 같은 칩, 메모리 적음, 미측정 |
 | iPhone 12 mini | iPhone13,1 | A14 Bionic | 4 GB | 12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |
 | iPhone 12 | iPhone13,2 | A14 Bionic | 4 GB | 12/12 MP | 12 MP | 30 fps까지 | 끔 | 측정 기기보다 새 칩, 미측정 |

@@ -18,7 +18,7 @@
 | `DeviceHealthKit` | CPU/core/memory/thermal scheduling policy. No Apple HealthKit or heart-rate API. Noncritical keeps selected capabilities and quality. |
 | `ShotGuide` | UI, camera/Photos adapters, diagnostics, durable journals, OS task delivery and integration. |
 
-RELPKG1005 consolidates existing libraries and extracts the budget decision into an existing package. No new external dependency is added. Exact cache/pool/copy/cancellation costs are bounded; whole-device speedups require new measurements. Physical output and quality acceptance remain separate from package/build checks. See `git show 1903d9a:docs/review-2026-10-05/multidimensional-review.md` and `git show 1903d9a:docs/review-2026-10-05/pending-validation.md`.
+RELPKG1005 consolidates existing libraries and extracts the budget decision into an existing package. No new external dependency is added. Exact cache/pool/copy/cancellation costs are bounded; whole-device speedups require new measurements. Physical output and quality acceptance remain separate from package/build checks. History: `git show 1903d9a:docs/review-2026-10-05/multidimensional-review.md`.
 
 MCPREV1006 adds `MultiCameraRecordingFrameQueue` to the existing MultiCameraModeRuntime target. Camera callbacks copy full-format source pixels/timing/color into a bounded app-owned pool and deliver ordinary preview before writer work. Each sensor has its own serial recording FIFO; the app closes camera admission and drains capture callbacks, then the owned FIFOs, before closing recorder admission. `CameraSensorDriver` recognizes the owned sample marker and avoids a second full-size copy. Pool saturation uses an observable ordered synchronous drain to preserve recording quality and frame order, so unlimited overload is not a smooth-preview guarantee. Horizon correction remains on its worker path. Physical FHD30 HW/SW cadence and six native regression tests passed; actual displayed-frame acceptance, bright-scene saved media, realtime PiP/HUD and 60fps acceptance remain separate in [test.md](../test.md) and MCPREV1006/validation-result.json. No dependency, format, selected quality or bitrate reduction is added by this queue change.
 
@@ -288,3 +288,29 @@ For `MCOPT82901`, source/build/package evidence is complete, while selection tou
 ### QRPHOTO106 — photo QR recognition
 
 `CameraCore.PhotoQRCodePayload` owns web URL eligibility, normalization and duplicate removal. `ImagePipeline.PhotoQRCodeScanner` owns local Vision QR-only decoding, EXIF orientation, stable reading order, serialized worker execution and `VNRequest.cancel()` propagation. It is part of the existing linked ImagePipeline product; no additional product/dependency layer is added. The app's `PhotoQRCodeModel` owns the selected-photo lifecycle and explicit current/original Photos request; `PhotoQRCodeImageView` displays results and handles user-triggered URL opening/copying. Album display and system-picked photos share the same component, while inactive prefetched pages never analyze QR. Photos local-first loading/paging, camera graphs, capture quality and user assets remain unchanged. iPhone11 generated-image/native and mounted-screen evidence is distinct from real album tap/browser acceptance in `test.md`/`temp.md`.
+
+## LITE1103 목표 구조 (가벼운 구조로 전환, 2026-11-03)
+
+한 번에 다시 쓰지 않고 모드별로 옮긴다. 단계마다 앱이 동작하고, 측정으로 통과한 단계만 다음으로 간다. 남은 단계(W0~W4)는 [backlog.md](backlog.md) 2-3절.
+캡처 엔진 재작성(ARCHHW1031, `ShotGuideCameraKit/Sources/CaptureEngine`, `-CaptureEngineV2`일 때만 사용)은 P2(단일 카메라 사진·영상 미리보기)까지 병행 구축되어 있고, W3에서 쓸지 지울지 정한다.
+
+```
+CameraScreen (SwiftUI, 작은 뷰들)      값이 바뀌는 뷰만 다시 계산
+  │  명령 ↓   ↑ 드문 상태
+CameraStore (@MainActor, 화면 상태만)
+  │
+CaptureSession (actor 1개)            입력·출력을 선언하고 차이만 적용, 세션을 actor 밖에 내보내지 않음
+  ├─ PhotoOutput / MovieOutput / MultiCamOutput / FrameOutput
+FramePipeline
+  ├─ 버려도 되는 경로: 미리보기, 분석   늦으면 버림, 미리보기 크기
+  └─ 버리면 안 되는 경로: 녹화          복사 없음, 멈추지 않는 제한
+GPUContext 1개                        큐, 텍스처 캐시, 풀 공유(기능별 command queue만 따로)
+MovieWriter 1개                       모든 녹화기가 사용
+JobQueue                              저장, 내보내기 (기존 저널 유지)
+```
+
+- 참고한 구조: VisionCamera, Apple AVCam(`CaptureService` actor), MetalPetal·GPUImage3(GPU 자원 공유), HaishinKit(바뀐 HUD 요소만 다시 그림). 코드는 복사하지 않는다.
+- 가져오지 않는 것: 렌더 그래프·큰 라이브러리(LUT → HUD → 저장은 고정 흐름이라 함수로 충분), AVMultiCamPiP의 자동 해상도·FPS 낮춤(CRITFL1005), OBS·Open Camera(GPL이라 개념만), NextLevel·SCRecorder(큰 파일 하나 구조).
+- 어떤 단계도 다음을 나쁘게 만들면 통과가 아니다: 저장본 해상도·FPS·HDR·비트레이트·품질, 원본 보존과 큐 저널 호환, 미리보기와 저장본 색 일치, 패키지 테스트와 두 실기기 저장 매트릭스.
+- 잠정 목표(Release, W0 뒤 확정): 콜드 스타트→미리보기 1초 미만, LUT 준비는 미리보기와 동시, 모드 전환 중앙값 300 ms 미만, 미리보기 CPU는 Debug 기준(60초당 24.8초)의 절반 이하, iPhone 11 얼굴 LUT 미리보기 프레임 누락 없음, 가장 큰 파일 2,000줄 이하.
+- 세션 운영: 세션마다 자기 worktree·브랜치, 파일 담당을 벗어나지 않음. 폰 2대와 빌드 잠금은 하나씩이라 측정은 순서대로. 기능은 빼지 않고, 무게의 원인이면 보고해 사용자가 정한다.

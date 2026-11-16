@@ -11,33 +11,35 @@
 ID가 바뀌었으면 `xcrun devicectl list devices`로 다시 확인한다.
 
 ## 앱 빌드 (Debug, 기기용)
+빌드 산출물은 외장 디스크에 둔다([engineering-rules.md §6](engineering-rules.md)). 서명된 빌드는 HFS+ 이미지 안에서 만든다.
 ```sh
+[ -d /Volumes/BOKKICamWork/dd ] || hdiutil attach -nobrowse "/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/BOKKICamWork.sparseimage"
+W=/Volumes/BOKKICamWork
 cd "/Users/u_mo_c/Documents/BOKKI Cam"
-pgrep -fl "xcodebuild.*HZBLK92301"   # 비어 있어야 함
-xcodebuild -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" \
+lockf -t 900 /tmp/bokki-build.lock xcodebuild -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" \
   -destination 'generic/platform=iOS' -configuration Debug \
-  -derivedDataPath /private/tmp/HZBLK92301-device-derived \
+  -derivedDataPath "$W/dd" -clonedSourcePackagesDirPath "$W/spm" \
   -skipPackagePluginValidation -skipMacroValidation -allowProvisioningUpdates \
   'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' \
-  build > /private/tmp/SG2801-devlogs/<name>.log 2>&1
-grep -E "BUILD (SUCCEEDED|FAILED)| error:" /private/tmp/SG2801-devlogs/<name>.log | sort -u
+  build > "$W/logs/<name>.log" 2>&1
+grep -E "BUILD (SUCCEEDED|FAILED)| error:" "$W/logs/<name>.log" | sort -u
 ```
-Release 확인은 같은 명령에서 `-configuration Release`만 바꾼다.
+Release 확인은 `-configuration Release`만 바꾼다. TestFlight·Release 배포 빌드는 깨끗한 git worktree에서 만든다. 다른 세션과 DerivedData를 같이 쓰면 빌드 뒤 `ShotGuide.app`을 scratch로 복사하고 `codesign -v`로 확인한 사본을 설치한다.
 
 ## 설치·실행
 ```sh
-APP=/private/tmp/HZBLK92301-device-derived/Build/Products/Debug-iphoneos/ShotGuide.app
+APP=/Volumes/BOKKICamWork/dd/Build/Products/Debug-iphoneos/ShotGuide.app
 xcrun devicectl device install app --device <ID> "$APP"
 xcrun devicectl device process launch --device <ID> com.taption.shotguide
 ```
-`BSErrorCodeDescription = Locked`면 설치는 됐고 기기 잠금 때문에 실행만 실패한 것이다.
+`BSErrorCodeDescription = Locked`면 설치는 됐고 기기 잠금 때문에 실행만 실패한 것이다. 실행 전 기기 잠금 `/tmp/bokki-device-<ID>.lock`을 `mkdir`로 잡는다(남의 잠금은 지우지 않는다).
 
 ## 진단 로그
 복사·파싱은 [engineering-rules.md §8](engineering-rules.md). 모드 전환 시간은 `camera_mode_change_requested`(fields `from`/`to`) → 다음 `camera_start_ready` 또는 `camera_warm_reconfiguration_ready`/`multicam_warm_reconfiguration_ready`의 `log_host_seconds` 차이.
 
 ## 호스트 테스트
 
-MAPDIR1005 지도 방향 검사: `swift test --package-path ShotGuideCameraKit --jobs 4 --filter 'RideHUDMapDirectionPolicyTests|RideHUDMapCameraPolicyTests'`. 앱 통합 테스트 목록과 두 실기기 native 실행 명령은 `/private/tmp/SG2801-devlogs/MAPDIR1005/native-test-identifiers.json`과 run-native*-r4.sh를 따른다. 일반 native host에는 CameraRestricted/NoPreferencePersistence/ManualProcessingQueue를 적용해 원본·기존 큐를 보존한다. 실제 compass 센서 검사는 기존 위치 권한일 때만 실행하고 새 권한을 요청하지 않는다. 위치/course fixture, 실제 sensor readback, UI 터치, Photos 저장 영상을 각각 분리 판정한다. UI automation 초기화 실패는 본문0이며 같은 실패를 반복하지 않는다.
+MAPDIR1005 지도 방향 검사: `swift test --package-path ShotGuideCameraKit --jobs 4 --filter 'RideHUDMapDirectionPolicyTests|RideHUDMapCameraPolicyTests'`. 일반 native host에는 CameraRestricted/NoPreferencePersistence/ManualProcessingQueue를 적용해 원본·기존 큐를 보존한다. 실제 compass 센서 검사는 기존 위치 권한일 때만 실행하고 새 권한을 요청하지 않는다. 위치/course fixture, 실제 sensor readback, UI 터치, Photos 저장 영상을 각각 분리 판정한다. UI automation 초기화 실패는 본문0이며 같은 실패를 반복하지 않는다.
 ```sh
 swift test --package-path Packages/CameraContracts --jobs 4
 swift test --package-path ShotGuideCameraKit --jobs 4 # iOS 전용 테스트는 macOS에서 제외됨
@@ -47,7 +49,7 @@ iOS 전용 로직은 기본적으로 앱의 실기기 native 테스트로 확인
 cd ShotGuideCameraKit
 xcodebuild -scheme ShotGuideCameraKit-Package \
   -destination 'platform=iOS Simulator,name=<시뮬레이터>' \
-  -derivedDataPath /private/tmp/HZBLK92301-device-derived -parallel-testing-enabled NO test
+  -derivedDataPath "/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/sim-dd" -parallel-testing-enabled NO test   # 용도가 끝나면 이 폴더를 지운다
 ```
 
 ## 실기기 단위 테스트 (ShotGuideTests)
@@ -57,17 +59,41 @@ Scripts/run_device_unit_tests.sh <기기 UDID> -only-testing:ShotGuideTests/<Cla
 ```
 호스트 앱을 카메라 제한 인자로 띄운다(GRIDNIGHT1112). 그냥 `xcodebuild test`로 돌리면 앱이 카메라를 잡아 하드웨어 테스트가 실패하고 대기 촬영 작업이 돈다. 테스트 중 폰의 BOKKI CAM에는 "Camera restricted by policy"가 보이는 것이 정상이며, 다른 카메라 앱을 켜면 테스트가 실패한다. 일부 테스트는 사진 앱에 테스트 영상을 저장한다. 메뉴 화면 확인: `-ShotGuideUITestMenuProbe "<메뉴 제목>"`(예: `"White Balance"`), 실행 6초 뒤 그 메뉴가 열린다.
 
+- 스크립트 기본 DerivedData는 `/private/tmp`라 `BOKKI_TEST_DERIVED=/Volumes/BOKKICamWork/unit-dd`를 앞에 붙인다(끝나면 지운다).
+- 시작 직후 폰 화면을 본다. XCTest 암호 입력 창이 앱을 가리면 그동안의 테스트가 모두 실패한다(11/15 24건).
+- 배치 한 번의 실패 수를 회귀 지표로 쓰지 않는다. 지도 타일·카메라 점유·암호 창 같은 앞 테스트의 영향이 섞이므로, 실패한 것만 격리 재실행해 확인한다. 한 번에 전체가 통과한 기록이 있어야 "전체 통과"라고 쓴다.
+- 앱 단위 테스트는 시뮬레이터에서 돌지 않는다(앱이 `ScreenCaptureKit`을 import하고 시뮬레이터 SDK에 없다).
+
 ## 실기기 UI 테스트
 기기 잠금 해제와 UI Automation 허용이 필요하다. 암호/허용 화면에서 멈추면 "테스트 본문 0건 실행"으로 기록한다.
 ```sh
 xcodebuild -project "BOKKI CAM.xcodeproj" -scheme ShotGuideUITests \
-  -destination "platform=iOS,id=<ID>" -derivedDataPath /private/tmp/HZBLK92301-device-derived \
+  -destination "platform=iOS,id=<ID>" -derivedDataPath /Volumes/BOKKICamWork/dd \
   -allowProvisioningUpdates -skipPackagePluginValidation -skipMacroValidation \
   'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
 ```
+- 옵트인 UI 테스트의 환경 변수는 `TEST_RUNNER_` 접두사가 있어야 앱에 전달된다(예: `TEST_RUNNER_SHOTGUIDE_TEST_ALLVAL_PHYSICAL=1`). 없으면 0.1초 만에 skip되고 `TEST SUCCEEDED`로 보인다. 실제 실행은 `Test Case ... passed (N초)`의 N으로 확인한다.
+- `-allowProvisioningUpdates`를 빼면 서명에서, `-disable-sandbox`를 빼면 매크로 확장에서 실패한다.
+- XCUITest는 devicectl로 못 하는 UI 조작에만 쓴다(DEVCTL1030). 초기화 시간 초과가 나면 재시도하지 말고 원인을 기록한다. 자동화가 막힌 동안의 수동 확인은 "UI 테스트 통과"로 적지 않는다.
+- 장시간 테이크 중 `capture_session_interrupted(reason=3)`가 나면 프레임이 끊겨 오디오·영상 길이가 어긋난다. 같은 테스트가 통과·실패를 오가면 이 인터럽트부터 본다.
+
+## 테스트 계층과 출시 게이트
+증거 등급을 섞지 않는다. 아래 등급 없이 위 등급으로 기능을 통과시키지 않는다([engineering-rules.md §2](engineering-rules.md)).
+
+| 게이트 | 증거 | 수단 |
+|---|---|---|
+| G1 컴파일 | `** BUILD SUCCEEDED **`(기기 대상) | xcodebuild |
+| G2 정적 | `Scripts/audit_design_tokens.sh` exit 0, `Scripts/audit_camera_package_boundaries.sh` | Mac. 경계 점검이 "partially passed (source checks only)"로 끝나면 매니페스트 검증은 빠진 것이다 |
+| G3 로직 | 패키지·앱 단위 테스트 | Mac `swift test`, 실기기 `run_device_unit_tests.sh` |
+| G4 기기 동작 | 요청값→적용값 로그, 시작·전환 시간 | devicectl 프로브 |
+| G5 저장본 | 방향·해상도·FPS·오디오·색 | 사진 앱 사본 |
+| G6 화면 | 배치·상태·입력, 스크린샷 | `devicectl device capture screenshot` 또는 UI 테스트 |
+| G7 사용자 | 대표님 확인 | 손 확인 |
+
+출시 판정은 기능마다 필요한 게이트가 모두 충족될 때만 한다. 성능 판정은 iPhone 11 Pro, 기능·호환은 두 기기 모두. 측정에는 발열·저전력·전원·장면을 함께 적고, 조건 없는 수치는 비교에 쓰지 않는다. 기기 데이터(설정·앨범·큐·원본)를 지우는 테스트는 사전 승인 없이 돌리지 않는다.
 
 ## 저장본 판정
-Photos 사본을 받아 방향·해상도·FPS·길이·오디오 트랙·검은 프레임을 확인한다(`ffprobe`/AVFoundation). 증거는 `/private/tmp/SG2801-devlogs/` 또는 `build/validation/<ID>/`에 두고 `test.md`에 경로를 남긴다.
+Photos 사본을 받아 방향·해상도·FPS·길이·오디오 트랙·검은 프레임을 확인한다(`ffprobe`/AVFoundation). 증거는 `build/validation/<ID>/`(큰 파일은 외장 디스크 scratch)에 두고 `test.md`에 경로를 남긴다.
 
 ## Hosted test class 소유 — RELPKG1005
 
@@ -89,7 +115,7 @@ ShotGuideTests는 앱과 같은 Swift package product를 정적으로 다시 링
 python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 ```
 
-`build/validation/IP11NIGHT1101/<batch>.json` 큐를 iPhone 11에서 실행하고 `<batch>.results.jsonl`과 항목별 폴더를 남깁니다. 보통은 `build/validation/LITE1103/combo.sh <batch> [app]`로 돌립니다(잠자기 방지, 로그 `LITE1103/<batch>.log`). iPhone 18은 `BOKKI_DEVICE=<ID> BOKKI_DEVICE_LOCK=/tmp/bokki-ip18-cam.lockdir`를 앞에 붙입니다.
+`build/validation/IP11NIGHT1101/<batch>.json` 큐를 iPhone 11에서 실행하고 `<batch>.results.jsonl`과 항목별 폴더를 남깁니다. 보통은 `build/validation/LITE1103/combo.sh <batch> [app]`로 돌립니다(잠자기 방지, 로그 `LITE1103/<batch>.log`). iPhone 18은 `BOKKI_DEVICE=<ID>`를 앞에 붙입니다(잠금은 기본값 `/tmp/bokki-device-<ID>.lock`).
 
 - 측정 빌드: `build/validation/LITE1103/build.sh <tag>` → `/private/tmp/lite-w0-dd/Build/Products/Release-iphoneos/ShotGuide.app`. 측정에 쓴 앱은 `LITE1103/app-<tag>/`에 복사해 둡니다.
 - 직접 실행할 때는 앱 인자 앞에 `--`가 필요합니다: `xcrun devicectl device process launch --device <ID> --terminate-existing com.taption.shotguide -- -ShotGuideUITestPerformance …`. 없으면 devicectl이 `-t`를 자기 옵션으로 읽어 실패합니다.
@@ -113,7 +139,8 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 색 일치: `-ShotGuideUITestLiveLUTParity` → `Documents/SAVEHW1101/parity.json`
 - 실시간 LUT 측정: `-ShotGuideUITestPerformanceVideoOnly -ShotGuideUITestPerformanceWaitForProcessing -ShotGuideUITestVideoLUT <look> -ShotGuideUITestVideoFormat 3840x2160@30 -ShotGuideUITestVideoSeconds N` → `Documents/IP11OPT001/<run>/measurements.json`
 - 멀티카메라 실시간 합성: `-ShotGuideUITestRecordingRealtimePiP -ShotGuideUITestRecordingMode dualCapture -ShotGuideUITestRecordingLook <look>` → 기록 `realtime_pip_result`(`queue_listed` 포함), `multicam_live_lut_finished`, `multicam_realtime_pip_finished`. 큐 정의 예: `build/validation/IP11NIGHT1101/m18d.json`
-- 로그 끝부분: `-ShotGuideUITestLogTail` → `Documents/SAVEHW1101/log-tail.jsonl`(마지막 4 MB). 세션 반복 결과는 파일이 없고 이 로그의 `session_churn_stress_finished`로만 확인합니다.
+- 로그 끝부분: `-ShotGuideUITestPerformance -ShotGuideUITestLogTail` → `Documents/SAVEHW1101/log-tail.jsonl`(실행 시점의 마지막 4 MB를 한 번 저장). 진단 로그 전체는 9 MB 넘으면 복사가 끊기므로 이 방법으로 받는다. 다른 프로브와 같이 주면 프로브가 돌지 않으니 프로브가 끝난 뒤 따로 실행한다. 세션 반복 결과는 파일이 없고 이 로그의 `session_churn_stress_finished`로만 확인합니다.
+- Multi Photo 렌즈 선택: `-camera.multiPhoto.selectedRoles '(backWide)'`. 결과는 `Documents/PERF1011A1/<run>/measurements.json`.
 - 실시간 LUT 표 손상 재현: `-ShotGuideUITestLiveLUTBakeStress`(합성 어두운 프레임, NaN·흰 픽셀 수).
 - Slow Motion·Time-lapse는 독립 모드가 아니다(`8eb3ba5`). 고프레임은 `-ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingFPS 120|240`, 간격 촬영은 `-ShotGuideUITestRecordingTimeLapseInterval <초>`로 Video에서 돌린다. `slowMotion`·`timeLapse` 모드 인자는 `unsupported_mode`로 끝난다.
 - 시작값 고정(NoPreferencePersistence일 때만): `-ShotGuideUITestInitialFlashMode off|auto|on`, `-ShotGuideUITestInitialHistogram`. 화면 확인용(`devicectl device capture screenshot --destination x.png`).
@@ -122,7 +149,7 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 수동 노출: `-camera.pro.exposureMode manual -camera.pro.iso '<real>3074</real>' -camera.pro.shutter '<real>0.0333</real>'`. 숫자를 그냥 넘기면 문자열로 읽혀 무시되고 ISO 100, 1/60로 찍힙니다. 실제 값은 `measurements.json`의 `manualISO`로 확인합니다.
 - 4K30 LUT는 iPhone 11에서도 실시간이라 정지 뒤 내보내기가 생기지 않습니다. `-ShotGuideUITestRecordDuringExport`(내보내기 중 촬영)는 이 조건에서 `cycle_0_export_running` 시간 초과로 끝납니다.
 
-`devicectl device copy from`은 큰 파일을 중간에 실패합니다(20 MB 파일이 약 5 MB에서 멈춤). `--username`을 받지 않습니다. `device info files`는 `--username mobile`과 `--subdirectory`를 받으며, Wi-Fi 연결에서는 앱 전체 목록에 몇 분 걸리므로 폴더를 지정합니다.
+`devicectl device copy from`은 약 9 MB 넘는 파일을 중간에 실패합니다(20 MB 파일이 약 5 MB에서 멈춤). `--username`을 받지 않습니다. `device info files`는 `--username mobile`과 `--subdirectory`를 받으며, Wi-Fi 연결에서는 앱 전체 목록에 몇 분 걸리므로 폴더를 지정합니다.
 
 ## Light 효과 (GLOW1114·STAR1114)
 

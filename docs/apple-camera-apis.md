@@ -35,6 +35,8 @@
 | `RotationCoordinator.videoRotationAngleRelativeToDeviceOrientation(_:)` | 27 | 카메라마다 값이 다름. 외부 카메라는 0(헤더) | 미사용 | - | 없음 | 없음 | 건너뜀 | Horizon은 자체 센서 계산이 있고 이득이 불명확 |
 | `AVCaptureDeviceDirectionCoordinator, AVCaptureDeviceDirectionMap (AVKit)` | 27.1 | 카메라가 향하는 방향 묶음(전방 카메라 목록 등)을 제공(헤더) | 미사용 | - | 없음 | 없음 | 건너뜀 | 앱은 렌즈 목록을 직접 구성. 필요 근거 없음 |
 
+**Dual Capture (2026-11-05 확인):** 공개 API에 Dual Capture 전용 API는 없다. 공개 경로는 `AVCaptureMultiCamSession`이고 합성은 앱이 직접 한다(WWDC19 249, AVMultiCamPiP). `AVFoundation.tbd`의 `AVCaptureMultiCamClientCompositingData` 같은 심볼은 공개 헤더에 없어 비공개로 보고 쓰지 않는다(심사 거부 위험). "어떤 iPhone도 4K 멀티캠 포맷이 없다"는 외부 주장은 우리 측정과 다르다: iPhone 11 Pro와 18 Pro Max 모두 `AVCaptureMultiCamSession`으로 3840×2160 파일 두 개를 저장했다. 4K30 Dolby Vision 멀티캠 포맷은 iPhone 18에서 포맷 목록을 읽어 확인해야 한다.
+
 ## 포맷, HDR, Apple Log, ProRes
 
 | API | 최소 iOS | 기기 제한 | 앱 상태 | 파일:줄 | 새 UI | 품질·FPS·해상도·저장 영향 | 권고 | 이유 |
@@ -69,6 +71,17 @@
 | `.lowLatency` | 26 | 추가 지연 없음, 화각 감소(헤더) | 사용 | `K/VideoModeRuntime/VideoStabilizationRuntime.swift:105` | 없음 | 화각 | 유지 | Auto가 사용 |
 | `.auto` | 8 | 앱은 프로브에서만 시스템 auto 사용 | 부분 사용 | `K/VideoModeRuntime/VideoStabilizationRuntime.swift:54` | 없음 | 1초 이상 지연 가능(STBAUT1011) | 유지 | 앱이 직접 해석하는 현행 유지 |
 | `Action 전용 공개 API` | - | 헤더에 없음. Action Mode 문구 검색 결과 없음 | 미사용 | - | 없음 | 없음 | 건너뜀 | 공개 API가 없음 |
+
+**실측과 앱 규칙 (ACTMODE1024·ACTFMT1027, 2026-10-24·27):**
+- `preferredVideoStabilizationMode`는 요청값이고 기본 `.off`다. 미지원이면 `activeVideoStabilizationMode`가 `.off`로 남으므로, 켜짐은 요청이 아니라 `active` readback으로 판정한다(`stabilization_resolved`/`stabilization_degraded`).
+- Apple 문서에 "Action 모드 = `cinematicExtendedEnhanced`"라는 문장은 없다. 앱은 Apple 카메라와 같은 성능이라고 말하지 않는다.
+- 모드 5 @1080p30: iPhone 11 Pro 미지원(→ 3, `formatUnsupported`), iPhone 18 Pro Max 적용(`preferred=5, active=5`). 4K 계열은 미측정.
+- Video 기본 포맷 4032×3024/30은 두 기기 모두 안정화 자체가 불가(`connectionUnsupported`). 그래서 Action일 때만 사다리(5→3→1)를 지원하고 화면비·FPS가 같은 포맷으로 좁힌다(`ActionStabilizationFormatPolicy`). 사용자가 저장한 해상도는 바꾸지 않고 Action을 끄면 돌아간다.
+- On = 3→1, Action = 5→3→1. `preference(for: .action)`은 일부러 `.automatic`이다(모드 5를 돌려주면 포맷이 좁혀져 고른 4K가 조용히 사라짐, CRITFL1005).
+- Horizon과 HW 안정화를 같이 켜면 롤 보정이 이중으로 걸린다. Horizon 구간은 HW 안정화 `.off` + 자이로 이동 보정(HZSEIS1024), Action + Horizon은 충돌을 표시한다.
+- 발열 가드: hot 3연속이면 강등, nominal 10초 연속이면 복귀, 녹화 중에는 단계를 바꾸지 않는다(`VideoStabilizationThermalGuard`).
+- 크롭 배율은 AVFoundation이 알려 주지 않으므로 숫자로 표시하지 않는다.
+- Gyroflow·OpenCV videostab·L1 경로 최적화·인페인팅은 후처리용이라 실시간 촬영에 쓰지 않는다. Gyroflow는 GPLv3라 코드도 가져오지 않는다.
 
 ## 시네마틱 비디오
 
@@ -172,6 +185,8 @@
 | `Connection.automaticallyEnablesLowLightVideoNoiseReduction` | 27 | movie file 연결은 기본 true. MultiCam 다중 movie는 자동 억제. 전력 증가(헤더) | 부분 사용 | `K/MultiCameraModeRuntime/MultiCameraCaptureGraphRuntime.swift:376 (Multi Cam만). Single 무비는 기본값` | 없음 | 품질 개선, 전력 비용. FPS 저하 언급 없음 | **UI 없이 적용** | Horizon·Live LUT의 VideoDataOutput 연결은 기본 대상이 아님. 켜고 지원 여부 readback |
 | `Connection.isLowLightVideoNoiseReductionEnabled` | 27 | 직접 설정 시 자동 설정을 먼저 끔(헤더) | 부분 사용 | `MultiCamCaptureService.swift:1413 (읽기만)` | 없음 | 없음 | 유지 | 자동 설정 경로로 충분 |
 | `automaticallyEnablesLowLightBoostWhenAvailable` | 6 | 부스트 포맷 제한(헤더) | 사용 | `CameraCaptureService.swift:5746` | 없음 | 동작 시 FPS 변화 여부는 헤더에 명시 없음 | 유지 | FPS readback 유지 |
+
+**야간 자동 (NIGHTAUTO1027):** 0.5초마다 EV100(`log2(N²/t) − log2(ISO/100) + 적용 중인 보정`)을 계산해 EV100 ≤ 2(약 10 lux) 3회 연속이면 야간, ≥ 3(약 20 lux) 3회 연속이면 해제한다. 야간이면 +0.3 EV, 자동 노출 시간 한도를 프레임 간격까지 늘리고(FPS 유지), 사진 우선순위 `balanced`→`quality`. 수동 노출·노출 잠금·녹화 중에는 바꾸지 않는다. Multi Camera는 앞·뒤 장치별로 같은 정책, 저조도 노이즈 감소는 뒤 카메라 데이터 출력에만 켠다. 일부러 쓰지 않은 것: `globalToneMappingEnabled`(앞뒤 밝기 맞춤이 아니고, 켜면 같은 세션 사진의 still fusion이 모두 꺼짐), 영상의 `AVVideoQualityKey`(JPEG·HEIC·ProRAW 전용)와 `kVTCompressionPropertyKey_Quality`(고정 양자화로 바뀌어 비트레이트 제어가 깨짐). 10비트 HDR은 이미 `HLG_BT2020` + HEVC Main10이다.
 
 ## Depth
 

@@ -333,7 +333,9 @@ echo
 
 # ----------------------------------------------------------------- archive
 ARCHIVE_PATH="$RUN_DIR/$TF_SCHEME-$NEXT_BUILD.xcarchive"
-DERIVED_DATA="${TF_DERIVED_DATA:-/private/tmp/HZBLK92301-device-derived}"
+# Build scratch lives on the external work disk when it is mounted (engineering-rules §6).
+if [ -d /Volumes/BOKKICamWork ]; then DEFAULT_DERIVED=/Volumes/BOKKICamWork/tf-derived; else DEFAULT_DERIVED=/private/tmp/HZBLK92301-device-derived; fi
+DERIVED_DATA="${TF_DERIVED_DATA:-$DEFAULT_DERIVED}"
 
 echo "-- archive -----------------------------------------------------"
 run xcodebuild archive \
