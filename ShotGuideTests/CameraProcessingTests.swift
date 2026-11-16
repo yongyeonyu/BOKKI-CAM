@@ -10528,3 +10528,59 @@ final class FIX26PortraitChainDeviceTests: XCTestCase {
         attach(CameraMaskCompositor.normalizedMask(appMask, to: source.extent), "4-mask-app-path")
     }
 }
+
+/// APPOPT1116: the launch sweep's "named by a live journal" check gives the same answers as `String.contains`.
+final class JournalTextIndexTests: XCTestCase {
+    typealias Index = DeferredCaptureProcessing.JournalTextIndex
+
+    func testAPPOPT1116MatchesStringContains() {
+        let texts = [#"{"originalVideoURLs":["file:///tmp/ShotGuide-9F1C2D3E-1111-2222-3333-444455556666.mov"]}"#,
+                     #"{"stage":"running","output":"LUTVideos/front-AB12.mov","name":"Café"}"#]
+        let index = Index(texts)
+        let names = ["ShotGuide-9F1C2D3E-1111-2222-3333-444455556666.mov", "front-AB12.mov", "back-AB12.mov",
+                     "ShotGuide-00000000-1111-2222-3333-444455556666.mov", "Café", "Cafe", "", "stage\":"]
+        for name in names {
+            XCTAssertEqual(index.contains(name), texts.contains { $0.contains(name) }, name)
+        }
+        let long = "ShotGuide-9F1C2D3E-1111-2222-3333-444455556666.unfinished-1.mov"
+        XCTAssertEqual(index.contains(long.prefix(36)), texts.contains { $0.contains(long.prefix(36)) })
+        XCTAssertFalse(Index([]).contains("anything"))
+        XCTAssertFalse(Index([]).contains(""))
+    }
+
+    /// The device case: 27 loose names against 3.4 MB of journal text took 107 s with `String.contains`.
+    func testAPPOPT1116DeviceSizedSearchIsFast() {
+        let journal = String(repeating: #"{"t":1.25,"lat":37.5,"lon":127.0,"speed":3.2},"#, count: 36_000)
+        let index = Index([journal, journal])
+        let names = (0..<27).map { _ in "LUTVideos-\(UUID().uuidString).mov" }
+        let began = ProcessInfo.processInfo.systemUptime
+        for name in names { XCTAssertFalse(index.contains(name)); XCTAssertFalse(index.contains(name.prefix(36))) }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - began, 2)
+    }
+}
+
+/// APPOPT1116: log rotation reads only the retained tail and keeps the same bytes as before (whole lines, newest last).
+final class CameraDiagnosticsRotationTests: XCTestCase {
+    func testAPPOPT1116RotationKeepsWholeLinesFromTheRetainedTail() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("APPOPT1116-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let diagnostics = CameraDiagnostics(baseDirectoryURL: root)
+        diagnostics.flush()
+        // 33 MB of 1000-byte lines, past the 32 MB limit, so the next record rotates.
+        let line = Data((String(repeating: "x", count: 999) + "\n").utf8)
+        var filler = Data(capacity: 33 * 1_024 * 1_024)
+        while filler.count < 33 * 1_024 * 1_024 { filler.append(line) }
+        try filler.write(to: diagnostics.logURL)
+        diagnostics.record("appopt1116_rotation_probe")
+        diagnostics.flush()
+
+        let rotated = try Data(contentsOf: diagnostics.logURL)
+        XCTAssertLessThanOrEqual(rotated.count, 16 * 1_024 * 1_024)
+        XCTAssertGreaterThan(rotated.count, 15 * 1_024 * 1_024)
+        let lines = rotated.split(separator: 0x0A)
+        XCTAssertEqual(lines.first.map { Data($0) }, line.dropLast())
+        let last = try XCTUnwrap(lines.last)
+        XCTAssertEqual(try JSONDecoder().decode(CameraDiagnosticEntry.self, from: Data(last)).event, "appopt1116_rotation_probe")
+        XCTAssertTrue(lines.dropLast().allSatisfy { $0.count == 999 })
+    }
+}

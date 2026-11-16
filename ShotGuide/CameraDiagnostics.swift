@@ -939,12 +939,19 @@ final class CameraDiagnostics: @unchecked Sendable {
     private func rotateIfNeededLocked() throws {
         guard let size = (try? fileManager.attributesOfItem(atPath: logURL.path)[.size]) as? NSNumber,
               size.intValue >= Self.maximumLogBytes else { return }
-        let data = try Data(contentsOf: logURL)
-        var tail = Data(data.suffix(Self.retainedTailBytes))
+        // APPOPT1116 (REVIEW1111 D): read only the retained tail. Loading the whole 32 MB file and then copying its
+        // last 16 MB twice held ~64 MB on the writer queue at every rotation. The kept bytes are the same.
+        let handle = try FileHandle(forReadingFrom: logURL)
+        defer { try? handle.close() }
+        let total = try handle.seekToEnd()
+        let keep = UInt64(Self.retainedTailBytes)
+        try handle.seek(toOffset: total > keep ? total - keep : 0)
+        let tail = try handle.readToEnd() ?? Data()
         if let newline = tail.firstIndex(of: 0x0A), newline < tail.endIndex {
-            tail = Data(tail[tail.index(after: newline)...])
+            try tail[tail.index(after: newline)...].write(to: logURL, options: .atomic)
+        } else {
+            try tail.write(to: logURL, options: .atomic)
         }
-        try tail.write(to: logURL, options: .atomic)
     }
 
     private func prunePackagesLocked(in directory: URL) {

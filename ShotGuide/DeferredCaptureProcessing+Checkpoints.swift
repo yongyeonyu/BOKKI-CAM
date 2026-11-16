@@ -682,8 +682,17 @@ extension DeferredCaptureProcessing {
     /// Removes what the summary counted. Photos is untouched. Nothing runs while the camera records.
     func cleanUpStorage(includingUnsaved: Bool) async -> Int64 {
         guard !CameraProcessingActivity.shared.isCaptureActive else { return 0 }
+        // APPOPT1116: the sweep's phases are timed so its launch cost shows in the log (iPhone 11 Pro: ~2 min of one
+        // core per launch). `adoptOrphanedTakesOnce` runs once per launch; the scan below reuses its result.
+        let clock = ContinuousClock()
+        let began = clock.now
         var removed: Int64 = await DeferredPhotoProcessing.shared.removeFinishedJobs()
-        for entry in await storageCleanupEntries(adopting: true)
+        let photoJobsDone = clock.now
+        _ = await adoptOrphanedTakesOnce()
+        let adoptionDone = clock.now
+        let entries = await storageCleanupEntries(adopting: true)
+        let scanDone = clock.now
+        for entry in entries
         where entry.kind == .removable || (includingUnsaved && entry.kind == .unsaved) {
             // Off the actor: a take can be several GB. A job or take that started meanwhile is left alone.
             guard !CameraProcessingActivity.shared.isCaptureActive,
@@ -706,8 +715,16 @@ extension DeferredCaptureProcessing {
                 journalURLsByJobID[id] = nil
             }
         }
+        func milliseconds(_ duration: Duration) -> String {
+            String(format: "%.0f", Double(duration.components.seconds) * 1_000
+                + Double(duration.components.attoseconds) / 1e15)
+        }
         CameraDiagnostics.shared.record("storage_cleanup_finished", fields: [
-            "removed_bytes": String(removed), "including_unsaved": String(includingUnsaved)
+            "removed_bytes": String(removed), "including_unsaved": String(includingUnsaved),
+            "photo_jobs_ms": milliseconds(photoJobsDone - began), "adoption_ms": milliseconds(adoptionDone - photoJobsDone),
+            "scan_ms": milliseconds(scanDone - adoptionDone), "remove_ms": milliseconds(clock.now - scanDone),
+            "entries": String(entries.count), "removable": String(entries.filter { $0.kind == .removable }.count),
+            "unsaved": String(entries.filter { $0.kind == .unsaved }.count)
         ])
         return removed
     }
@@ -779,6 +796,8 @@ extension DeferredCaptureProcessing {
         guard let root = try? store.appSupportShotGuideRoot() else { return [] }
         var entries: [CaptureStorageCleanupEntry] = []
         let now = Date()
+        let timer = ContinuousClock()   // APPOPT1116: where the scan spends its time (one line per scan)
+        let scanBegan = timer.now
         func children(_ directory: URL) -> [URL] {
             (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         }
@@ -804,10 +823,14 @@ extension DeferredCaptureProcessing {
                     || !hasJournal && assumeAdoptable && children(take).contains(where: isMovieFile))
             entries.append(.init(url: take, kind: kind, jobID: job?.id, bytes: Self.storageBytes(at: take, fileManager: fileManager)))
         }
+        let takeCount = entries.count
+        let takesDone = timer.now
         // STORCLR1106 (user: nothing should stay behind): render outputs, Dual Aspect pairs, AirPods and isolated-voice
         // audio, interrupted recordings and log uploads are copies of what a job or Photos holds. They go an hour after
         // their last write, unless a journal that has not finished still names them.
         let live = liveJournalText(root: root, store: store, loadJob: loadJob)
+        let liveIndex = JournalTextIndex(live)
+        let liveDone = timer.now
         // AUDIT1113 A2: what a failed Stop kept is registered by relative key ("tmp/<name>", "LUTVideos/<name>").
         let preserved = preservedRegistry()
         let looseByKey = looseRoots.flatMap { base in
@@ -815,8 +838,8 @@ extension DeferredCaptureProcessing {
         } + children(fileManager.temporaryDirectory).filter { !$0.lastPathComponent.hasPrefix(".") }
             .map { ("tmp/" + $0.lastPathComponent, $0) }
         for (key, url) in looseByKey {
-            let named = live.contains { $0.contains(url.lastPathComponent) }
-                || url.lastPathComponent.split(separator: "-").count >= 5 && live.contains { $0.contains(url.lastPathComponent.prefix(36)) }
+            let named = liveIndex.contains(url.lastPathComponent)
+                || url.lastPathComponent.split(separator: "-").count >= 5 && liveIndex.contains(url.lastPathComponent.prefix(36))
             let kind = CaptureStorageCleanupPolicy.classifyLoose(
                 namedByLiveJournal: named, preservedAfterFailure: preserved.contains(key),
                 // A recording output written by this launch is adopted (or found to be a copy) at the next one.
@@ -826,11 +849,22 @@ extension DeferredCaptureProcessing {
                 ageSeconds: age(url))
             entries.append(.init(url: url, kind: kind, jobID: nil, bytes: Self.storageBytes(at: url, fileManager: fileManager)))
         }
+        let looseDone = timer.now
         // Log packages older than a day: they were made to be shared, and the share has its own copy.
         for url in children(root.appendingPathComponent("Diagnostics/Exports", isDirectory: true))
         where url.pathExtension == "jsonl" && age(url) >= 86_400 {
             entries.append(.init(url: url, kind: .removable, jobID: nil, bytes: Self.storageBytes(at: url, fileManager: fileManager)))
         }
+        func milliseconds(_ duration: Duration) -> String {
+            String(format: "%.0f", Double(duration.components.seconds) * 1_000
+                + Double(duration.components.attoseconds) / 1e15)
+        }
+        CameraDiagnostics.shared.record("storage_cleanup_scan_timing", fields: [
+            "takes": String(takeCount), "takes_ms": milliseconds(takesDone - scanBegan),
+            "live_journals": String(live.count), "live_journal_chars": String(live.reduce(0) { $0 + $1.utf8.count }),
+            "live_ms": milliseconds(liveDone - takesDone),
+            "loose": String(looseByKey.count), "loose_ms": milliseconds(looseDone - liveDone),
+            "total_ms": milliseconds(timer.now - scanBegan)])
         return entries
     }
 
