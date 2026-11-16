@@ -19,11 +19,14 @@ public struct RecordedTakeSavePlan: Equatable, Sendable {
         public var lutBakedLive: Bool
         /// Dual Aspect cropped from one sensor file.
         public var hasSharedDualAspectPlan: Bool
+        /// REALTIME1116: the device finishes a Multi Camera take without asking (`DeviceFeatures`).
+        public var finishesWithoutAsking: Bool
 
         public init(
             usesMultiCam: Bool, hasRealtimeComposition: Bool, framesGradedLive: Bool, lookHasEffect: Bool,
             lookIntensity: Double, hasCorrectedVideos: Bool, hasHUD: Bool, regionalLUTHasEffect: Bool,
-            hasSoftwareAperture: Bool, isPictureInPicture: Bool, lutBakedLive: Bool, hasSharedDualAspectPlan: Bool
+            hasSoftwareAperture: Bool, isPictureInPicture: Bool, lutBakedLive: Bool, hasSharedDualAspectPlan: Bool,
+            finishesWithoutAsking: Bool = false
         ) {
             self.usesMultiCam = usesMultiCam
             self.hasRealtimeComposition = hasRealtimeComposition
@@ -37,6 +40,7 @@ public struct RecordedTakeSavePlan: Equatable, Sendable {
             self.isPictureInPicture = isPictureInPicture
             self.lutBakedLive = lutBakedLive
             self.hasSharedDualAspectPlan = hasSharedDualAspectPlan
+            self.finishesWithoutAsking = finishesWithoutAsking
         }
     }
 
@@ -50,6 +54,8 @@ public struct RecordedTakeSavePlan: Equatable, Sendable {
     /// take is excepted: its leveled copies are what reach Photos, and holding them back would save nothing.
     /// VIDLIVE1112 (user: no question for a look): a plain Video take is never asked about its look.
     public let awaitsFinishApproval: Bool
+    /// REALTIME1116: the same take on a device that finishes without asking; it renders right after Stop.
+    public let finishesWithoutAsking: Bool
     /// LITE1103: an originals-only take nobody is asked about renders nothing after Stop.
     public let dropsFinish: Bool
     public let compositesPiP: Bool
@@ -61,12 +67,14 @@ public struct RecordedTakeSavePlan: Equatable, Sendable {
     public init(_ facts: Facts) {
         originalsOnly = facts.usesMultiCam && !facts.hasRealtimeComposition
         lutEffect = !facts.framesGradedLive && facts.lookHasEffect && facts.lookIntensity > 0
-        awaitsFinishApproval = originalsOnly && !facts.hasCorrectedVideos
+        let hasFinish = originalsOnly && !facts.hasCorrectedVideos
             && (lutEffect || facts.hasHUD || facts.regionalLUTHasEffect
                 || facts.hasSoftwareAperture || facts.isPictureInPicture)
-        dropsFinish = originalsOnly && !awaitsFinishApproval
+        finishesWithoutAsking = hasFinish && facts.finishesWithoutAsking
+        awaitsFinishApproval = hasFinish && !facts.finishesWithoutAsking
+        dropsFinish = originalsOnly && !hasFinish
         compositesPiP = !dropsFinish && facts.isPictureInPicture
-        compositesLUTInPiP = awaitsFinishApproval && compositesPiP && lutEffect
+        compositesLUTInPiP = hasFinish && compositesPiP && lutEffect
         keepsEveryOriginal = ((facts.lutBakedLive && !facts.hasSharedDualAspectPlan) || originalsOnly)
             && !facts.hasCorrectedVideos
     }

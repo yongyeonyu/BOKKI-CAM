@@ -318,7 +318,8 @@ extension CameraCaptureController {
             hasHUD: hud != nil, regionalLUTHasEffect: regionalLUTSnapshot?.hasEffect == true,
             hasSoftwareAperture: activeSoftwareApertureFNumber != nil,
             isPictureInPicture: dualPreviewConfigurationSnapshot?.mode == .pictureInPicture,
-            lutBakedLive: lutBakedLive, hasSharedDualAspectPlan: sharedPlan != nil))
+            lutBakedLive: lutBakedLive, hasSharedDualAspectPlan: sharedPlan != nil,
+            finishesWithoutAsking: LiveLUTPolicy.finishesMultiCameraWithoutAsking))
         let originalsOnly = savePlan.originalsOnly
         let awaitsFinishApproval = savePlan.awaitsFinishApproval
         let dropsFinish = savePlan.dropsFinish

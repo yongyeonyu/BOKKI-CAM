@@ -29,6 +29,10 @@ public struct DeviceFeatures: Equatable, Sendable {
     /// LUTPIXEL1111 (user: high-end phones only): a formula look is computed per pixel on the GPU while it records
     /// and on the viewfinder, instead of read from a 65³ table. iPhone 18 Pro and Pro Max only.
     public var gradesFormulaPerPixel = false
+    /// REALTIME1116 (user: as live as performance allows, per device): a Multi Camera take with a look, HUD or
+    /// layout finishes on its own right after Stop (live where the recorder could, otherwise in the queue) instead
+    /// of asking "Finish?" (FINISH1105). On only where the encoder headroom was measured or is the same hardware.
+    public var finishesMultiCameraWithoutAsking = false
 
     public func allowsLiveLUT(frameRate: Double, hasGlow: Bool = false) -> Bool {
         let limit = hasGlow ? liveLUTMaxFrameRateWithGlow ?? liveLUTMaxFrameRate : liveLUTMaxFrameRate
@@ -51,7 +55,7 @@ public enum DeviceFeatureTable {
     private static let upTo30Composing = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: true,
                                                         evidence: .newerThanMeasured)
     private static let a20Pro = DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .sameHardware,
-                                               gradesFormulaPerPixel: true)
+                                               gradesFormulaPerPixel: true, finishesMultiCameraWithoutAsking: true)
 
     private static let rows: [(models: [String], features: DeviceFeatures)] = [
         // iPhone 11 Pro: a composite never started at any memory budget.
@@ -72,7 +76,7 @@ public enum DeviceFeatureTable {
           "iPhone18,1", "iPhone18,2", "iPhone18,3", "iPhone18,4", "iPhone18,5"], upTo30Composing),
         // iPhone 18 Pro Max is sold under two identifiers; this one was measured.
         (["iPhone19,7"], DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .measured,
-                                        gradesFormulaPerPixel: true)),
+                                        gradesFormulaPerPixel: true, finishesMultiCameraWithoutAsking: true)),
         (["iPhone19,2", "iPhone19,3"], a20Pro),
         // iPhone Duo: the chip of an 18 Pro in a foldable body that has not run any of this.
         (["iPhone19,4"], upTo30)

@@ -238,6 +238,10 @@ extension MultiCamCaptureService {
         )
         var realtimeRecorder: (any RealtimePiPRecordingSink)?
         var realtimeFailure = realtimePiPRequest?.admissionFailure
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        // REALTIME1116: stand in for a live composite refused at Record (heat, pane mismatch) on any device.
+        if realtimeFailure == nil, LaunchArguments.has(.uiTestForceDeferredPiP) { realtimeFailure = "explicit_deferred_pip_test" }
+        #endif
         if let realtimePiPRequest, realtimeFailure == nil {
             if horizonMode.isEnabled {
                 realtimeFailure = "horizon_processed_frames_not_supported"

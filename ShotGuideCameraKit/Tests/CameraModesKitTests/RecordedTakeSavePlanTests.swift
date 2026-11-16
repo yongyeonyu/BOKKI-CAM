@@ -5,13 +5,33 @@ final class RecordedTakeSavePlanTests: XCTestCase {
     private func plan(
         multiCam: Bool = false, realtime: Bool = false, gradedLive: Bool = false, look: Bool = false,
         intensity: Double = 1, corrected: Bool = false, hud: Bool = false, regional: Bool = false,
-        aperture: Bool = false, pip: Bool = false, baked: Bool = false, shared: Bool = false
+        aperture: Bool = false, pip: Bool = false, baked: Bool = false, shared: Bool = false,
+        noAsk: Bool = false
     ) -> RecordedTakeSavePlan {
         RecordedTakeSavePlan(.init(
             usesMultiCam: multiCam, hasRealtimeComposition: realtime, framesGradedLive: gradedLive,
             lookHasEffect: look, lookIntensity: intensity, hasCorrectedVideos: corrected, hasHUD: hud,
             regionalLUTHasEffect: regional, hasSoftwareAperture: aperture, isPictureInPicture: pip,
-            lutBakedLive: baked, hasSharedDualAspectPlan: shared))
+            lutBakedLive: baked, hasSharedDualAspectPlan: shared, finishesWithoutAsking: noAsk))
+    }
+
+    // REALTIME1116: a device that finishes without asking renders the same take right after Stop.
+    func testREALTIME1116CapableDeviceFinishesWithoutAsking() {
+        let pip = plan(multiCam: true, look: true, hud: true, pip: true, noAsk: true)
+        XCTAssertFalse(pip.awaitsFinishApproval)
+        XCTAssertTrue(pip.finishesWithoutAsking)
+        XCTAssertFalse(pip.dropsFinish)
+        XCTAssertTrue(pip.compositesPiP)
+        XCTAssertTrue(pip.compositesLUTInPiP)
+        XCTAssertTrue(pip.keepsEveryOriginal, "originals still reach Photos")
+        let plain = plan(multiCam: true, noAsk: true)
+        XCTAssertTrue(plain.dropsFinish, "nothing to finish stays nothing")
+        XCTAssertFalse(plain.finishesWithoutAsking)
+        let asks = plan(multiCam: true, hud: true)
+        XCTAssertTrue(asks.awaitsFinishApproval)
+        XCTAssertFalse(asks.finishesWithoutAsking)
+        let live = plan(multiCam: true, realtime: true, hud: true, pip: true, noAsk: true)
+        XCTAssertFalse(live.finishesWithoutAsking, "a composite made while recording has nothing left")
     }
 
     // LITE1103

@@ -62,6 +62,7 @@ enum LaunchFlag {
     case uiTestFakeAirPodsStereo
     case uiTestFakeLiveQR
     case uiTestForceScreenPiP
+    case uiTestForceDeferredPiP
     case uiTestHUDLongPace
     case uiTestHUDRecordingSave
     case uiTestInjectSingleGraphFailure
@@ -222,6 +223,7 @@ enum LaunchFlag {
         case .uiTestFakeAirPodsStereo: "-ShotGuideUITestFakeAirPodsStereo"
         case .uiTestFakeLiveQR: "-ShotGuideUITestFakeLiveQR"
         case .uiTestForceScreenPiP: "-ShotGuideUITestForceScreenPiP"
+        case .uiTestForceDeferredPiP: "-ShotGuideUITestForceDeferredPiP"
         case .uiTestHUDLongPace: "-ShotGuideUITestHUDLongPace"
         case .uiTestHUDRecordingSave: "-ShotGuideUITestHUDRecordingSave"
         case .uiTestInjectSingleGraphFailure: "-ShotGuideUITestInjectSingleGraphFailure"

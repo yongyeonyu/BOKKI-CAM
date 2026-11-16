@@ -64,4 +64,13 @@ final class DeviceFeatureTableTests: XCTestCase {
             XCTAssertFalse(DeviceFeatureTable.features(machineIdentifier: model).composesPiPInRealtime, model)
         }
     }
+
+    // REALTIME1116: only A20 Pro finishes Multi Camera without asking; iPhone 11 Pro keeps the question.
+    func testREALTIME1116AutoFinishOnlyOnA20Pro() {
+        XCTAssertTrue(DeviceFeatureTable.features(machineIdentifier: "iPhone19,7").finishesMultiCameraWithoutAsking)
+        XCTAssertTrue(DeviceFeatureTable.features(machineIdentifier: "iPhone19,2").finishesMultiCameraWithoutAsking)
+        XCTAssertFalse(DeviceFeatureTable.features(machineIdentifier: "iPhone12,3").finishesMultiCameraWithoutAsking)
+        XCTAssertFalse(DeviceFeatureTable.features(machineIdentifier: "iPhone17,1").finishesMultiCameraWithoutAsking)
+        XCTAssertFalse(DeviceFeatureTable.features(machineIdentifier: "iPhone99,1").finishesMultiCameraWithoutAsking)
+    }
 }
