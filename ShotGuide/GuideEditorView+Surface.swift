@@ -1055,6 +1055,7 @@ extension GuideEditorView {
                                     updated.overlayShowsGrid = false
                                 }
                                 camera.applySettings(updated)
+                                refreshActiveOverlayPhoto()
                             }
                         ),
                         closesOnEmptyTap: overlayEditorOpenedFromPreview,
