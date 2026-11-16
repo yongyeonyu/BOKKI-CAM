@@ -13,6 +13,11 @@ final class CreatorSpeechAudioTap: @unchecked Sendable {
     private let lock = NSLock()
     private var sink: Sink?
     private var routeID: String?
+    private var routeLastDelivery: TimeInterval = 0
+
+    /// A route that has sent nothing for this long is treated as gone (AirPods or an external mic
+    /// connected or left mid-take and the graph rebuilt its audio delegate under a new id).
+    static let routeSilenceHandover: TimeInterval = 0.5
 
     /// Installs (or removes, with nil) the one consumer. The first route that delivers after
     /// installation is kept, so a multi-microphone graph does not feed the same speech twice.
@@ -25,10 +30,14 @@ final class CreatorSpeechAudioTap: @unchecked Sendable {
 
     /// Called on the capture audio queue for every microphone buffer. Costs one lock when idle.
     func deliver(_ sampleBuffer: CMSampleBuffer, routeID: String) {
+        let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         guard let sink else { lock.unlock(); return }
-        if self.routeID == nil { self.routeID = routeID }
+        if self.routeID == nil || (self.routeID != routeID && now - routeLastDelivery > Self.routeSilenceHandover) {
+            self.routeID = routeID
+        }
         let matches = self.routeID == routeID
+        if matches { routeLastDelivery = now }
         lock.unlock()
         if matches { sink(sampleBuffer) }
     }

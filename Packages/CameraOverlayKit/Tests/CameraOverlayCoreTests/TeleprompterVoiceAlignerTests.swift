@@ -182,3 +182,9 @@ private let koreanScript = "안녕하세요 여러분. 오늘은 새로운 카�
     #expect(aligner.update(transcript: " ...!? ", isFinal: true) == nil)
     #expect(aligner.sourceOffset == 3)
 }
+
+@Test func voiceAlignerIgnoresEmojiPresentationMarks() {
+    let plain = TeleprompterDocument(script: "I love this camera 1 time")
+    let decorated = TeleprompterDocument(script: "I love ❤️ this camera 1️⃣ time")
+    #expect(TeleprompterVoiceAligner(document: decorated).units == TeleprompterVoiceAligner(document: plain).units)
+}

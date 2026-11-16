@@ -28,6 +28,11 @@ struct CreatorTeleprompterReader: View {
     @State private var glyphWipes: [Int: GlyphWipe] = [:]
     @State private var voiceFollower = CreatorVoiceFollower()
     @State private var voiceAligner: TeleprompterVoiceAligner?
+    /// After a manual move the recognizer's unfinished phrase still holds the words said at the old
+    /// spot; results are ignored until that phrase is final so they cannot pull the reader back.
+    @State private var voiceSkipsUntilFinal = false
+    /// The last result was a phrase still being spoken.
+    @State private var voicePhraseOpen = false
     @State private var voicePaused = false
 
     private let visibleLineCount = 5
@@ -379,7 +384,7 @@ struct CreatorTeleprompterReader: View {
         guard voiceFollower.state != .unavailable else { return }
         // The timer stays off; the reader waits on the current line until speech moves it.
         playback.pause()
-        resyncVoice()
+        resyncVoice(skippingCurrentPhrase: false)
         voiceFollower.onTranscript = { text, isFinal in handleTranscript(text, isFinal: isFinal) }
         voiceFollower.start()
         recordAction("voice_start")
@@ -390,10 +395,13 @@ struct CreatorTeleprompterReader: View {
         voiceFollower.stop()
         voiceAligner = nil
         voicePaused = false
+        voiceSkipsUntilFinal = false
+        voicePhraseOpen = false
     }
 
     /// Re-anchor the speech cursor at the start of the line on screen (after a manual move or resume).
-    private func resyncVoice() {
+    private func resyncVoice(skippingCurrentPhrase: Bool = true) {
+        voiceSkipsUntilFinal = skippingCurrentPhrase && voicePhraseOpen
         guard var aligner = documentCache?.aligner, let passages = plan?.passages,
               passages.indices.contains(playback.index) else { voiceAligner = nil; return }
         aligner.reset(to: passages[playback.index].sourceRange.lowerBound)
@@ -401,7 +409,12 @@ struct CreatorTeleprompterReader: View {
     }
 
     private func handleTranscript(_ text: String, isFinal: Bool) {
+        voicePhraseOpen = !isFinal
         guard voiceFollowing, var aligner = voiceAligner, let passages = plan?.passages, !passages.isEmpty else { return }
+        if voiceSkipsUntilFinal {
+            if isFinal { voiceSkipsUntilFinal = false }
+            return
+        }
         let moved = aligner.update(transcript: text, isFinal: isFinal)
         voiceAligner = aligner
         guard let offset = moved, offset > 0 else { return }

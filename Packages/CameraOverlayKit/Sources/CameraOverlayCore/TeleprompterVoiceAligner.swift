@@ -215,14 +215,21 @@ public struct TeleprompterVoiceAligner: Sendable {
                 kept.append(scalar)
             }
         }
+        // A mark counts only after a base that counted: emoji presentation selectors (U+FE0F),
+        // keycaps (U+20E3) and marks on symbols are never spoken, so they would only cost matches.
+        var baseKept = false
         for scalar in String(kept).precomposedStringWithCanonicalMapping.unicodeScalars {
             switch scalar.properties.generalCategory {
             case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
-                 .decimalNumber, .letterNumber, .otherNumber,
-                 .nonspacingMark, .spacingMark, .enclosingMark:
+                 .decimalNumber, .letterNumber, .otherNumber:
                 units.append(scalar.value)
+                baseKept = true
+            case .nonspacingMark, .spacingMark, .enclosingMark:
+                let presentation = (0xFE00...0xFE0F).contains(scalar.value) || (0xE0100...0xE01EF).contains(scalar.value)
+                    || scalar.value == 0x20E3
+                if baseKept && !presentation { units.append(scalar.value) }
             default:
-                break
+                baseKept = false
             }
         }
     }

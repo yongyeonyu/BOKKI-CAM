@@ -24,6 +24,8 @@ final class CreatorVoiceFollower {
     @ObservationIgnored private var continuation: AsyncStream<AnalyzerInput>.Continuation?
     @ObservationIgnored private var analyzer: SpeechAnalyzer?
     @ObservationIgnored private var generation = 0
+    /// True only when the iPhone's language has no on-device model; a failed take tries again next time.
+    @ObservationIgnored private var unsupported = false
 
     /// Installs the speech model for the iPhone's language ahead of the first take. Quiet no-op when
     /// the language is unsupported or the model is already there.
@@ -101,7 +103,7 @@ final class CreatorVoiceFollower {
             Task { await analyzer.cancelAndFinishNow() }
         }
         analyzer = nil
-        if state != .unavailable { state = .idle }
+        if !unsupported { state = .idle }
     }
 
     private func run(generation current: Int) async {
@@ -115,8 +117,12 @@ final class CreatorVoiceFollower {
         localeIdentifier = locale.identifier
         do {
             if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                // The model is not on the phone yet: this take keeps the timed speed while it downloads,
+                // so the script never waits on the network. The next take listens.
                 CameraDiagnostics.shared.record("creator_voice_model_download", fields: ["locale": locale.identifier])
-                try await request.downloadAndInstall()
+                Task.detached(priority: .utility) { try? await request.downloadAndInstall() }
+                finish(.unavailable, generation: current, reason: "model_downloading", started: started)
+                return
             }
             guard generation == current, !Task.isCancelled else { return }
             guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
@@ -143,6 +149,7 @@ final class CreatorVoiceFollower {
                 }
             }
             try await analyzer.start(inputSequence: stream)
+            guard generation == current, !Task.isCancelled else { return }
             state = .listening
             CameraDiagnostics.shared.record("creator_voice_listening", fields: [
                 "locale": locale.identifier,
@@ -219,6 +226,7 @@ final class CreatorVoiceFollower {
         continuation = nil
         analyzer = nil
         runTask = nil
+        unsupported = reason == "locale_unsupported"
         self.state = state
         CameraDiagnostics.shared.record("creator_voice_unavailable", fields: [
             "reason": reason,
