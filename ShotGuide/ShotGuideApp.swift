@@ -134,11 +134,13 @@ struct ShotGuideApp: App {
                     CameraDiagnostics.shared.flush()
                     BackgroundCompositionCoordinator.cancelPendingPreflights()
                     BackgroundCompositionCoordinator.cancelForegroundOnlyWork()
-                    CaptureIdleScheduler.cancelPriorityRecovery()
+                    // REALTIME1116 (user: keep processing after leaving the app): the pass in flight
+                    // finishes in the app's background time instead of being cancelled.
+                    CaptureIdleScheduler.finishInBackgroundTime()
                     CaptureIdleScheduler.cancelAutoRetry()
                     CaptureIdleScheduler.schedule()
                 } else if phase == .inactive {
-                    CaptureIdleScheduler.cancelPriorityRecovery()
+                    // REALTIME1116: Control Center or a notification is not a reason to stop a save.
                     CaptureIdleScheduler.cancelAutoRetry()
                 }
             }
@@ -267,6 +269,35 @@ enum CaptureIdleScheduler {
 
     static func cancelPriorityRecovery() {
         priorityRecoveryTask?.cancel()
+    }
+
+    private static var backgroundTimeID: UIBackgroundTaskIdentifier = .invalid
+
+    /// REALTIME1116: keeps the foreground pass that is already running (photo looks, video priority
+    /// stage) alive in the app's background time. Jobs it reaches after leaving use the CPU renderer
+    /// (`usesSoftwareRendererForPriority`); the loop itself stops after this pass. Expiry cancels it,
+    /// and the journal keeps the job for the next pass, as before.
+    static func finishInBackgroundTime() {
+        guard let running = priorityRecoveryTask else { return }
+        guard backgroundTimeID == .invalid else { return }
+        backgroundTimeID = UIApplication.shared.beginBackgroundTask(withName: "BOKKI CAM processing") {
+            MainActor.assumeIsolated {
+                CameraDiagnostics.shared.record("capture_processing_background_time_expired")
+                cancelPriorityRecovery()
+                endBackgroundTime()
+            }
+        }
+        CameraDiagnostics.shared.record("capture_processing_background_time_started")
+        Task { @MainActor in
+            await running.value
+            endBackgroundTime()
+        }
+    }
+
+    private static func endBackgroundTime() {
+        guard backgroundTimeID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTimeID)
+        backgroundTimeID = .invalid
     }
 
     static func schedule() {

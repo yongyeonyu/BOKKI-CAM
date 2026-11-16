@@ -411,7 +411,8 @@ extension CameraCaptureController {
             || job.independentDualAspectConfiguration != nil
             || job.airPodsAudioPlan != nil
             || job.realtimeCompositionURL != nil
-        try await DeferredCaptureProcessing.shared.enqueue(job)
+        let continuesAfterLeaving = DeferredCaptureProcessing.continuesAfterLeaving(job)
+        try await DeferredCaptureProcessing.shared.enqueue(job, continuesAfterLeaving: continuesAfterLeaving)
         // CRTSAV1005: log the concrete take plan, without changing
         // selected effects or rewriting an existing queue journal.
         CameraDiagnostics.shared.record("single_video_save_plan", fields: [
@@ -434,6 +435,7 @@ extension CameraCaptureController {
         captureFields["processingState"] = "processing_lut"
         captureFields["processingJobID"] = job.id.uuidString
         captureFields["compositionRequested"] = String(job.pipConfiguration != nil && !awaitsFinishApproval)
+        captureFields["continuesAfterLeaving"] = String(continuesAfterLeaving)
         captureFields["awaitsFinishApproval"] = String(awaitsFinishApproval)
         captureFields["derivedOutputPlanned"] = String(derivedOutputPlanned)
         captureFields["backgroundCompositionEnabled"] = String(job.backgroundCompositionEnabled)
@@ -1625,6 +1627,10 @@ extension CameraCaptureController {
             // so they waited for map preparation and for iOS to start the background task.
             // `saveOriginals` is coalesced and idempotent, so the worker's own call reuses this save.
             saveMultiCameraOriginalsNow(jobID: jobID)
+            BackgroundCompositionCoordinator.start(jobID: jobID, enabled: result.metadata["backgroundCompositionEnabled"] != "false")
+        } else if result.metadata["continuesAfterLeaving"] == "true", let rawID = result.metadata["processingJobID"],
+                  let jobID = UUID(uuidString: rawID) {
+            // REALTIME1116: the take's remaining render keeps going if the user leaves the app.
             BackgroundCompositionCoordinator.start(jobID: jobID, enabled: result.metadata["backgroundCompositionEnabled"] != "false")
         }
     }

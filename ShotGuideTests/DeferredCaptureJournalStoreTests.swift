@@ -64,6 +64,22 @@ final class DeferredCaptureJournalStoreTests: XCTestCase {
         XCTAssertFalse(try store.readJob(at: plainURL).stored.lutBakedLive)
     }
 
+    /// REALTIME1116: which single-camera takes keep rendering under the system task after the user leaves.
+    func testREALTIME1116ContinuesAfterLeavingOnlyForTakesThatStillRender() {
+        let directory = fixture.appendingPathComponent("continue", isDirectory: true)
+        let source = directory.appendingPathComponent("source.mov")
+        XCTAssertFalse(DeferredCaptureProcessing.continuesAfterLeaving(
+            DeferredCaptureJob(directory: directory, originalVideoURLs: [source])))
+        XCTAssertTrue(DeferredCaptureProcessing.continuesAfterLeaving(
+            DeferredCaptureJob(directory: directory, originalVideoURLs: [source], voiceIsolation: true)))
+        XCTAssertFalse(DeferredCaptureProcessing.continuesAfterLeaving(
+            DeferredCaptureJob(directory: directory, originalVideoURLs: [source],
+                               completesCompositionInForeground: true, voiceIsolation: true)))
+        XCTAssertFalse(DeferredCaptureProcessing.continuesAfterLeaving(
+            DeferredCaptureJob(directory: directory, originalVideoURLs: [source],
+                               voiceIsolation: true, awaitsFinishApproval: true)))
+    }
+
     func testReadRelocationPreservesStoredOldPathAndCurrentCheckpointKeys() throws {
         let suffix = "Library/Application Support/ShotGuide/DualCaptures/take"
         let old = fixture.appendingPathComponent("old").appendingPathComponent(suffix, isDirectory: true)

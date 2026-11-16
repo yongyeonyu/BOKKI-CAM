@@ -25,6 +25,19 @@ extension DeferredCaptureProcessing {
             || job.slowMotion || job.timeLapse || job.legacyState != nil
     }
 
+    /// REALTIME1116 (user: keep processing after leaving the app): a single-camera take that still renders after
+    /// Stop runs under the system "Finishing video" task, as a PiP composition does. Not for Creator (finishes on
+    /// screen), a take waiting for Finish, or one composed while recording; a Horizon copy or a live-graded look
+    /// is already final and only needs its Photos save.
+    nonisolated static func continuesAfterLeaving(_ job: DeferredCaptureJob) -> Bool {
+        guard job.pipConfiguration == nil, !job.awaitsFinishApproval, !job.completesCompositionInForeground,
+              job.realtimeCompositionURL == nil else { return false }
+        return job.hud != nil || job.voiceIsolation || job.denoise || job.dualAspectPlan != nil
+            || job.independentDualAspectConfiguration != nil || job.airPodsAudioPlan != nil || job.audioPlan != nil
+            || (job.lutCube != nil && !job.lutBakedLive) || job.regionalLUT != nil
+            || job.softwareApertureFNumber != nil || job.slowMotion || job.timeLapse
+    }
+
     func processingIsParked(_ job: DeferredCaptureJob) -> Bool {
         CaptureProcessingCrashGuard.evaluate(CaptureProcessingAttemptStore.read(in: job.directory)).decision == .park
     }

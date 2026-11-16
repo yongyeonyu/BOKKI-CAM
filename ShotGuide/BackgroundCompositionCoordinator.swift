@@ -217,7 +217,7 @@ enum BackgroundCompositionCoordinator {
         let request = BGContinuedProcessingTaskRequest(
             identifier: taskIdentifier(for: jobID),
             title: String(localized: "Finishing video"),
-            subtitle: String(localized: "Applying picture-in-picture and HUD")
+            subtitle: String(localized: "Applying effects and saving to Photos")  // REALTIME1116: every take, not only PiP
         )
         request.strategy = .queue
         request.requiredResources = allowsGPU ? .gpu : []

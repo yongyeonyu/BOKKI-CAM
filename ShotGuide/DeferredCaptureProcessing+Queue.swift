@@ -109,7 +109,9 @@ extension DeferredCaptureProcessing {
         mapPreparationTasks.values.forEach { $0.cancel() }
     }
 
-    func enqueue(_ initialJob: DeferredCaptureJob) throws {
+    /// REALTIME1116: `continuesAfterLeaving` reserves the job for `BackgroundCompositionCoordinator`, which the
+    /// caller starts right after; the ordinary queue then leaves it alone, as it does for a PiP composition.
+    func enqueue(_ initialJob: DeferredCaptureJob, continuesAfterLeaving: Bool = false) throws {
         var job = initialJob
         guard !job.originalVideoURLs.isEmpty else {
             throw ProcessingError.invalidJob("originalVideoURLs is empty")
@@ -130,7 +132,9 @@ extension DeferredCaptureProcessing {
         try writeJournal(job)
         // AUDIT1113 A2: the journal now owns the take; the pre-journal marker has done its job.
         Self.removeTakeMarker(in: job.directory)
-        if job.pipConfiguration != nil, !job.awaitsFinishApproval { scheduledCompositionJobs.insert(job.id) }
+        if (job.pipConfiguration != nil || continuesAfterLeaving), !job.awaitsFinishApproval {
+            scheduledCompositionJobs.insert(job.id)
+        }
     }
 
     func prepareCompositionForBackground(jobID: UUID) async -> Bool {
