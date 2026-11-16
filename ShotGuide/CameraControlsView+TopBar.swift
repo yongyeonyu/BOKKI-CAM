@@ -586,6 +586,7 @@ extension CameraControlsView {
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel(lightAccessibilityLabel)
+            .accessibilityIdentifier("shotguide.camera.flash")
             .bokkiControlStatus(lightStatus)
 
             // 2. Aperture (Cinematic = hardware simulated aperture; other modes =
@@ -605,6 +606,7 @@ extension CameraControlsView {
                         .rotationEffect(.degrees(contentRotationDegrees))
                 }
                 .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
+                .accessibilityIdentifier("shotguide.camera.livePhoto")
                 .bokkiControlStatus(livePhotoStatus)
             }
 
