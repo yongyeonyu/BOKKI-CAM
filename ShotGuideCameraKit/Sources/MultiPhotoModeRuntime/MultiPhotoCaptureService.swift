@@ -70,16 +70,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         let locksWhenConverged: Bool
     }
 
-    // These strong references cross only the service's serial graph queue and
-    // keep preview layers alive until the queued connection mutation completes.
-    private struct PreviewLayerAttachmentBatch: @unchecked Sendable {
-        let layersByRole: [MultiCameraRole: AVCaptureVideoPreviewLayer]
-    }
-
-    private struct PreviewLayerDetachmentBatch: @unchecked Sendable {
-        let layers: [AVCaptureVideoPreviewLayer]
-    }
-
     private final class PreviewLayerReference {
         weak var layer: AVCaptureVideoPreviewLayer?
 
@@ -619,48 +609,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
-    public func attachPreviewLayers(
-        _ layers: [MultiCameraRole: AVCaptureVideoPreviewLayer]
-    ) async throws {
-        let operation = try captureOperation.beginOperation()
-        let batch = PreviewLayerAttachmentBatch(layersByRole: layers)
-        defer { captureOperation.finishOperation(operation) }
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                var configurationOpen = false
-                do {
-                    try self.validate(operation)
-                    self.session.beginConfiguration()
-                    configurationOpen = true
-                    for connection in self.previewConnections where self.session.connections.contains(connection) {
-                        self.session.removeConnection(connection)
-                    }
-                    self.previewConnections.removeAll(keepingCapacity: true)
-                    self.previewLayers = batch.layersByRole.mapValues(PreviewLayerReference.init)
-                    guard !self.configuredPreviewInputs.isEmpty else {
-                        self.session.commitConfiguration()
-                        configurationOpen = false
-                        continuation.resume()
-                        return
-                    }
-                    try self.connectRegisteredPreviewLayers()
-                    self.session.commitConfiguration()
-                    configurationOpen = false
-                    if self.session.hardwareCost > 1 {
-                        try self.reducePreviewHardwareCost()
-                    }
-                    guard self.session.hardwareCost <= 1 else {
-                        throw MultiPhotoCaptureError.hardwareBudgetExceeded(self.session.hardwareCost)
-                    }
-                    continuation.resume()
-                } catch {
-                    if configurationOpen { self.session.commitConfiguration() }
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
-    }
-
     public func setVideoRotationAngle(
         _ angle: CGFloat,
         physicalOrientation: CameraPhysicalOrientation = .portrait,
@@ -789,116 +737,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
         if frontAvailable { order.append(.front) }
         return order
-    }
-
-    /// Waits for each requested rear sensor's first frame, starts the front
-    /// sensor once, and restores the rear preview phase.
-    public func prewarmFrontPreviewAfterRearInitialization(
-        rearRoles: [MultiCameraRole],
-        timeout: Duration = .seconds(3)
-    ) async throws {
-        let capability = discoverAdaptiveCapability()
-        let order = Self.startupInitializationOrder(
-            rearRoles: rearRoles,
-            frontAvailable: capability.deviceID(for: .front) != nil
-        )
-        let orderedRearRoles = order.filter { $0 != .front }
-        guard !orderedRearRoles.isEmpty else {
-            throw MultiPhotoCaptureError.noSupportedPlan
-        }
-
-        let operation = try captureOperation.beginOperation()
-        defer { captureOperation.finishOperation(operation) }
-        await pausePreviewCycling(clearPhases: false)
-        try validate(operation)
-        let restorePhase = await startupRestorePhase()
-        guard let restorePhase else {
-            await resumePreviewCyclingAfterManualRefresh()
-            throw MultiPhotoCaptureError.noSupportedPlan
-        }
-        let startupBeganAt = DispatchTime.now().uptimeNanoseconds
-
-        do {
-            let activeRearRoles = restorePhase.roles.filter(orderedRearRoles.contains)
-            if !activeRearRoles.isEmpty {
-                try await waitForPreviewInitialization(of: activeRearRoles, timeout: timeout)
-            }
-            for role in orderedRearRoles {
-                try validate(operation)
-                let roleInitialized = await previewRoleIsInitialized(role)
-                guard !roleInitialized else { continue }
-                guard let deviceID = capability.deviceID(for: role) else {
-                    throw MultiPhotoCaptureError.deviceNotFound(role.rawValue)
-                }
-                try await configurePreview(
-                    phase: MultiPhotoCapturePhase(roles: [role], deviceIDs: [deviceID]),
-                    maximumPhotoPixelCount: previewMaximumPhotoPixelCount,
-                    capturesPreviewFrames: true
-                )
-                try await startSession()
-                _ = try await waitForAdvancingPreviewFrame(for: role, timeout: timeout)
-            }
-            let rearReadyAt = DispatchTime.now().uptimeNanoseconds
-            emit("startup_rear_cameras_initialized", [
-                "roles": orderedRearRoles.map(\.rawValue).joined(separator: ","),
-                "elapsed_ms": String((rearReadyAt - startupBeganAt) / 1_000_000)
-            ])
-
-            guard order.last == .front,
-                  let frontDeviceID = capability.deviceID(for: .front) else {
-                try await restoreStartupPreviewPhase(
-                    restorePhase,
-                    operation: operation,
-                    timeout: timeout
-                )
-                emit("startup_front_camera_unavailable")
-                return
-            }
-            let frontPhase = MultiPhotoCapturePhase(
-                roles: [.front],
-                deviceIDs: [frontDeviceID]
-            )
-            let frontBeganAt = DispatchTime.now().uptimeNanoseconds
-            emit("startup_front_camera_initialization_started", [
-                "rear_roles": orderedRearRoles.map(\.rawValue).joined(separator: ","),
-                "front_device": frontDeviceID
-            ])
-            try await configurePreview(
-                phase: frontPhase,
-                maximumPhotoPixelCount: previewMaximumPhotoPixelCount,
-                capturesPreviewFrames: true
-            )
-            try validate(operation)
-            try await startSession()
-            _ = try await waitForAdvancingPreviewFrame(for: .front, timeout: timeout)
-            try validate(operation)
-            try await restoreStartupPreviewPhase(
-                restorePhase,
-                operation: operation,
-                timeout: timeout
-            )
-            let finishedAt = DispatchTime.now().uptimeNanoseconds
-            emit("startup_front_camera_initialized", [
-                "front_device": frontDeviceID,
-                "front_and_restore_ms": String((finishedAt - frontBeganAt) / 1_000_000),
-                "total_ms": String((finishedAt - startupBeganAt) / 1_000_000),
-                "restored_roles": restorePhase.roles.map(\.rawValue).joined(separator: ",")
-            ])
-        } catch {
-            if captureOperation.isOperationValid(operation) {
-                try? await restoreStartupPreviewPhase(
-                    restorePhase,
-                    operation: operation,
-                    timeout: timeout
-                )
-            }
-            emit("startup_front_camera_initialization_failed", [
-                "front_device": capability.deviceID(for: .front) ?? "unavailable",
-                "error": error.localizedDescription,
-                "rear_restore": captureOperation.isOperationValid(operation) ? "attempted" : "superseded"
-            ])
-            throw error
-        }
     }
 
     public func focusAndExpose(
@@ -1302,23 +1140,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         )
         statistics.droppedFrameCount += 1
         previewFrameStatistics[role] = statistics
-    }
-
-    /// Removes explicit preview connections before UIKit releases their
-    /// layers. Keeping this operation on the session queue prevents preview
-    /// layer deallocation from synchronously rebuilding the MultiCam graph on
-    /// the main thread.
-    public func detachPreviewLayers(
-        _ layers: [AVCaptureVideoPreviewLayer]
-    ) async {
-        guard !layers.isEmpty else { return }
-        let batch = PreviewLayerDetachmentBatch(layers: layers)
-        await withCheckedContinuation { continuation in
-            queue.async {
-                self.detachPreviewLayersOnQueue(batch.layers)
-                continuation.resume()
-            }
-        }
     }
 
     private func detachAllPreviewLayers() async {
@@ -3260,88 +3081,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         }
     }
 
-    private func waitForPreviewInitialization(
-        of roles: [MultiCameraRole],
-        timeout: Duration
-    ) async throws {
-        let requiredRoles = Set(roles)
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while clock.now < deadline {
-            let initialized = await withCheckedContinuation { continuation in
-                queue.async {
-                    continuation.resume(
-                        returning: requiredRoles.isSubset(of: self.previewInitializedRoles)
-                    )
-                }
-            }
-            if initialized { return }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let missing = await withCheckedContinuation { continuation in
-            queue.async {
-                continuation.resume(
-                    returning: requiredRoles.subtracting(self.previewInitializedRoles)
-                )
-            }
-        }
-        throw MultiPhotoCaptureError.captureOutputNotReady(
-            "startup_missing_frames:" + missing.map(\.rawValue).sorted().joined(separator: ",")
-        )
-    }
-
-    private func startupRestorePhase() async -> MultiPhotoCapturePhase? {
-        await withCheckedContinuation { continuation in
-            queue.async {
-                let current = MultiPhotoCapturePhase(
-                    roles: self.configuredPreviewInputs.map(\.role),
-                    deviceIDs: self.configuredPreviewInputs.map(\.deviceID)
-                )
-                continuation.resume(
-                    returning: current.roles.isEmpty ? self.previewBasePhase : current
-                )
-            }
-        }
-    }
-
-    private func previewRoleIsInitialized(_ role: MultiCameraRole) async -> Bool {
-        await withCheckedContinuation { continuation in
-            queue.async {
-                continuation.resume(returning: self.previewInitializedRoles.contains(role))
-            }
-        }
-    }
-
-    private func restoreStartupPreviewPhase(
-        _ phase: MultiPhotoCapturePhase,
-        operation: OperationToken,
-        timeout: Duration
-    ) async throws {
-        try validate(operation)
-        try await configurePreview(
-            phase: phase,
-            maximumPhotoPixelCount: previewMaximumPhotoPixelCount,
-            capturesPreviewFrames: true
-        )
-        try await startSession()
-        _ = try await waitForAdvancingPreviewFrame(for: phase.roles[0], timeout: timeout)
-        await alignPreviewCycleIndex(with: phase)
-        await resumePreviewCyclingAfterManualRefresh()
-    }
-
-    private func alignPreviewCycleIndex(with phase: MultiPhotoCapturePhase) async {
-        await withCheckedContinuation { continuation in
-            queue.async {
-                if let index = self.previewCyclePhases.firstIndex(where: {
-                    $0.roles == phase.roles && $0.deviceIDs == phase.deviceIDs
-                }) {
-                    self.previewCycleIndex = index
-                }
-                continuation.resume()
-            }
-        }
-    }
-
     private func invalidatePreviewCycleOnQueue(clearPhases: Bool) {
         previewCycleGeneration &+= 1
         previewCycleTimer?.setEventHandler {}
@@ -4138,86 +3877,6 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
         await withCheckedContinuation { continuation in
             queue.async {
                 continuation.resume(returning: self.previewCycleTransitionActive)
-            }
-        }
-    }
-
-    /// Refreshes the front preview briefly, then restores the pinned rear
-    /// graph.  The rear panes are intentionally cached during this interval;
-    /// they must not be described as live while their connections are absent.
-    public func refreshFrontPreview() async throws {
-        let operation = try captureOperation.beginOperation()
-        defer { captureOperation.finishOperation(operation) }
-        let phases = await previewRefreshPhases()
-        guard phases.policy == .rearPinned,
-              let basePhase = phases.base,
-              let refreshPhase = phases.front else {
-            throw MultiPhotoCaptureError.noSupportedPlan
-        }
-        await pausePreviewCycling(clearPhases: false)
-        try validate(operation)
-        emit("preview_front_refresh_started", [
-            "pinned_roles": basePhase.roles.map(\.rawValue).joined(separator: ","),
-            "refresh_roles": refreshPhase.roles.map(\.rawValue).joined(separator: ",")
-        ])
-        do {
-            let baseline = await latestPreviewFrameTimestamp(for: .front)
-            try await configurePreview(
-                phase: refreshPhase,
-                maximumPhotoPixelCount: previewMaximumPhotoPixelCount,
-                capturesPreviewFrames: true
-            )
-            try validate(operation)
-            try await startSession()
-            try validate(operation)
-            let frame = try await waitForAdvancingPreviewFrame(
-                for: .front,
-                after: baseline
-            )
-            try validate(operation)
-            try await configurePreview(
-                phase: basePhase,
-                maximumPhotoPixelCount: previewMaximumPhotoPixelCount,
-                capturesPreviewFrames: true
-            )
-            try validate(operation)
-            try await startSession()
-            emit("preview_front_refresh_restored", [
-                "pinned_roles": basePhase.roles.map(\.rawValue).joined(separator: ","),
-                "refresh_frame_pts": String(frame.nanoseconds),
-                "refresh_duration_ms": "pts"
-            ])
-            await resumePreviewCyclingAfterManualRefresh()
-        } catch {
-            if captureOperation.isOperationValid(operation) {
-                try? await configurePreview(
-                    phase: basePhase,
-                    maximumPhotoPixelCount: previewMaximumPhotoPixelCount,
-                    capturesPreviewFrames: true
-                )
-                try? await startSession()
-                await resumePreviewCyclingAfterManualRefresh()
-            }
-            emit("preview_front_refresh_failed", [
-                "error": error.localizedDescription,
-                "rollback": captureOperation.isOperationValid(operation) ? "attempted" : "superseded"
-            ])
-            throw error
-        }
-    }
-
-    private func previewRefreshPhases() async -> (
-        policy: MultiPhotoPreviewPolicy,
-        base: MultiPhotoCapturePhase?,
-        front: MultiPhotoCapturePhase?
-    ) {
-        await withCheckedContinuation { continuation in
-            queue.async {
-                continuation.resume(returning: (
-                    self.previewPolicy,
-                    self.previewBasePhase,
-                    self.frontRefreshPhase
-                ))
             }
         }
     }
