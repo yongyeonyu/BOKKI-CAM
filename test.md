@@ -12,7 +12,10 @@ git show 1903d9a:test.md
 - `5a5ab11`: 2026-11-02~11-12 기록(TestFlight 123~126, IP18NIGHT1111, BATCH1110, REVIEW1111, 그리드·LUT 작업 등)
 - `1903d9a`: 그 이전 기록
 
-## 현재 상태 (2026-11-12)
+## 현재 상태 (2026-11-16)
+
+
+- 2026-11-16(REVIEW1116, 6개 영역 리뷰 수정 + COLORREF1118 + REFACTOR1116 병합 `092f2f1` 이후): iPhone 11 Pro `ShotGuideTests` 881 통과·0 실패(`Scripts/run_device_unit_tests.sh`, 로그 `/Volumes/BOKKICamWork/logs/unit-final/unit.log`, 외장 이미지라 보관 안 됨). 같은 날 병합 전 실행에서 `MultiCamRotationTests.testMCROTA1009…` 1건 간헐 실패(backlog REVIEW1116). 패키지 호스트 테스트: CameraContracts 125, CameraEngineKit 43, CameraPreviewKit 29, CameraOverlayKit 19+Swift Testing(정렬기 14), CameraLUTKit 103·건너뜀 7, CameraQualityKit 148·건너뜀 5 모두 0 실패. ShotGuideCameraKit 멀티캠 필터 22건 통과. iPhone 18은 사용자 보유로 미실행.
 
 - 최신 TestFlight: 1.0.3(126), `processingState=VALID`, BOKKI CAM Internal 목록에 있음. 커밋 `9be382d`. 영수증 `build/testflight/20261111T160147Z/verification.json`.
 - 패키지 테스트: 2026-11-12 병합 뒤 CameraLUTKit 전체, CameraQualityKit 보정 테스트(21개, 건너뜀 1) 통과. 실패하는 패키지 테스트는 없습니다. 전체 명령은 [docs/development-validation.md](docs/development-validation.md)의 "패키지 테스트 전체"입니다.

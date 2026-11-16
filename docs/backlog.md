@@ -30,7 +30,7 @@
 - [ ] COLORREF1118: 입력 보정이 룩 기준이라 Multi Photo 초광각·망원에도 광각 매트릭스가 적용됨(메타데이터에는 이제 기준을 쓰지 않음). 렌즈별 보정은 미구현.
 - [ ] 손상·누락된 기본 LUT 큐브는 건너뛰고 `lastSkippedCubes`에 남기지만 앱(`CameraLUTLibrary.swift`)에서 진단으로 알리지 않음.
 - [ ] 사용자가 사진 앱에서 지운 완료 작업 때문에 `hasPendingJobs`가 계속 true → 백그라운드 작업이 매번 예약됨. 다시 올릴지 받아들일지 결정 [결정].
-- [ ] `MultiCamRotationTests.testMCROTA1009ActualCaptureKeepsItsRasterIndependentOfPreview` iPhone 11 Pro에서 실패(1.4초 테이크 병합본 28.6fps, 다음 테이크 "first frames … not received"). 수정 전 HEAD 비교 결과는 test.md.
+- [ ] `MultiCamRotationTests.testMCROTA1009ActualCaptureKeepsItsRasterIndependentOfPreview` 간헐 실패 [11]: 11/16 한 번 1.4초 테이크 28.6fps(back pressure 드롭 3회) 뒤 다음 테이크 "first frames … not received". 수정 전 HEAD 단독 4/4 통과, 병합 후 전체 실행 881/881 통과로 재현 안 됨. 다음 테이크가 첫 프레임을 못 받는 원인 미확인.
 
 ### REVIEW1111 (11/11 전체 리뷰, 정적 읽기, 줄 번호는 `c00087c` 기준)
 
