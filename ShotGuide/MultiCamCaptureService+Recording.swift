@@ -723,6 +723,8 @@ extension MultiCamCaptureService {
         do {
             let finished = try await recorder.finish()
             manifest = finished.syncManifest
+            // REVMC1116 (#6): a WAV stem that failed during the take or at finish has no file to hand on.
+            stagingAudioFilesByRouteID = recorder.stagingAudioFilesByRouteID()
             // AUDIT1113 (A4): a side that failed during the take ends early; both movies are kept.
             Self.noticePartialSides(finished.partialSideReasons, alignmentSkipped: finished.alignmentSkippedReasons)
             // AUDIT1113 (A4, review A7): both movies are finished at this point. A failed WAV-stem
@@ -746,6 +748,9 @@ extension MultiCamCaptureService {
             horizonProcessors.values.forEach { $0.setLiveLUT(nil, intensity: 0) }   // LUTLIVE1101
             horizonLiveLUT = nil
             installHorizonPreviewDelegatesIfNeeded()
+            if let sideMissing = error as? DualCaptureSideMissingError {
+                await Self.queueKeptSide(of: sideMissing)
+            }
             throw error
         }
         finishedHorizonURLs.removeAll()
@@ -973,6 +978,36 @@ extension MultiCamCaptureService {
             CameraMediaReadbackAdapter.recordSkewFailure(error)
             throw CameraMediaReadbackAdapter.captureError(error)
         }
+    }
+
+    /// REVMC1116 (#1, AUDIT1113 A4): one side has no playable movie; the other was finished normally.
+    /// The kept movie goes the way a recovered single movie does (`adoptOrphanedTakesOnce`): one
+    /// DeferredCaptureJob with its original published to Photos. If the journal cannot be written,
+    /// the folder is marked preserved, so the next launch adopts it and the sweep never ages it out.
+    /// The error is still thrown, so Stop reports that one of the two videos was not saved.
+    private static func queueKeptSide(of sideMissing: DualCaptureSideMissingError) async {
+        let kept = sideMissing.keptVideoURL
+        let directory = kept.deletingLastPathComponent()
+        var fields = [
+            "audit": "AUDIT1113", "kept_side": sideMissing.keptSide.rawValue,
+            "missing_side": sideMissing.missingSide.rawValue, "reason": sideMissing.reason
+        ]
+        let job = DeferredCaptureJob(directory: directory, originalVideoURLs: [kept],
+                                     storagePolicy: .originalAndProcessed, publishOriginalToPhotos: true)
+        do {
+            try await DeferredCaptureProcessing.shared.enqueue(job)
+            fields["job_id"] = job.id.uuidString
+            CameraDiagnostics.shared.record("multicam_kept_side_queued_for_save", fields: fields)
+            await CaptureIdleScheduler.schedule()
+            return
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "multicam_kept_side_queue_failed", fields: fields)
+        }
+        await Task.detached(priority: .utility) {
+            DeferredCaptureProcessing.markPreservedAfterFailure(files: [kept], directories: [directory])
+        }.value
+        fields["preserved_for_recovery"] = "true"
+        CameraDiagnostics.shared.record("multicam_kept_side_preserved", fields: fields)
     }
 
     private static func validateTrackReadback(

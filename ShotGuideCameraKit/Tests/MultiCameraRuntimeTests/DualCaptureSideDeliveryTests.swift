@@ -111,6 +111,63 @@ final class DualCaptureSideDeliveryTests: XCTestCase {
         _ = try? await coordinator.finish()
     }
 
+    // MARK: REVMC1116
+
+    func testREVMC1116SegmentRotationFailureEndsOnlyThatSide() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = makeCoordinator(directory: directory)
+        try await feed(coordinator, frames: 0..<90)
+        coordinator.injectSegmentRotationFailure(.back)
+        try await feed(coordinator, frames: 90..<frames)
+        coordinator.stopAcceptingSamples()
+        let result = try await coordinator.finish()   // was: the global error cancelled both sides
+        XCTAssertNotNil(result.partialSideReasons[.back])
+        XCTAssertNil(result.partialSideReasons[.front])
+        let front = try await videoDuration(result.frontVideoURL)
+        let back = try await videoDuration(result.backVideoURL)
+        XCTAssertEqual(front, Double(frames) / 30, accuracy: 0.1, "the other side keeps recording")
+        XCTAssertEqual(back, 90.0 / 30, accuracy: 0.15, "the finished segment of the failed side is delivered")
+    }
+
+    func testREVMC1116FailedOrUnwritableStemsAreNotDelivered() {
+        let stems = ["a": URL(fileURLWithPath: "/tmp/a.wav"), "b": URL(fileURLWithPath: "/tmp/b.wav"),
+                     "c": URL(fileURLWithPath: "/tmp/c.wav")]
+        let failed = DualCaptureRecordingCoordinator.failedStemRouteIDs(
+            statusByRoute: ["a": .completed, "b": .failed, "c": .cancelled])
+        XCTAssertEqual(failed, ["b", "c"])
+        XCTAssertEqual(DualCaptureRecordingCoordinator.deliverableStemURLs(stems, excluding: failed), ["a": stems["a"]!])
+        XCTAssertEqual(DualCaptureRecordingCoordinator.deliverableStemURLs(stems, excluding: []), stems)
+    }
+
+    func testREVMC1116SegmentCopyComesFromTheAdaptorPool() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = makeCoordinator(directory: directory)
+        let source = try makePixelBuffer(width: 160, height: 120)
+        let pool = try makePool(width: 80, height: 60)
+        let scaled = try XCTUnwrap(coordinator.makeDownscaledPixelBuffer(from: source, width: 80, height: 60, pool: pool))
+        XCTAssertEqual(CVPixelBufferGetWidth(scaled), 80)
+        XCTAssertEqual(CVPixelBufferGetHeight(scaled), 60)
+        // A pool of the wrong size, or an impossible size, gives no copy: a dropped frame, not a failed side.
+        XCTAssertNil(coordinator.makeDownscaledPixelBuffer(from: source, width: 64, height: 48, pool: pool))
+        XCTAssertNil(coordinator.makeDownscaledPixelBuffer(from: source, width: 0, height: 48, pool: nil))
+        XCTAssertNotNil(coordinator.makeDownscaledPixelBuffer(from: source, width: 64, height: 48, pool: nil))
+    }
+
+    private func makePool(width: Int, height: Int) throws -> CVPixelBufferPool {
+        var pool: CVPixelBufferPool?
+        let attributes: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        XCTAssertEqual(CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &pool),
+                       kCVReturnSuccess)
+        return try XCTUnwrap(pool)
+    }
+
     // MARK: helpers
 
     private func makeCoordinator(directory: URL) -> DualCaptureRecordingCoordinator {

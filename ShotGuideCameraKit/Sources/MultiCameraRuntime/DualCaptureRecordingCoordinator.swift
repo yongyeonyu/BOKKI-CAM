@@ -18,10 +18,16 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private enum VideoAppendResult {
         case accepted
         case rejected(String)
+        /// REVMC1116 (#4): the frame never reached the writer (a scaled copy could not be made).
+        /// The writer is untouched, so this costs one frame, never the side.
+        case dropped(String)
     }
 
     private let lock = NSLock()
     private let videoAppendGroup = DispatchGroup()
+    /// REVMC1116 (#2): segment writers whose rotation finish is still running.
+    private let segmentRotationFinishGroup = DispatchGroup()
+    private var rotationFinishingWriters: Set<ObjectIdentifier> = []
     private let audioAppendGroup = DispatchGroup()
     private let frontWriterLock = NSLock()
     private let backWriterLock = NSLock()
@@ -61,6 +67,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var stemWriters: [String: AVAssetWriter] = [:]
     /// AUDIT1113 (B2): routes whose WAV stem had no valid writer setting (no file is claimed for them).
     private var unwritableStemRouteIDs: Set<String> = []
+    /// REVMC1116 (#6): routes whose WAV stem writer failed (during the take or at finish).
+    private var failedStemRouteIDs: Set<String> = []
     private var frontInput: AVAssetWriterInput?
     private var backInput: AVAssetWriterInput?
     private var frontAudioInput: AVAssetWriterInput?
@@ -126,6 +134,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var frontLastOutputPTS: CMTime?
     private var backLastOutputPTS: CMTime?
     private var segmentFrameRateDrops = 0
+    /// REVMC1116 (#4): frames skipped because no scaled copy could be made.
+    private var convertedFrameDrops = 0
     private var segmentTransitionCount = 0
 
     public init(
@@ -199,8 +209,20 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         diagnosticErrorRecorder(error, event, fields)
     }
 
+    /// REVMC1116 (#6): only stems that have a file to deliver: neither unwritable (B2) nor failed.
+    /// Read it again after `finish()`; before that a stem failure is not known yet.
     public func stagingAudioFilesByRouteID() -> [String: URL] {
-        stemURLs
+        let excluded = lock.withLock { unwritableStemRouteIDs.union(failedStemRouteIDs) }
+        return Self.deliverableStemURLs(stemURLs, excluding: excluded)
+    }
+
+    static func deliverableStemURLs(_ stemURLs: [String: URL], excluding: Set<String>) -> [String: URL] {
+        stemURLs.filter { !excluding.contains($0.key) }
+    }
+
+    /// REVMC1116 (#6): stems whose writer did not complete, whether it failed during the take or at finish.
+    static func failedStemRouteIDs(statusByRoute: [String: AVAssetWriter.Status]) -> Set<String> {
+        Set(statusByRoute.filter { $0.value != .completed }.keys)
     }
 
     /// The synchronized writer epoch once both video routes and the eligible
@@ -415,12 +437,17 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             0,
             (ProcessInfo.processInfo.systemUptime - videoDrainBeganAt) * 1_000
         )
+        // REVMC1116 (#2): a segment rotation whose finish outlived its 5 s wait is still running;
+        // let it end before the side writers are read (it is never finished a second time).
+        if !(await waitForGroup(segmentRotationFinishGroup, timeout: 5)) {
+            record("multicam_segment_rotation_finish_still_running", fields: ["audit": "AUDIT1113"])
+        }
         // MCLOCK1019: an append that was in flight when finish() began can still rotate the
         // segment. Re-read the writers, inputs and segment URLs after the video drain so a
         // rotated-in writer is finished and its segment is not missing from the result.
-        let (appendError, failedSides, sideWriters, refreshed) = lock.withLock {
+        let (appendError, failedSidesAtDrain, sideWriters, stemWritersByRoute, rotationFinishing, refreshed) = lock.withLock {
             (startupError, sideFailures,
-             (front: self.frontWriter, back: self.backWriter), (
+             (front: self.frontWriter, back: self.backWriter), self.stemWriters, self.rotationFinishingWriters, (
                 frontVideoInput: self.frontInput,
                 backVideoInput: self.backInput,
                 frontAudioInput: self.frontAudioInput,
@@ -444,6 +471,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             writers.forEach { RecordingWriterFinishOwner.cancelPreservingOutput($0) }
             throw appendError
         }
+        var failedSides = failedSidesAtDrain
         // AUDIT1113 (A4): a side failure (even on both sides) no longer cancels the take here; each side
         // is finished or salvaged below and `DualCaptureSideDeliveryPolicy.outcome` decides.
 
@@ -503,23 +531,36 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
 
         let writerFinishBeganAt = ProcessInfo.processInfo.systemUptime
-        let writersToFinish = writers.filter { $0.status == .writing }
+        let writersToFinish = writers.filter {
+            $0.status == .writing && !rotationFinishing.contains(ObjectIdentifier($0))
+        }
         try await finishWriters(writersToFinish)
         let writerFinishMilliseconds = max(
             0,
             (ProcessInfo.processInfo.systemUptime - writerFinishBeganAt) * 1_000
         )
-        if let incomplete = writersToFinish.first(where: { $0.status != AVAssetWriter.Status.completed }) {
-            // AUDIT1113: a writer that failed while finishing keeps its fragmented bytes under
-            // the recovery name; completed writers are left as they are.
-            writers.forEach { RecordingWriterFinishOwner.cancelPreservingOutput($0) }
-            let error = incomplete.error
-                ?? captureErrorFactory(
-                    "The multi-camera writer did not complete: \(incomplete.status.rawValue)"
-                )
-            record(error: error, event: "multicam_writer_finish_failed")
-            throw error
+        // REVMC1116 (#6, AUDIT1113 A4): a movie writer that fails while finishing ends only its side
+        // (salvaged from fragments below); the other side is delivered. A WAV stem that failed, now or
+        // during the take, is dropped from the result; the movies do not depend on it.
+        let finishedWriterIDs = Set(writersToFinish.map(ObjectIdentifier.init))
+        for (side, writer) in [(DualCaptureCameraSide.front, sideWriters.front), (.back, sideWriters.back)] {
+            guard let writer, finishedWriterIDs.contains(ObjectIdentifier(writer)),
+                  writer.status != .completed else { continue }
+            let error = writer.error
+                ?? captureErrorFactory("The multi-camera \(side.rawValue) writer did not complete: \(writer.status.rawValue)")
+            record(error: error, event: "multicam_writer_finish_failed", fields: [
+                "audit": "AUDIT1113", "side": side.rawValue, "other_side_continues": "true"
+            ])
+            if failedSides[side] == nil { failedSides[side] = error }
         }
+        let failedStems = Self.failedStemRouteIDs(statusByRoute: stemWritersByRoute.mapValues(\.status))
+        if !failedStems.isEmpty {
+            record("multicam_audio_stem_dropped", fields: [
+                "audit": "AUDIT1113", "route_ids": failedStems.sorted().joined(separator: ","),
+                "movies_kept": "true"
+            ])
+        }
+        lock.withLock { failedStemRouteIDs = failedStems }
 
         let mediaFinalizeBeganAt = ProcessInfo.processInfo.systemUptime
         let frontSegmentsToFinalize = finishContext.frontSegmentURLs
@@ -637,6 +678,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             ])
         }
         let exportsPerRouteWAV = recordingConfiguration?.audio.savePerRouteWAV == true
+        let deliverableStemURLs = stagingAudioFilesByRouteID()
         let audioStems = audioRoutes.compactMap { route -> DualCaptureAudioStem? in
             guard let first = statistics.audioWrittenFirstByRoute[route.routeID] else { return nil }
             return DualCaptureAudioStem(
@@ -645,8 +687,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 sourcePosition: route.sourcePosition,
                 firstSampleSeconds: first.seconds,
                 sampleCount: statistics.audioCounts[route.routeID, default: 0],
-                fileURL: exportsPerRouteWAV && !unwritableStemRouteIDs.contains(route.routeID)
-                    ? stemURLs[route.routeID] : nil
+                fileURL: exportsPerRouteWAV
+                    ? deliverableStemURLs[route.routeID] : nil
             )
         }
         let compatibilityAudioURL = audioStems.compactMap(\.fileURL).first
@@ -666,6 +708,20 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             partialSideReasons: partialSideReasons,
             alignmentSkippedReasons: alignmentSkippedReasons
         )
+    }
+
+    /// REVMC1116 (#2): the per-side record of a segment rotation that threw. The side stops taking
+    /// samples; its pending rotation is dropped so the other side's rotation can still complete.
+    private func noteSegmentRotationFailureLocked(side: DualCaptureCameraSide, error: Error) {
+        if sideFailures[side] == nil { sideFailures[side] = error }
+        pendingSegmentSides.remove(side)
+        if pendingSegmentSides.isEmpty { pendingSegmentState = nil }
+    }
+
+    /// REVMC1116 (#2) test seam: a segment rotation on `side` threw, as `rotateSegmentIfNeeded` would.
+    func injectSegmentRotationFailure(_ side: DualCaptureCameraSide) {
+        let error = captureErrorFactory("Injected \(side.rawValue) segment rotation failure.")
+        lock.withLock { noteSegmentRotationFailureLocked(side: side, error: error) }
     }
 
     /// AUDIT1113 test seam: end one side as a real append failure would. `breakWriter` also cancels
@@ -1223,6 +1279,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             videoBackPressureDrops += 1
             videoAppendFailureReasons[reason, default: 0] += 1
             return false
+        case let .dropped(reason):
+            videoAppendFailureReasons[reason, default: 0] += 1
+            return false
         }
     }
 
@@ -1248,11 +1307,13 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             do {
                 try rotateSegmentIfNeeded(side: side, sampleBuffer: sampleBuffer)
             } catch {
-                lock.lock()
-                startupError = error
-                lock.unlock()
+                // REVMC1116 (#2, AUDIT1113 A4): a failed rotation ends only this side. Its finished
+                // segments (and the current writer, still writing or failed) are delivered by finish().
+                lock.withLock { noteSegmentRotationFailureLocked(side: side, error: error) }
                 writerLock.unlock()
-                record(error: error, event: "multicam_segment_transition_failed")
+                record(error: error, event: "multicam_segment_transition_failed", fields: [
+                    "audit": "AUDIT1113", "side": side.rawValue, "other_side_continues": "true"
+                ])
                 return false
             }
         }
@@ -1339,6 +1400,16 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         )
         lock.lock()
         videoAppendAttempts += 1
+        if case let .dropped(reason) = result {
+            // REVMC1116 (#4): one frame is missing from this side; the side keeps recording.
+            videoAppendFailureReasons[reason, default: 0] += 1
+            convertedFrameDrops += 1
+            if convertedFrameDrops <= 5 {
+                record("multicam_segment_frame_conversion_dropped", fields: [
+                    "side": "\(side)", "reason": reason, "drops": String(convertedFrameDrops)
+                ])
+            }
+        }
         if case let .rejected(reason) = result {
             videoBackPressureDrops += 1
             videoAppendFailureReasons[reason, default: 0] += 1
@@ -1434,13 +1505,17 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         if let adaptor {
             guard let timestamp = sampleTimestamp(sampleBuffer),
                   let sourceBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
-                  let profile,
-                  let destinationBuffer = makeDownscaledPixelBuffer(
-                    from: sourceBuffer,
-                    width: profile.width,
-                    height: profile.height
-                  ) else {
+                  let profile else {
                 return .rejected("segment_pixel_buffer_conversion_failed")
+            }
+            // REVMC1116 (#4): the copy comes from the adaptor's pool; a failed copy is a dropped frame.
+            guard let destinationBuffer = makeDownscaledPixelBuffer(
+                from: sourceBuffer,
+                width: profile.width,
+                height: profile.height,
+                pool: adaptor.pixelBufferPool
+            ) else {
+                return .dropped("segment_pixel_buffer_conversion_failed")
             }
             return adaptor.append(destinationBuffer, withPresentationTime: timestamp)
                 ? .accepted
@@ -1553,7 +1628,17 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         currentAudioInput?.markAsFinished()
         let finished = DispatchSemaphore(value: 0)
         let rotationWaitStarted = ProcessInfo.processInfo.systemUptime
-        currentWriter.finishWriting { finished.signal() }
+        // REVMC1116 (#2): a finish that outlives the wait below is still owned here; finish() waits
+        // for it and never calls finishWriting on that writer a second time.
+        let writerID = ObjectIdentifier(currentWriter)
+        lock.withLock { _ = rotationFinishingWriters.insert(writerID) }
+        let rotationGroup = segmentRotationFinishGroup
+        rotationGroup.enter()
+        currentWriter.finishWriting { [weak self] in
+            if let self { self.lock.withLock { _ = self.rotationFinishingWriters.remove(writerID) } }
+            finished.signal()
+            rotationGroup.leave()
+        }
         guard finished.wait(timeout: .now() + 5) == .success else {
             throw captureErrorFactory("The multi-camera segment writer took longer than 5 seconds to finish.")
         }
@@ -1569,14 +1654,22 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 ?? captureErrorFactory("The multi-camera segment writer did not complete.")
         }
 
-        let next = try makeVideoSegmentWriter(
-            side: side,
-            outputURL: outputURL,
-            format: sampleFormat,
-            profile: nextProfile,
-            audioFormat: audioFormat,
-            startTime: timestamp
-        )
+        let next: (writer: AVAssetWriter, input: AVAssetWriterInput,
+                   adaptor: AVAssetWriterInputPixelBufferAdaptor?, audioInput: AVAssetWriterInput?)
+        do {
+            next = try makeVideoSegmentWriter(
+                side: side,
+                outputURL: outputURL,
+                format: sampleFormat,
+                profile: nextProfile,
+                audioFormat: audioFormat,
+                startTime: timestamp
+            )
+        } catch {
+            // The finished segment stays in the side's list; a half-made next segment is not kept.
+            try? FileManager.default.removeItem(at: outputURL)
+            throw error
+        }
         lock.lock()
         switch side {
         case .front:
@@ -1721,25 +1814,35 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         return (writer, input, adaptor, audioInput)
     }
 
-    private func makeDownscaledPixelBuffer(
+    /// REVMC1116 (#4): the scaled copy is taken from the adaptor's pool (recycled IOSurfaces, no
+    /// per-frame allocation). Only before the writer has made its pool is a buffer created directly.
+    func makeDownscaledPixelBuffer(
         from source: CVPixelBuffer,
         width: Int,
-        height: Int
+        height: Int,
+        pool: CVPixelBufferPool?
     ) -> CVPixelBuffer? {
         guard width > 0, height > 0 else { return nil }
         var destination: CVPixelBuffer?
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCVPixelFormatType_32BGRA,
-            [
-                kCVPixelBufferIOSurfacePropertiesKey as String: [:],
-                kCVPixelBufferMetalCompatibilityKey as String: true
-            ] as CFDictionary,
-            &destination
-        )
-        guard status == kCVReturnSuccess, let destination else { return nil }
+        let status: CVReturn
+        if let pool {
+            status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &destination)
+        } else {
+            status = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                kCVPixelFormatType_32BGRA,
+                [
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+                    kCVPixelBufferMetalCompatibilityKey as String: true
+                ] as CFDictionary,
+                &destination
+            )
+        }
+        guard status == kCVReturnSuccess, let destination,
+              CVPixelBufferGetWidth(destination) == width,
+              CVPixelBufferGetHeight(destination) == height else { return nil }
         segmentRenderContext.render(CIImage(cvPixelBuffer: source), to: destination)
         return destination
     }
