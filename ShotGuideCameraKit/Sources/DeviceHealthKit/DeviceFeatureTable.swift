@@ -34,8 +34,9 @@ public struct DeviceFeatures: Equatable, Sendable {
     /// of asking "Finish?" (FINISH1105). On only where the encoder headroom was measured or is the same hardware.
     public var finishesMultiCameraWithoutAsking = false
 
-    /// REALTIME1116 (user: build it, measure it on iPhone 11 Pro, keep it off until the numbers are in): Voice Clear
-    /// isolates the voice while the take records instead of after Stop. Off on every model.
+    /// REALTIME1116: Voice Clear isolates the voice while the take records instead of after Stop. On every iPhone in
+    /// this table and every newer one (all A13 or later; user decision 2026-11-17). iPhone 11 Pro: stop to saved
+    /// 6.1-7.4 s -> 1.4-2.7 s, voice work about 24% of the audio's length, no silenced buffer, no extra video drops.
     public var isolatesVoiceLive = false
 
     public func allowsLiveLUT(frameRate: Double, hasGlow: Bool = false) -> Bool {
@@ -104,7 +105,9 @@ public enum DeviceFeatureTable {
     static let unlistedPhone = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: false, evidence: .unmeasured)
 
     public static func features(machineIdentifier: String) -> DeviceFeatures {
-        if let listed = rows.first(where: { $0.models.contains(machineIdentifier) }) { return listed.features }
-        return machineIdentifier.hasPrefix("iPhone") ? unlistedPhone : .off
+        var features = rows.first(where: { $0.models.contains(machineIdentifier) })?.features
+            ?? (machineIdentifier.hasPrefix("iPhone") ? unlistedPhone : .off)
+        features.isolatesVoiceLive = machineIdentifier.hasPrefix("iPhone")   // REALTIME1116: A13 and later
+        return features
     }
 }

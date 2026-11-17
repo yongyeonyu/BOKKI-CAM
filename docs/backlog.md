@@ -475,7 +475,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 
 - [CORRUPT1105] 실시간 LUT NaN 수정: iPhone 11 ISO 3074 수동 노출 5개 LUT 통과. iPhone 18 어두운 장면, 기기 적용 ISO 로그 확인 남음. 기록: `docs/verification/LITE1103-IP11-BENCH.md`.
 - [REALTIME1116] Multi Camera fps 사유가 두 번씩 남음(`front_frame_rate_fallback` 중복, `negotiated.fallbackReasons`와 다시 추가하는 검사). 기능 영향 없음.
-- [REALTIME1116] 실시간 Voice Clear를 켤 기종 결정 [손]. iPhone 18은 측정하지 않음. 음성 싱크를 직접 촬영으로 귀로 확인 [손].
+- [REALTIME1116] 실시간 Voice Clear(모든 iPhone에서 켬): 음성 싱크를 직접 촬영으로 귀로 확인 [손], iPhone 18·12~17 측정 [18].
 - [REALTIME1116] Video HUD 버튼·지도 표시 직접 촬영 확인, iPhone 18 Video HUD 측정 [18][손].
 - [REALTIME1116] iPhone 18 사진 앱의 측정 영상(약 36 GB, 11/16 21:09~21:44) 삭제 [손](사용자가 직접 삭제하기로 함).
 - [FINISH1105] 질문 창과 진행 화면 직접 조작 확인, 합성본 화면 확인 [손]. iPhone 18 대기열의 측정 촬영 항목 정리. Dual Aspect + Berlin 저장 56.6초 원인. 기록: `docs/verification/LITE1103-IP11-BENCH.md`.

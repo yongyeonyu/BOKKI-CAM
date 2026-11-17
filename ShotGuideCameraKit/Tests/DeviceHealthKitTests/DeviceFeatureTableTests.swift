@@ -44,8 +44,11 @@ final class DeviceFeatureTableTests: XCTestCase {
         }
     }
 
-    func testREALTIME1116LiveVoiceClearIsOffEverywhere() {
-        for model in ["iPhone12,3", "iPhone12,8", "iPhone15,4", "iPhone19,2", "iPhone19,7", "iPad16,4", ""] {
+    func testREALTIME1116LiveVoiceClearOnEveryA13OrLaterIPhone() {
+        for model in ["iPhone12,1", "iPhone12,3", "iPhone12,8", "iPhone15,4", "iPhone19,2", "iPhone19,7", "iPhone99,1"] {
+            XCTAssertTrue(DeviceFeatureTable.features(machineIdentifier: model).isolatesVoiceLive, model)
+        }
+        for model in ["iPad16,4", ""] {
             XCTAssertFalse(DeviceFeatureTable.features(machineIdentifier: model).isolatesVoiceLive, model)
         }
     }
