@@ -339,6 +339,8 @@ extension CameraControlsView {
         modePickerHorizontalDrag = 0
         modePickerLastTranslation = .zero
         modePickerLastPredictedEndTranslation = .zero
+        // REVIEW1117-UI: without a commit or onEnded nothing else clears this, and every bottom button stays dead.
+        clearModePickerDragOccurrence()
     }
 
     private func handleModePickerTap(_ candidate: CameraMode) {
@@ -586,6 +588,7 @@ extension CameraControlsView {
                                 .background(.black.opacity(0.42), in: Circle())
                         }
                         .accessibilityLabel(isRecordingPaused ? cameraUIString("camera.recording.resume") : cameraUIString("camera.recording.pause"))
+                        .accessibilityIdentifier("shotguide.camera.recording.pauseResume")
                     }
 
                     Spacer(minLength: 0)

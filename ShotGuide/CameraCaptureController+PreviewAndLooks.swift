@@ -1277,6 +1277,8 @@ extension CameraCaptureController {
 
     func resumePreview() {
         guard screenRecordingRecovery == nil else { return }
+        // REVIEW1117-UI: a Finish Now encode keeps the camera off until it ends; start() runs afterwards.
+        guard !isFinishingTake else { return }
         beginDeviceOrientationNotifications()
         endRecordingFinalizationBackgroundTask()
         endSensorShutdownBackgroundTask()

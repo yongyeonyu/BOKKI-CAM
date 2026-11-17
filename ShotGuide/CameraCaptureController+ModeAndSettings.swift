@@ -488,6 +488,7 @@ extension CameraCaptureController {
         // ACTEXCL1101 (user): Action mode never runs together with Horizon Lock or a LUT. The
         // switch just turned on wins and the other is turned off, with a notice.
         var updated = updated
+        var clearsLUTForAction = false
         // HWGATE1105: a saved Horizon choice does not carry into Multi Camera where the phone cannot hold 30 fps with it.
         if updated.usesMultiCamSession, !LiveLUTPolicy.allowsMultiCamHorizon { updated.horizonLockMode = .off }
         if VideoModeStabilizationPolicy.supportsUserChoice(for: updated.mode),
@@ -503,9 +504,7 @@ extension CameraCaptureController {
                     publishDiagnosticsStatus("Action mode turned off — it can't run with Horizon Lock.")
                 }
             }
-            if actionJustOn, updated.effectiveVideoStabilizationIntent == .action, lutIsActive {
-                clearLUTForActionMode()
-            }
+            clearsLUTForAction = actionJustOn && updated.effectiveVideoStabilizationIntent == .action && lutIsActive
         }
         if case .unsupported(let reason) = VideoCombinationFormatPolicy.actionHorizonLockStatus(for: updated) {
             publishDiagnosticsStatus(reason)
@@ -514,6 +513,8 @@ extension CameraCaptureController {
         let selectMaximum = !restoringModePreferences
             && VideoCombinationFormatPolicy.shouldSelectMaximum(previous: settings, updated: updated)
         guard !isRecording || !selectMaximum else { return }
+        // REVIEW1117-UI: the look is turned off only once Action is going to be applied, not before a refusal above.
+        if clearsLUTForAction { clearLUTForActionMode() }
         if updated.mode == .video, updated.horizonLockMode.isEnabled,
            !settings.horizonLockMode.isEnabled || updated.videoCaptureFraming != settings.videoCaptureFraming {
             requestedHorizonActivationOrientation = Self.cameraInterfaceOrientation(from: physicalDeviceOrientation)

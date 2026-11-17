@@ -522,7 +522,8 @@ extension GuideEditorView {
             updatedSettings.overlayShowsGrid = false
         }
         camera.applySettings(updatedSettings)
-        refreshActiveOverlayPhoto(for: slot)
+        // REVIEW1117-UI: Show off keeps the old active slot; its photo must stay, not the saved slot's.
+        refreshActiveOverlayPhoto()
         editingOverlayGridSlot = nil
         editingOverlayPhoto = nil
         CameraDiagnostics.shared.record("overlay_grid_saved", fields: [
@@ -978,6 +979,7 @@ extension GuideEditorView {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(.top, 58)
             .accessibilityHint(cameraUIString("camera.recovery.hint"))
+            .accessibilityIdentifier("shotguide.camera.recovery.retryMode")
         }
     }
 
@@ -1137,6 +1139,7 @@ extension GuideEditorView {
                     if let onReturnToPhoto {
                         Button(cameraUIString("camera.action.returnToPhoto"), action: onReturnToPhoto)
                             .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("shotguide.camera.access.returnToPhoto")
                     }
                     if let onRetry {
                         Button(cameraUIString("camera.action.retry"), action: onRetry)

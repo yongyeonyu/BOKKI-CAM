@@ -586,6 +586,7 @@ extension CameraControlsView {
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel(lightAccessibilityLabel)
+            .accessibilityIdentifier("shotguide.camera.flash")
             .bokkiControlStatus(lightStatus)
 
             // 2. Aperture (Cinematic = hardware simulated aperture; other modes =
@@ -605,6 +606,7 @@ extension CameraControlsView {
                         .rotationEffect(.degrees(contentRotationDegrees))
                 }
                 .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
+                .accessibilityIdentifier("shotguide.camera.livePhoto")
                 .bokkiControlStatus(livePhotoStatus)
             }
 
@@ -789,6 +791,7 @@ extension CameraControlsView {
                     compactToggle(title: "Use Calibration", symbol: "eyedropper.halffull", isOn: Binding(
                         get: { calibrationEnabled },
                         set: { calibrationEnabled = $0; CameraCalibrationStore.shared.isEnabled = $0 }))
+                        .disabled(isRecording)
                         .accessibilityIdentifier("shotguide.camera.calibration.enabled")
                 }
                 panelSection("Video", enabled: mode.requiresVideoRecording,
@@ -897,7 +900,13 @@ extension CameraControlsView {
         } action: { frame in
             onLensStripFrameChanged?(frame)
         }
-        .disabled(isRecording)
+        // REVIEW1117-UI: during a take only presets that would switch the physical lens are locked (per button above);
+        // the whole strip is locked only when every preset is. (Removing this modifier outright crashed SwiftUI in
+        // bottomControls on device, so the modifier stays.)
+        .disabled(isRecording && lensStripPresets.allSatisfy { preset in
+            LensStripPolicy.presetIsLockedWhileRecording(
+                preset.factor, mode: mode, currentLensID: settings.lensID, lenses: sideStripLenses)
+        })
     }
 
     // RESROW1003: center the combined content, with resolution to the right of
@@ -981,6 +990,7 @@ extension CameraControlsView {
             .frame(maxWidth: .infinity, alignment: .leading)
             .disabled(isRecording)
             VStack(spacing: 10) {
+                // REVIEW1117-UI: a processing change during a take is saved but never applied to it.
                 // UIPAN1018A: one full-width row per setting; three side-by-side tiles truncated.
                 VStack(spacing: 10) {
                     VStack(spacing: 10) {
@@ -1035,6 +1045,7 @@ extension CameraControlsView {
                     }
                 }
             }
+            .disabled(isRecording)
         }
     }
 
