@@ -113,7 +113,12 @@ final class HorizonLockTests: XCTestCase {
         let frame = try XCTUnwrap(processor.process(try makePatternSample(
             width: 160, height: 120,
             timestamp: CMTime(seconds: 1.05, preferredTimescale: 600))))
-        XCTAssertEqual(frame.transform.rotationDegrees, 9, accuracy: 0.001)
+        // HZSYNC1117: the roll is read where the middle of the picture was exposed, a little after the
+        // presentation time (no exposure attached here, first frame: half the estimated readout).
+        let captureOffset = HorizonLockCaptureTiming.centerCaptureOffsetSeconds(
+            exposureSeconds: nil, frameIntervalSeconds: nil)
+        XCTAssertGreaterThan(captureOffset, 0)
+        XCTAssertEqual(frame.transform.rotationDegrees, 9 + 18 * captureOffset / 0.1, accuracy: 0.001)
         XCTAssertEqual(frame.transform.presentationTimestamp, 1.05, accuracy: 0.000001)
         // A historical clock offset must not select a much older angle or drop a frame.
         let offsetFrame = try XCTUnwrap(processor.process(try makePatternSample(

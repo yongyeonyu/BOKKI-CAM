@@ -63,8 +63,8 @@ public final class HorizonLockMotionTimeline: @unchecked Sendable {
                 $0.x.isFinite && $0.y.isFinite && $0.z.isFinite ? $0 : nil
             }
         ))
-        if entries.count > 256 {
-            entries.removeFirst(entries.count - 256)
+        if entries.count > Self.capacity {
+            entries.removeFirst(entries.count - Self.capacity)
         }
     }
 
@@ -135,6 +135,39 @@ public final class HorizonLockMotionTimeline: @unchecked Sendable {
         let fraction = min(1, max(0, (timestamp - lower.timestamp) / duration))
         return lower.unwrappedRoll + (upper.unwrappedRoll - lower.unwrappedRoll) * fraction
     }
+
+    /// HZSYNC1117: the roll at a frame's capture time. Inside the history it interpolates; past the newest
+    /// sample (the sample for that instant has not been delivered yet) it continues the newest two samples'
+    /// slope for at most `forwardExtrapolationSeconds` instead of holding the newest value, so a fast turn is
+    /// not corrected late by one sample interval. Before the oldest sample it returns nil.
+    public func capturedRoll(
+        at timestamp: Double,
+        forwardExtrapolationSeconds: Double
+    ) -> (roll: Double, extrapolatedSeconds: Double)? {
+        guard timestamp.isFinite, forwardExtrapolationSeconds >= 0 else { return nil }
+        let tail: (previous: Entry?, last: Entry)? = lock.withLock {
+            guard let last = entries.last else { return nil }
+            return (entries.count > 1 ? entries[entries.count - 2] : nil, last)
+        }
+        guard let tail else { return nil }
+        guard timestamp > tail.last.timestamp else {
+            return rollRadians(at: timestamp, maximumExtrapolationSeconds: 0).map { ($0, 0) }
+        }
+        let ahead = timestamp - tail.last.timestamp
+        guard ahead <= forwardExtrapolationSeconds else { return nil }
+        guard let previous = tail.previous else { return (tail.last.unwrappedRoll, ahead) }
+        let interval = tail.last.timestamp - previous.timestamp
+        // A gap longer than a few sample intervals is not a slope; hold the newest value.
+        guard interval > 0, interval <= Self.maximumSlopeIntervalSeconds else {
+            return (tail.last.unwrappedRoll, ahead)
+        }
+        let slope = (tail.last.unwrappedRoll - previous.unwrappedRoll) / interval
+        return (tail.last.unwrappedRoll + slope * ahead, ahead)
+    }
+
+    static let maximumSlopeIntervalSeconds = 0.05
+    /// HZSYNC1117: about 5 s at 120 Hz, so the sync estimator can search ±80 ms around a 3 s window.
+    static let capacity = 640
 
     private static func shortestAngle(_ radians: Double) -> Double {
         var value = radians.truncatingRemainder(dividingBy: 2 * .pi)

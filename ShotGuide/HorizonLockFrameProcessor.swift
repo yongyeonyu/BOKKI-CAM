@@ -3,6 +3,7 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import ImageIO
 import Metal
 import CameraCore
 import SensorEngine
@@ -106,6 +107,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private let shakeCropScale: Double
     private let motionSource: HorizonLockMotionSource
     private let timeline = HorizonLockMotionTimeline()
+    /// HZSYNC1117: measures the frame-to-motion delay from the picture itself (single camera only).
+    private let syncMonitor: HorizonLockSyncMonitor?
     private let context: CIContext
     /// Direct Metal replacement for the Core Image render. Opt-in, and nil on
     /// devices or formats it cannot serve, in which case Core Image is used.
@@ -143,6 +146,13 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     /// turn so a divergence between the two is visible in the diagnostics.
     private var lastMeasuredRollDegrees: Double?
     private var lastMotionAlignment = "unavailable"
+    /// HZSYNC1117: the previous frame's host time (for the frame interval) and the last capture-time
+    /// offset and forward extrapolation used, recorded in the frame metrics.
+    private var previousFrameHostTimestamp: Double?
+    private var loggedAttachmentKeys = false
+    private var lastCaptureOffsetSeconds = 0.0
+    private var lastExposureSeconds: Double?
+    private var lastRollExtrapolatedSeconds = 0.0
     private var orientationEffectiveHostTimestamp: Double?
     private var motionReferenceEffectiveHostTimestamp: Double?
     private var staleMotionStartHostTimestamp: Double?
@@ -167,7 +177,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         responsiveness: HorizonLockResponsiveness = .medium,
         translationEnabled: Bool = true,
         rollEnabled: Bool? = nil,
-        shakeCropScale: Double = 1.0
+        shakeCropScale: Double = 1.0,
+        measuresSync: Bool = false
     ) {
         self.mode = mode
         self.fixedCropMaximumDegrees = fixedCropMaximumDegrees
@@ -180,6 +191,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // can force it off (roll-disabled, translation-only) while still using
         // a lock360 mode to obtain the crop margin the translation needs.
         self.rollEnabled = rollEnabled ?? mode.isEnabled
+        let timeline = self.timeline
+        self.syncMonitor = measuresSync && (rollEnabled ?? mode.isEnabled)
+            && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+            ? HorizonLockSyncMonitor { timeline.rollRadians(at: $0, maximumExtrapolationSeconds: 0) }
+            : nil
         // Use prefetched source if available, otherwise create a new one
         if let source = motionSource {
             self.motionSource = source
@@ -419,6 +435,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             lastMeasuredRollDegrees = nil
             motionReferenceEffectiveHostTimestamp = nil
             staleMotionStartHostTimestamp = nil
+            previousFrameHostTimestamp = nil
+            loggedAttachmentKeys = false
+            syncMonitor?.reset()
             previousOrientation = nil
             orientationEffectiveHostTimestamp = nil
             formatDescription = nil
@@ -460,6 +479,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     }
 
     func stop() {
+        if let syncMonitor, syncMonitor.report(final: true)["measurements"] != "0" {
+            CameraDiagnostics.shared.record("horizon_sync_report", fields: syncMonitor.report(final: true))
+        }
         motionSource.stop()
         publishReadiness(.stopped)
     }
@@ -598,17 +620,50 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         // not make a stopped Core Motion stream look live forever. Callback
         // delivery uptime is independent of the camera PTS/Core Motion clock
         // offset, so it is the freshness source for this fast path.
+        // HZSYNC1117: read the roll at the moment the middle of the picture was exposed, not at the
+        // presentation time (exposure start), and continue the newest samples' slope when that moment is
+        // a little past the newest sample.
+        let exposureSeconds = Self.exposureSeconds(of: sampleBuffer)
+        if lock.withLock({ () -> Bool in defer { loggedAttachmentKeys = true }; return !loggedAttachmentKeys }) {
+            CameraDiagnostics.shared.record("horizon_sync_frame_attachments", fields: [
+                "keys": Self.attachmentKeys(of: sampleBuffer),
+                "exposure_ms": exposureSeconds.map { String($0 * 1000) } ?? "none",
+                "pixel_format": String(CVPixelBufferGetPixelFormatType(source)),
+                "sync_monitor": String(syncMonitor != nil)
+            ])
+        }
+        let captureOffset = lock.withLock { () -> Double in
+            let interval = previousFrameHostTimestamp.map { frameHostTimestamp - $0 }
+            previousFrameHostTimestamp = frameHostTimestamp
+            let offset = HorizonLockCaptureTiming.centerCaptureOffsetSeconds(
+                exposureSeconds: exposureSeconds,
+                frameIntervalSeconds: interval,
+                measuredBaseOffsetSeconds: syncMonitor?.baseOffsetSeconds
+            )
+            lastCaptureOffsetSeconds = offset
+            lastExposureSeconds = exposureSeconds
+            return offset
+        }
+        let captureHostTimestamp = frameHostTimestamp + captureOffset
         let measuredRoll: Double?
         if latestSampleIsFresh {
-            let alignedRoll: Double?
-            if let latest, abs(latest.timestamp - frameHostTimestamp) <= Self.maximumMotionExtrapolationSeconds {
-                alignedRoll = timeline.rollRadians(at: frameHostTimestamp, maximumExtrapolationSeconds: 0)
+            let captured: (roll: Double, extrapolatedSeconds: Double)?
+            if let latest, abs(latest.timestamp - captureHostTimestamp) <= Self.maximumMotionExtrapolationSeconds {
+                captured = timeline.capturedRoll(
+                    at: captureHostTimestamp,
+                    forwardExtrapolationSeconds: HorizonLockCaptureTiming.forwardExtrapolationSeconds
+                )
             } else {
-                alignedRoll = nil
+                captured = nil
             }
-            measuredRoll = alignedRoll ?? latest?.roll
+            measuredRoll = captured?.roll ?? latest?.roll
             lock.withLock {
-                lastMotionAlignment = alignedRoll == nil ? "latest_clock_fallback" : "frame_timestamp"
+                lastRollExtrapolatedSeconds = captured?.extrapolatedSeconds ?? 0
+                switch captured?.extrapolatedSeconds {
+                case nil: lastMotionAlignment = "latest_clock_fallback"
+                case let ahead? where ahead > 0: lastMotionAlignment = "capture_time_extrapolated"
+                default: lastMotionAlignment = "capture_time"
+                }
             }
         } else if latest == nil {
             measuredRoll = timeline.rollRadians(
@@ -697,6 +752,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             )
         }
         lock.unlock()
+        syncMonitor?.submit(
+            source, hostTime: frameHostTimestamp,
+            exposureSeconds: exposureSeconds ?? 0, appliedRoll: measuredRoll
+        )
         // When translation stabilization is on, ensure the crop is at least the
         // shake strength's crop (5% / 10% / 15%). If roll is also on and needs a
         // larger crop, the larger one wins — one composed crop serves both.
@@ -803,6 +862,10 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 "host_timestamp": String(transform.hostTimestamp),
                 "motion_timestamp": latestMotionSample.map { String($0.hostTimestamp) } ?? "none",
                 "motion_alignment": lastMotionAlignment,
+                "capture_offset_ms": String(lastCaptureOffsetSeconds * 1000),
+                "exposure_ms": lastExposureSeconds.map { String($0 * 1000) } ?? "none",
+                "roll_extrapolated_ms": String(lastRollExtrapolatedSeconds * 1000),
+                "sync_base_ms": syncMonitor?.baseOffsetSeconds.map { String($0 * 1000) } ?? "estimated",
                 "motion_roll": latestMotionSample.map { String($0.rollRadians) } ?? "none",
                 "gravity": gravityText,
                 "rotation_degrees": String(transform.rotationDegrees),
@@ -1296,6 +1359,35 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             return readinessObserver
         }
         observer?(state)
+    }
+
+    /// The frame's exposure time from its Exif attachment, or nil when the camera did not attach one.
+    static func exposureSeconds(of sampleBuffer: CMSampleBuffer) -> Double? {
+        let exif = CMGetAttachment(sampleBuffer, key: kCGImagePropertyExifDictionary, attachmentModeOut: nil)
+            as? [String: Any]
+        let metadata = CMGetAttachment(sampleBuffer, key: "MetadataDictionary" as CFString, attachmentModeOut: nil)
+            as? [String: Any]
+        let value = exif?[kCGImagePropertyExifExposureTime as String] ?? metadata?["ExposureTime"]
+        guard let seconds = (value as? NSNumber)?.doubleValue, seconds.isFinite, seconds > 0 else { return nil }
+        return seconds
+    }
+
+    /// The attachment keys a camera frame carries, recorded once per start to see where exposure lives.
+    static func attachmentKeys(of sampleBuffer: CMSampleBuffer) -> String {
+        var keys: [String] = []
+        if let all = CMCopyDictionaryOfAttachments(allocator: nil, target: sampleBuffer,
+                                                   attachmentMode: kCMAttachmentMode_ShouldPropagate) as? [String: Any] {
+            keys += all.keys.map { "propagate:\($0)" }
+        }
+        if let all = CMCopyDictionaryOfAttachments(allocator: nil, target: sampleBuffer,
+                                                   attachmentMode: kCMAttachmentMode_ShouldNotPropagate) as? [String: Any] {
+            keys += all.keys.map { "local:\($0)" }
+        }
+        if let metadata = CMGetAttachment(sampleBuffer, key: "MetadataDictionary" as CFString, attachmentModeOut: nil)
+            as? [String: Any] {
+            keys += metadata.keys.prefix(40).map { "metadata:\($0)" }
+        }
+        return keys.sorted().joined(separator: ",")
     }
 
     private func hostTimestamp(for presentationTime: CMTime) -> Double? {

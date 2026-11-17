@@ -454,7 +454,8 @@ extension CameraCaptureService {
                 responsiveness: settings.horizonLockResponsiveness,
                 translationEnabled: shakeOn,
                 rollEnabled: rollOn,
-                shakeCropScale: shakeCropScale
+                shakeCropScale: shakeCropScale,
+                measuresSync: true
             )
             created.setOrientation(
                 baseRotationDegrees: horizonFrameBaseRotationDegrees,
