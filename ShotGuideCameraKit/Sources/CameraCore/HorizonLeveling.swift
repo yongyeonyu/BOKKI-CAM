@@ -31,10 +31,14 @@ public enum HorizonLeveling {
         let center = CGPoint(x: w / 2, y: h / 2)
         // FIX26-1028 (#14): the picture is rotated by the whole roll, so the crop must cover
         // the whole roll too; the old 30° clamp and 2° band both left uncovered corners.
-        let excess = max(abs(rollRadians), abs(fixedCropRadians ?? 0))
-        let scale = CGFloat(boundingScale(
-            width: Double(width), height: Double(height), radians: excess
-        ))
+        // HZFULL1117: a fixed angle covers every tilt up to it, which past the frame's diagonal is
+        // more than the bounding scale at the angle itself.
+        let rollScale = boundingScale(width: Double(width), height: Double(height), radians: rollRadians)
+        let fixedScale = fixedCropRadians.map {
+            HorizonLockGeometry.fixedCropScale(width: width, height: height,
+                                               maximumCorrectionDegrees: $0 * 180 / .pi)
+        } ?? 1
+        let scale = CGFloat(max(rollScale, fixedScale))
         return CGRect(x: center.x - (w / scale) / 2,
                       y: center.y - (h / scale) / 2,
                       width: w / scale, height: h / scale).integral
@@ -143,11 +147,14 @@ public enum HorizonFixedCropAngle: Int, CaseIterable, Codable, Sendable, Identif
     case degrees15 = 15
     case degrees20 = 20
     case degrees30 = 30
+    /// HZFULL1117: sized for every tilt, so a hard shake past 30° stays level at one fixed zoom. The
+    /// crop stops growing past the frame's diagonal angle (4:3 → 1.67×), only ~8% per side under ±30°.
+    case full = 180
 
     public static let `default`: HorizonFixedCropAngle = .degrees15
     public var id: Int { rawValue }
     public var radians: Double { Double(rawValue) * .pi / 180 }
-    public var title: String { "±\(rawValue)°" }
+    public var title: String { self == .full ? "Full" : "±\(rawValue)°" }
 
     /// Output size of a `width`×`height` raster cropped for this angle.
     public func outputDimensions(width: Int, height: Int) -> CGSize {

@@ -21,6 +21,7 @@ import SingleCameraModeRuntime
 import StillModes
 import enum CameraCore.CameraMode
 import enum CameraCore.HorizonLockMode
+import enum CameraCore.HorizonFixedCropAngle
 import enum CameraCore.CameraPhysicalOrientation
 import struct CameraCore.CaptureGeneration
 import struct CameraCore.CaptureGraphPlan
@@ -1177,6 +1178,13 @@ final class CameraCaptureController {
             }
             if launchArguments.contains("-camera.video.dual.back.frameRate") {
                 settings.dualBackFrameRate = UserDefaults.standard.double(forKey: "camera.video.dual.back.frameRate")
+            }
+            // HZFULL1117: the device probe records with a chosen leveling angle (e.g. 180 = Full).
+            // An argument value is a string, so it is read with `integer(forKey:)`, not `as? Int`.
+            if launchArguments.contains("-camera.horizon.fixedCropAngle"),
+               let angle = HorizonFixedCropAngle(
+                    rawValue: UserDefaults.standard.integer(forKey: "camera.horizon.fixedCropAngle")) {
+                settings.horizonFixedCropAngle = angle
             }
         }
         #endif
