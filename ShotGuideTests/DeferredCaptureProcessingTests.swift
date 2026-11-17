@@ -93,6 +93,26 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         XCTAssertTrue(stored.photoIdentifiers.isEmpty)
     }
 
+    // REVIEW1117-SAVE Q3: a saved original or final the user later deleted in Photos is done, not pending; it must
+    // not be saved again at every launch (PHOTODEL1116 does the same for photos).
+    func testREVIEW1117VideoDeletedInPhotosIsNotSavedAgain() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("REVIEW1117-video-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source.mov")
+        try Data("a recorded take".utf8).write(to: source)
+        let job = DeferredCaptureJob(
+            directory: directory, originalVideoURLs: [source], storagePolicy: .originalAndProcessed,
+            photoIdentifiers: [source.path: "deleted-by-user"]
+        )
+        await DeferredCaptureProcessing.shared.setAssetExistsOverride { _ in false }
+        defer { Task { await DeferredCaptureProcessing.shared.setAssetExistsOverride(nil) } }
+        let updates = try await DeferredCaptureProcessing.shared.saveArtifacts(
+            [source], kind: .video, job: job, naming: .original)
+        XCTAssertEqual(updates[source.path], "deleted-by-user")
+    }
+
     func testLUTFST1011FinalOnlyWithoutRenderableLUTCannotPublishRawSource() async throws {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true

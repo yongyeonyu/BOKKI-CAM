@@ -89,6 +89,9 @@ actor DeferredCaptureProcessing {
     }
     var completedReadbacks = CaptureCompletionCache<UUID, CompletedReadback>(capacity: 32)
     var isBusy = false
+    /// Tests only: answers "does Photos still have this identifier" without a library.
+    var assetExistsOverride: (@Sendable (String) -> Bool)?
+    func setAssetExistsOverride(_ probe: (@Sendable (String) -> Bool)?) { assetExistsOverride = probe }
     var originalSaveTasks: [UUID: Task<[String], Error>] = [:]
     var priorityQueueJobs: Set<UUID> = []
     var activeQueueJob: UUID?
