@@ -791,6 +791,7 @@ extension CameraControlsView {
                     compactToggle(title: "Use Calibration", symbol: "eyedropper.halffull", isOn: Binding(
                         get: { calibrationEnabled },
                         set: { calibrationEnabled = $0; CameraCalibrationStore.shared.isEnabled = $0 }))
+                        .disabled(isRecording)
                         .accessibilityIdentifier("shotguide.camera.calibration.enabled")
                 }
                 panelSection("Video", enabled: mode.requiresVideoRecording,
@@ -899,7 +900,7 @@ extension CameraControlsView {
         } action: { frame in
             onLensStripFrameChanged?(frame)
         }
-        .disabled(isRecording)
+        // REVIEW1117-UI: no blanket lock here; each preset is locked only when it would switch the physical lens.
     }
 
     // RESROW1003: center the combined content, with resolution to the right of
@@ -983,6 +984,7 @@ extension CameraControlsView {
             .frame(maxWidth: .infinity, alignment: .leading)
             .disabled(isRecording)
             VStack(spacing: 10) {
+                // REVIEW1117-UI: a processing change during a take is saved but never applied to it.
                 // UIPAN1018A: one full-width row per setting; three side-by-side tiles truncated.
                 VStack(spacing: 10) {
                     VStack(spacing: 10) {
@@ -1037,6 +1039,7 @@ extension CameraControlsView {
                     }
                 }
             }
+            .disabled(isRecording)
         }
     }
 
