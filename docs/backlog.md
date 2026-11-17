@@ -201,7 +201,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] W1 S2 시작: 선택한 LUT만 파싱(시작 때 큐브 30개 28 MB를 텍스트로 전부 파싱, iPhone 11 필터 준비 약 2.1초), 이진 캐시 여부 측정, Metal 커널(첫 사용 때 소스 컴파일)·서비스 생성을 첫 프레임 뒤로. `CameraLUTPresets`는 공용 엔진이라 Filter 빌드도 확인(ENGSHARE1102).
 - [ ] W1 S3 화면 분리: `GuideEditorView`가 컨트롤러 속성 약 230개를 읽어 4~10 Hz 값 때문에 통째로 다시 계산될 가능성(추정), `CameraControlsView` 입력 62개. 녹화 시간·파형·수평계만 다시 그리도록 작은 뷰로. 화면 모양은 그대로(UIMIN1017A).
 - [ ] W1 S4 정리: 아무도 import하지 않는 shim 패키지(11/1 기준 4개)와 미사용 `CameraEngineStateMachine` 확인 후 삭제, `CaptureEngine`(V2)을 W3에서 쓸지 지울지 보고.
-- [ ] W2 S5 프레임 경로(위험 가장 큼): Video 소프트웨어 미리보기의 프레임마다 전체 해상도 복사(4032×3024 약 18 MB) 제거, 스코프가 약 1.2만 점을 읽으려고 프레임 전체를 복사하는 것 제거, 얼굴 마스크 축소·재사용(11/5 결정 A5, 인물 분할 요청을 매 프레임 새로 만듦), Horizon·실시간 LUT의 `waitUntilCompleted`를 완료 콜백으로(Horizon 콜백 p95 9.75 ms, 끄면 0.125 ms).
+- [ ] W2 S5 프레임 경로(위험 가장 큼): Video 소프트웨어 미리보기의 프레임마다 전체 해상도 복사(4032×3024 약 18 MB) 제거, 스코프가 약 1.2만 점을 읽으려고 프레임 전체를 복사하는 것 제거, 얼굴 마스크 축소·재사용(11/5 결정 A5, 인물 분할 요청을 매 프레임 새로 만듦), Horizon·실시간 LUT의 `waitUntilCompleted`를 완료 콜백으로(Horizon 콜백 p95 9.75 ms, 끄면 0.125 ms; PERF1117 측정: LUT 켠 `LiveLUTMetalGrader` 대기 p50 16.9 ms가 녹화 중 가장 큰 병목).
 - [ ] W2 S6 GPU 자원: `CIContext`·커맨드 큐·픽셀 풀을 같은 설정끼리 합침(11/1 기준 `MTLCreateSystemDefaultDevice` 12곳, `CIContext(` 60곳). S5와 파일 담당을 먼저 정함.
 - [ ] W3 세션 소유자 교체: Photo → Video → Dual Aspect → Multi Photo → Multi Camera → Creator 순으로 옮기고 옮긴 모드의 옛 코드를 지움. 엔진 V2의 P3 `RecordingPipeline`·P4 멀티캠·P5 기본값 전환·미적용 설정(안정화·코덱·줌·수동 노출, `engine_v2_unapplied_settings`)과 겹침. 단일/멀티캠 중복(야간 감시: 단일 카메라는 취소 때 노출 한도를 복원하지 않음, 녹화본 확인 함수 2벌, writer 구성)도 여기서 합침.
 - [ ] W4 녹화기를 `MovieWriter` 하나로 합치고(11/1 기준 `AVAssetWriter` 12곳) 옛 경로 삭제, 전체 저장 매트릭스 재검증.
@@ -225,7 +225,7 @@ iPhone 18 4K30 PiP+HUD+Berlin 10분: 정지→전체 저장 271.8초 → 10.7초
 - [ ] 영상 프레임 색 측정 방법 정하기. Chart 도구는 사진 경로만 잽니다.
 - [ ] 4K 속도가 해상도에 비례하지 않는 원인, 발열을 맞춘 저장 시간 재측정 (ver/IP11NIGHT1101.md:83,85)
 - [ ] HDR gain map: 실제 HDR 사진의 LUT·16:9·Horizon 후 보존 [18] (test.md:13,18,30)
-- [ ] HDRCUBE1116 [18] 저녁 퇴근 후: 엔진이 큐브 단계에서 1.0 넘는 하이라이트와 sRGB 밖 색을 보존함(`72532cd`, 단위 테스트만 통과). ① 실제 HLG 영상·게인맵 사진에 서울 룩을 적용해 하이라이트가 눌리지 않는지 확인. ② 라이브 녹화 셰이더의 halation·bloom 1.0 클리핑 수정(세션 `local_5e91ea0c-7116-424d-b1b8-9b652e55f772`, 브랜치 `claude/upbeat-shannon-a5f396`, 미커밋·잠금 화면 때문에 HLG 실기기 A/B 녹화 대기)을 기기에서 확인한 뒤 커밋·머지. 기기 잠금 `/tmp/bokki-device-<UDID>.lock`을 잡고 `devicectl`로 실행.
+- [ ] HDRCUBE1116 [18] 저녁 퇴근 후: 엔진이 큐브 단계에서 1.0 넘는 하이라이트와 sRGB 밖 색을 보존함(`72532cd`, 단위 테스트만 통과). ① 실제 HLG 영상·게인맵 사진에 서울 룩을 적용해 하이라이트가 눌리지 않는지 확인. ② HDRGLOW1117(`9b09ad5`, 머지됨): 라이브 셰이더·지연 마감의 halation·bloom이 1.0 위 하이라이트를 유지함. iPhone 11 Pro 합성 HLG 프로브만 통과했으니 18 Pro Max에서 `-ShotGuideUITestLiveLUTParity`를 한 번 더 돌리고, HLG 녹화가 가능해지면(위 BT.709 항목) 실녹화로 재확인. 기기 잠금 `/tmp/bokki-device-<UDID>.lock`을 잡고 `devicectl`로 실행.
 - [ ] 파일 크기를 Apple 카메라와 비교, LUT final 센서 필드 재촬영 (test.md:13,30,43)
 - [ ] 센서 보정 실제 텅스텐·고ISO, 스탬프·얼굴 보정 실촬영 (test.md:38,45)
 - [ ] 도시 룩 실카메라·저장 영상 체감 (test.md:50,63,72,78,88,124,129,135,147,152)
