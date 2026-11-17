@@ -895,6 +895,28 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     /// A small H.264 movie, written with movie fragments like the capture writers.
+    // REVIEW1117-SAVE S3: Stop wrote the take marker, then moving the movie out of tmp failed (disk full). The folder
+    // holds only the marker; the movie is still in tmp and is adopted from there. The empty folder must not stay
+    // behind as an "unsaved" take for good, whatever reason its marker gives.
+    func testREVIEW1117MarkerOnlyFolderFromAnEarlierLaunchIsRemoved() async throws {
+        let (staging, tmp) = try Self.makeAUDIT1113AdoptionRoots()
+        defer { try? FileManager.default.removeItem(at: staging.deletingLastPathComponent()) }
+        var folders: [URL] = []
+        for reason in ["stopping", "preserved_after_failure", "adopted_from_tmp"] {
+            let take = staging.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: take, withIntermediateDirectories: true)
+            let marker = #"{"createdAt":"2026-11-16T10:00:00Z","files":["ShotGuide-A.mov"],"launchID":"earlier-launch","reason":"\#(reason)","version":1}"#
+            try Data(marker.utf8).write(to: take.appendingPathComponent(DeferredCaptureProcessing.takeMarkerName))
+            folders.append(take)
+        }
+        let plan = await DeferredCaptureProcessing.prepareOrphanAdoption(
+            .init(staging: staging, tmp: tmp, launchedAt: Date()))
+        XCTAssertTrue(plan.takes.isEmpty)
+        for take in folders {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: take.path), "\(take.lastPathComponent) stayed behind")
+        }
+    }
+
     // AUDIT1113 A2 (device regression): adoption inspection runs off the processing actor. With a slow inspector in
     // flight, the queue panel's snapshot still answers at once.
     func testAUDIT1113QueueSnapshotDoesNotWaitForAdoptionInspection() async throws {

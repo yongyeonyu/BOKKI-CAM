@@ -270,6 +270,21 @@ struct DualCaptureTake: Equatable, Sendable {
     var horizonLUTBakedLive = false
     /// MULTILUT1103: every frame of the live composite took the look while recording.
     var framesLUTBakedLive = false
+    /// REVIEW1117-SAVE Q1: at least one frame of a sensor file took the look while recording, though not every frame
+    /// did. Grading those files again would put the look twice on the frames already graded (single camera rule).
+    var framesLUTGradedAny = false
+}
+
+/// REVIEW1117-SAVE Q1: what a Multi Camera take's live look grading covered, from the two sides' frame counts.
+enum LiveLUTGradeCoverage {
+    /// Every frame of both sides took the look: the live composite is a final file.
+    static func isComplete(_ counts: [(graded: Int, missed: Int)]) -> Bool {
+        counts.count == 2 && counts.allSatisfy { $0.graded > 0 && $0.missed == 0 }
+    }
+    /// Any frame took the look: the sensor files must not be graded a second time.
+    static func gradedAny(_ counts: [(graded: Int, missed: Int)]) -> Bool {
+        counts.contains { $0.graded > 0 }
+    }
 }
 
 struct DualCaptureAudioOutputSource: Codable, Equatable, Sendable {

@@ -168,7 +168,7 @@ extension CameraCaptureController {
             audioPlan = take.audioRenderPlan
             commonStartSeconds = take.manifest.commonStartSeconds
             lutBakedLive = take.framesLUTBakedLive && take.realtimePiPVideoURL != nil
-            framesGradedLive = take.framesLUTBakedLive
+            framesGradedLive = take.framesLUTBakedLive || take.framesLUTGradedAny
             realtimeCompositionURL = take.realtimePiPVideoURL
             compositionVideoBitRate = take.compositionVideoBitRate
             realtimeCompositionHostStartSeconds = take.realtimePiPHostStartSeconds

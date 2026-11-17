@@ -167,8 +167,9 @@ extension DeferredCaptureProcessing {
             guard fileManager.fileExists(atPath: url.path) else {
                 throw ProcessingError.missingInput(url)
             }
-            if let identifier = job.photoIdentifiers[identity.path],
-               photoAssetExists(identifier) {
+            if let identifier = job.photoIdentifiers[identity.path] {
+                // REVIEW1117-SAVE Q3 (user, as PHOTODEL1116 for photos): an identifier this job recorded was saved;
+                // if Photos no longer has it the user deleted it there, so it is done and not saved again.
                 updates[identity.path] = identifier
                 continue
             }
@@ -288,7 +289,8 @@ extension DeferredCaptureProcessing {
     }
 
     func photoAssetExists(_ identifier: String) -> Bool {
-        PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count == 1
+        if let assetExistsOverride { return assetExistsOverride(identifier) }
+        return PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count == 1
     }
 
     private func persistPhotoUpdates(

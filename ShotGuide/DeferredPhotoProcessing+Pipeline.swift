@@ -496,6 +496,7 @@ extension DeferredPhotoProcessing {
                     "reason": reason
                 ])
                 try Self.persist(job, at: directory)
+                await publishOriginalForBlockedComposition(&job, at: directory)
                 return
             }
         } else if includeComposition, job.compositionRequest != nil,
@@ -504,6 +505,7 @@ extension DeferredPhotoProcessing {
             job.stage = .blocked
             job.failures["composition"] = Self.compositionBlockReason(for: take.plan)
             try Self.persist(job, at: directory)
+            await publishOriginalForBlockedComposition(&job, at: directory)
             return
         }
         let wantsLUT = Self.requestsLUT(configuration)
@@ -1075,6 +1077,9 @@ extension DeferredPhotoProcessing {
                 pairedFilename: Self.pairedVideoFilename(for: job)
             )
         }
+        // REVIEW1117-SAVE S1: an identifier Photos cannot read back is not a save. Left in place, a failed
+        // re-save below kept it, the count check advanced the stage, and the storage sweep deleted the take.
+        for key in unresolved { identifiers[key] = nil }
         if unresolved.isEmpty {
             if job.stage == .originalsPersisted {
                 job.stage = .originalsSaved
@@ -1421,6 +1426,19 @@ extension DeferredPhotoProcessing {
     func publishOriginalIfRetriesExhausted(_ job: inout DeferredPhotoJob, at directory: URL) async {
         guard job.stage == .blocked, job.saveToPhotos, !job.publishesOriginalsToPhotos,
               !autoRetryAttempts.canRetry(job.takeID) else { return }
+        await publishOriginalNow(&job, at: directory)
+    }
+
+    /// REVIEW1117-SAVE Q2 (user): a Merge that can never be made (not exact, over 50 ms) blocks the job before any lens
+    /// still is rendered. A final-only take with nothing in Photos yet has no other way to reach it, so its originals
+    /// are published. A take whose lens stills already went to Photos in the priority pass keeps them as its result.
+    func publishOriginalForBlockedComposition(_ job: inout DeferredPhotoJob, at directory: URL) async {
+        guard job.stage == .blocked, job.saveToPhotos, !job.publishesOriginalsToPhotos,
+              job.derivativePhotoLibraryIdentifiers.isEmpty, job.compositionPhotoLibraryIdentifiers.isEmpty else { return }
+        await publishOriginalNow(&job, at: directory)
+    }
+
+    private func publishOriginalNow(_ job: inout DeferredPhotoJob, at directory: URL) async {
         job.publishOriginalToPhotos = true
         do {
             _ = try await saveOriginals(&job, at: directory)

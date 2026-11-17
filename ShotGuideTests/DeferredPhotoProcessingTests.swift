@@ -1336,6 +1336,60 @@ final class DeferredPhotoProcessingTests: XCTestCase {
         XCTAssertEqual(after, before, "The failed enqueue must not leave a job directory")
     }
 
+    // REVIEW1117-SAVE S1: an original identifier Photos cannot read back (an older build's wrong mapping, or a
+    // migrated legacy entry) is not proof the take is in Photos. The storage sweep must keep a failed job's folder,
+    // and a failed re-save must not leave the stale identifier counting as saved.
+    @MainActor
+    func testREVIEW1117UnverifiedOriginalIdentifierNeverLetsTheSweepDeleteTheTake() async throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("REVIEW1117-sweep-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let calls = DeferredPhotoWriterCalls()
+        let writer = DeferredPhotoLibraryWriter(
+            authorization: { true },
+            createAssets: { items in
+                calls.created.append(items)
+                throw NSError(domain: "REVIEW1117", code: 1)   // e.g. the disk is full
+            },
+            readback: { identifier, _, _ in identifier != "wrong-asset" },
+            lookup: { _, _, _ in nil },
+            saved: { calls.saved.append($0) },
+            exists: { _ in true }   // the asset exists, but it is another take's
+        )
+        let store = DeferredPhotoJobStore(applicationSupportDirectory: support)
+        let processing = DeferredPhotoProcessing(jobStore: store, photoLibraryWriter: writer)
+        let takeID = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: try makeSyntheticJPEG(), mode: .photo),
+            lutCube: try makeChannelSwapLUT(identifier: "REVIEW1117"),
+            intensity: 1,
+            codec: .jpeg,
+            backgroundOnly: false,
+            metadataSnapshot: nil,
+            storagePolicy: .originalAndProcessed,
+            publishOriginalToPhotos: true
+        )
+        let directory = support.appendingPathComponent("ShotGuide/DeferredPhotos/\(takeID)", isDirectory: true)
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+        manifest["originalPhotoLibraryIdentifiers"] = ["original": "wrong-asset"]
+        try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL, options: .atomic)
+
+        // The re-save fails: the stale identifier must not stay, and the stage must not advance.
+        _ = await processing.savePendingOriginals()
+        XCTAssertFalse(calls.created.isEmpty, "The unreadable original is saved again")
+        manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+        XCTAssertNil((manifest["originalPhotoLibraryIdentifiers"] as? [String: String])?["original"])
+        XCTAssertNotEqual(manifest["stage"] as? String, "originalsSaved")
+
+        // A failed job whose only original identifier cannot be read back keeps its folder.
+        manifest["stage"] = "blocked"
+        manifest["originalPhotoLibraryIdentifiers"] = ["original": "wrong-asset"]
+        try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL, options: .atomic)
+        let removed = await processing.removeFinishedJobs()
+        XCTAssertEqual(removed, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manifestURL.path), "The take's only copy was deleted")
+    }
+
     private func removeJobDirectory(_ takeID: String) {
         guard let directory = try? jobDirectory(takeID) else { return }
         try? FileManager.default.removeItem(at: directory)
@@ -1462,7 +1516,47 @@ final class RVWAP1015AFinalOnlyCompositionPhotosTests: XCTestCase {
                                                 ["composition-final-4"]])
     }
 
-    private func makeThreeRearRoleStagedResult() throws -> MultiPhotoStagedResult {
+    // REVIEW1117-SAVE Q2: a final-only Multi Photo whose Merge fails the 50 ms check is blocked before any lens is
+    // rendered. With no original published either, nothing of the take reached Photos and no later pass could.
+    @MainActor
+    func testREVIEW1117BlockedMergeOfAFinalOnlyTakePublishesTheOriginals() async throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("REVIEW1117-merge-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let calls = WriterCalls()
+        let writer = DeferredPhotoLibraryWriter(
+            authorization: { true },
+            createAssets: { items in
+                calls.createdKeys.append(items.map(\.key))
+                return Dictionary(uniqueKeysWithValues: items.map { ($0.key, "saved-\($0.key)") })
+            },
+            readback: { identifier, _, _ in identifier.hasPrefix("saved-") },
+            lookup: { _, _, _ in nil },
+            saved: { calls.savedIdentifiers.append($0) }
+        )
+        let processing = DeferredPhotoProcessing(
+            jobStore: DeferredPhotoJobStore(applicationSupportDirectory: support), photoLibraryWriter: writer)
+        let lut = try makeChannelSwapLUT(identifier: "REVIEW1117-merge")
+        let takeID = try await processing.enqueue(
+            staged: try makeThreeRearRoleStagedResult(exact: false),
+            lutConfiguration: MultiPhotoLUTConfiguration(identifier: lut.descriptor.identifier, intensity: 1),
+            lutLibrary: LUTLibrary([lut]),
+            outputFormat: .jpeg,
+            compositionRequest: MultiPhotoCompositionRequest(
+                targetFOV: .ultraWide, outputDimensions: MultiPhotoDimensions(width: 32, height: 24),
+                calibration: .baseline),
+            metadataSnapshot: nil, storagePolicy: .processedOnly, publishOriginalToPhotos: false)
+        let manifestURL = support.appendingPathComponent("ShotGuide/DeferredPhotos/\(takeID)/manifest.json")
+
+        _ = await processing.processPending()   // the pass that includes the Merge, before any priority pass
+
+        let manifest = try readManifest(at: manifestURL)
+        XCTAssertEqual(manifest["stage"] as? String, "blocked")
+        let originals = manifest["originalPhotoLibraryIdentifiers"] as? [String: String] ?? [:]
+        XCTAssertEqual(originals.count, 3, "The blocked take's originals must reach Photos: \(calls.createdKeys)")
+    }
+
+    private func makeThreeRearRoleStagedResult(exact: Bool = true) throws -> MultiPhotoStagedResult {
         let timestamp = CaptureClock(nanoseconds: 1_000_000)
         let roleRows: [(id: String, role: MultiCameraRole, rgb: (CGFloat, CGFloat, CGFloat))] = [
             ("rear-ultra", .backUltraWide, (0.9, 0.1, 0.1)),
@@ -1474,7 +1568,8 @@ final class RVWAP1015AFinalOnlyCompositionPhotosTests: XCTestCase {
         let plan = MultiPhotoCapturePlan(
             kind: .simultaneous,
             phases: [MultiPhotoCapturePhase(roles: roles, deviceIDs: ["uw", "wide", "tele"])],
-            isExactSimultaneous: true,
+            isExactSimultaneous: exact,
+            reason: exact ? nil : "measured_pts_delta_exceeded_50ms",
             strategy: .threeSimultaneous
         )
         let assets = roleRows.map { row in

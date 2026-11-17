@@ -801,7 +801,8 @@ extension MultiCamCaptureService {
         horizonProcessors.values.forEach { $0.setLiveLUT(nil, intensity: 0) }
         horizonLiveLUT = nil
         let frameLUTCounts = liveFrameGraders.values.map(\.counts)
-        let framesLUTBakedLive = frameLUTCounts.count == 2 && frameLUTCounts.allSatisfy { $0.graded > 0 && $0.missed == 0 }
+        let framesLUTBakedLive = LiveLUTGradeCoverage.isComplete(frameLUTCounts)
+        let framesLUTGradedAny = LiveLUTGradeCoverage.gradedAny(frameLUTCounts)
         if !frameLUTCounts.isEmpty {
             CameraDiagnostics.shared.record("multicam_live_lut_finished", fields: [
                 "graded_frames": frameLUTCounts.map { String($0.graded) }.joined(separator: ","),
@@ -849,7 +850,8 @@ extension MultiCamCaptureService {
             realtimePiPHostStartSeconds: realtimePiPHostStartSeconds,
             compositionVideoBitRate: compositionBitRate,
             horizonLUTBakedLive: horizonLUTBakedLive,
-            framesLUTBakedLive: framesLUTBakedLive
+            framesLUTBakedLive: framesLUTBakedLive,
+            framesLUTGradedAny: framesLUTGradedAny
         )
         if stabilizationTailTimedOut {
             CameraDiagnostics.shared.record("multicam_stabilization_tail_timeout", fields: [
@@ -972,7 +974,8 @@ extension MultiCamCaptureService {
                 realtimePiPHostStartSeconds: realtimePiPHostStartSeconds,
                 compositionVideoBitRate: compositionBitRate,
                 horizonLUTBakedLive: horizonLUTBakedLive,
-                framesLUTBakedLive: framesLUTBakedLive
+                framesLUTBakedLive: framesLUTBakedLive,
+                framesLUTGradedAny: framesLUTGradedAny
             )
         } catch {
             CameraDiagnostics.shared.record("multicam_failed_staging_preserved", fields: [
