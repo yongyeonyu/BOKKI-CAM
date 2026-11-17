@@ -900,7 +900,13 @@ extension CameraControlsView {
         } action: { frame in
             onLensStripFrameChanged?(frame)
         }
-        .disabled(isRecording)
+        // REVIEW1117-UI: during a take only presets that would switch the physical lens are locked (per button above);
+        // the whole strip is locked only when every preset is. (Removing this modifier outright crashed SwiftUI in
+        // bottomControls on device, so the modifier stays.)
+        .disabled(isRecording && lensStripPresets.allSatisfy { preset in
+            LensStripPolicy.presetIsLockedWhileRecording(
+                preset.factor, mode: mode, currentLensID: settings.lensID, lenses: sideStripLenses)
+        })
     }
 
     // RESROW1003: center the combined content, with resolution to the right of
