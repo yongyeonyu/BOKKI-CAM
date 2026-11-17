@@ -1516,7 +1516,47 @@ final class RVWAP1015AFinalOnlyCompositionPhotosTests: XCTestCase {
                                                 ["composition-final-4"]])
     }
 
-    private func makeThreeRearRoleStagedResult() throws -> MultiPhotoStagedResult {
+    // REVIEW1117-SAVE Q2: a final-only Multi Photo whose Merge fails the 50 ms check is blocked before any lens is
+    // rendered. With no original published either, nothing of the take reached Photos and no later pass could.
+    @MainActor
+    func testREVIEW1117BlockedMergeOfAFinalOnlyTakePublishesTheOriginals() async throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("REVIEW1117-merge-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let calls = WriterCalls()
+        let writer = DeferredPhotoLibraryWriter(
+            authorization: { true },
+            createAssets: { items in
+                calls.createdKeys.append(items.map(\.key))
+                return Dictionary(uniqueKeysWithValues: items.map { ($0.key, "saved-\($0.key)") })
+            },
+            readback: { identifier, _, _ in identifier.hasPrefix("saved-") },
+            lookup: { _, _, _ in nil },
+            saved: { calls.savedIdentifiers.append($0) }
+        )
+        let processing = DeferredPhotoProcessing(
+            jobStore: DeferredPhotoJobStore(applicationSupportDirectory: support), photoLibraryWriter: writer)
+        let lut = try makeChannelSwapLUT(identifier: "REVIEW1117-merge")
+        let takeID = try await processing.enqueue(
+            staged: try makeThreeRearRoleStagedResult(exact: false),
+            lutConfiguration: MultiPhotoLUTConfiguration(identifier: lut.descriptor.identifier, intensity: 1),
+            lutLibrary: LUTLibrary([lut]),
+            outputFormat: .jpeg,
+            compositionRequest: MultiPhotoCompositionRequest(
+                targetFOV: .ultraWide, outputDimensions: MultiPhotoDimensions(width: 32, height: 24),
+                calibration: .baseline),
+            metadataSnapshot: nil, storagePolicy: .processedOnly, publishOriginalToPhotos: false)
+        let manifestURL = support.appendingPathComponent("ShotGuide/DeferredPhotos/\(takeID)/manifest.json")
+
+        _ = await processing.processPending()   // the pass that includes the Merge, before any priority pass
+
+        let manifest = try readManifest(at: manifestURL)
+        XCTAssertEqual(manifest["stage"] as? String, "blocked")
+        let originals = manifest["originalPhotoLibraryIdentifiers"] as? [String: String] ?? [:]
+        XCTAssertEqual(originals.count, 3, "The blocked take's originals must reach Photos: \(calls.createdKeys)")
+    }
+
+    private func makeThreeRearRoleStagedResult(exact: Bool = true) throws -> MultiPhotoStagedResult {
         let timestamp = CaptureClock(nanoseconds: 1_000_000)
         let roleRows: [(id: String, role: MultiCameraRole, rgb: (CGFloat, CGFloat, CGFloat))] = [
             ("rear-ultra", .backUltraWide, (0.9, 0.1, 0.1)),
@@ -1528,7 +1568,8 @@ final class RVWAP1015AFinalOnlyCompositionPhotosTests: XCTestCase {
         let plan = MultiPhotoCapturePlan(
             kind: .simultaneous,
             phases: [MultiPhotoCapturePhase(roles: roles, deviceIDs: ["uw", "wide", "tele"])],
-            isExactSimultaneous: true,
+            isExactSimultaneous: exact,
+            reason: exact ? nil : "measured_pts_delta_exceeded_50ms",
             strategy: .threeSimultaneous
         )
         let assets = roleRows.map { row in
