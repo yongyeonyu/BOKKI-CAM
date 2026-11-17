@@ -453,8 +453,9 @@ extension DeferredCaptureProcessing {
             if marker?.launchID == environment.launchID { continue }                        // this launch's Stop
             if marker == nil, latestModification(of: take) >= environment.launchedAt { continue } // recording now
             let contents = (try? fileManager.contentsOfDirectory(atPath: take.path)) ?? []
-            if marker?.reason == "adopted_from_tmp", contents.allSatisfy({ $0 == takeMarkerName }) {
-                // Killed before the move: the movie is still in tmp and is found below.
+            if marker != nil, contents.allSatisfy({ $0 == takeMarkerName }) {
+                // Killed (or the move failed) before the move: the movie is still in tmp and is found below.
+                // REVIEW1117-SAVE S3: also for a Stop's "stopping" marker; an empty folder is not an unsaved take.
                 try? fileManager.removeItem(at: take)
                 continue
             }
