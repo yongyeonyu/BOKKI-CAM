@@ -12,4 +12,14 @@ final class ReviewUIStateTests: XCTestCase {
         XCTAssertFalse(controller.isLifecycleActive)
         XCTAssertFalse(controller.hasActiveCaptureSession)
     }
+
+    /// A mode/settings change parked during the record countdown is dropped when the take starts.
+    @MainActor
+    func testParkedControlIsDroppedWhenRecordingStarts() {
+        let controller = CameraCaptureController()
+        controller.deferredCameraControl = .mode(.video)
+        controller.isRecording = true
+        XCTAssertNil(controller.deferredCameraControl)
+        controller.isRecording = false
+    }
 }

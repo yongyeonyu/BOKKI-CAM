@@ -150,6 +150,9 @@ final class CameraCaptureController {
     }
     var isRecording = false {
         didSet {
+            // REVIEW1117-UI: a mode or settings change parked during the record countdown belongs to the
+            // idle camera; it must not show in the mode rail during the take or fire after Stop.
+            if isRecording { deferredCameraControl = nil }
             CameraProcessingActivity.shared.setRecording(isRecording || recordingStartTask != nil, owner: ObjectIdentifier(self))
             scheduleDeferredCameraControlIfReady()
         }
