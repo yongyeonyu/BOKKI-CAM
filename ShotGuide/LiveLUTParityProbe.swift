@@ -289,6 +289,14 @@ enum LiveLUTParityProbe {
                         row["max"] = String(format: "%.3f", distances.max)
                         row["smooth_p99"] = String(format: "%.3f", distances.smoothP99)
                         row["smooth_max"] = String(format: "%.3f", distances.smoothMax)
+                        // HDRGLOW1117: the brightest light, unclamped, in extended linear Display P3 (1.0 = SDR white).
+                        if name == "plain" {
+                            let metalPeak = peak(metal, context: context), corePeak = peak(core, context: context)
+                            row["metal_peak"] = String(format: "%.3f", metalPeak.max)
+                            row["core_peak"] = String(format: "%.3f", corePeak.max)
+                            row["metal_p999"] = String(format: "%.3f", metalPeak.p999)
+                            row["core_p999"] = String(format: "%.3f", corePeak.p999)
+                        }
                         if name == "plain", format.name == "420f_p3", distances.p99 > 1 {
                             let mode = grader.gradesPerPixel ? "-pixel" : ""
                             writeJPEG(metal, to: directory.appendingPathComponent("\(look.id)\(mode)-metal.jpg"), context: context)
@@ -360,6 +368,27 @@ enum LiveLUTParityProbe {
                             size: CGSize(width: width, height: height), format: .RGBAf, colorSpace: colorSpace)
         context.render(image, to: buffer, bounds: image.extent, colorSpace: colorSpace)
         return buffer
+    }
+
+    /// HDRGLOW1117: the largest channel value of every 4th pixel in extended linear Display P3, not clamped.
+    private static func peak(_ buffer: CVPixelBuffer, context: CIContext) -> (max: Float, p999: Float) {
+        guard let linear = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { return (.nan, .nan) }
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        var out = [Float](repeating: 0, count: width * height * 4)
+        out.withUnsafeMutableBytes {
+            context.render(CIImage(cvPixelBuffer: buffer), toBitmap: $0.baseAddress!, rowBytes: width * 16,
+                           bounds: CGRect(x: 0, y: 0, width: width, height: height), format: .RGBAf, colorSpace: linear)
+        }
+        var values: [Float] = []
+        for y in stride(from: 2, to: height, by: 4) {
+            for x in stride(from: 2, to: width, by: 4) {
+                let i = (y * width + x) * 4
+                values.append(max(out[i], out[i + 1], out[i + 2]))
+            }
+        }
+        values.sort()
+        guard !values.isEmpty else { return (.nan, .nan) }
+        return (values[values.count - 1], values[values.count * 999 / 1000])
     }
 
     /// CIEDE2000 of every 4th pixel, both read through the same conversion to Display P3.

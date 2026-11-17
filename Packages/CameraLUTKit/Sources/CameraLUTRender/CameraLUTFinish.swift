@@ -97,16 +97,48 @@ public struct CameraLUTFinish: Equatable, Sendable {
         if halation > 0 {
             // Linear dodge adds the light and keeps the picture's alpha at 1 (plain addition doubled it).
             let glow = Self.halationGlow(glowBase, canvas: canvas, short: short, strength: halation * amount)
-            output = glow.applyingFilter("CILinearDodgeBlendMode", parameters: [kCIInputBackgroundImageKey: output])
+            output = Self.addGlow(glow, over: output)
             glowBase = glow.applyingFilter("CILinearDodgeBlendMode", parameters: [kCIInputBackgroundImageKey: glowBase])
         }
         if bloom > 0 {
             let glow = Self.bloomGlow(glowBase, canvas: canvas, short: short, strength: bloom * amount)
-            output = glow.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: output])
+            output = Self.screenGlow(glow, over: output)
         }
         if paper > 0 { output = Self.paper(output, canvas: canvas, short: short, strength: paper * amount) }
         if vignette > 0 { output = Self.vignette(output, canvas: canvas, strength: vignette * amount) }
         return output.cropped(to: canvas)
+    }
+
+    /// HDRGLOW1117: the glows meet an HDR picture without clipping it. Core Image's blend modes cut the picture at 1;
+    /// these two keep what is above 1. Inside 0...1 they are the same sums (add, and screen a + b - ab).
+    /// Negatives stay below the glow (LIVECOLOR1105). The live shader's `liveLUTLight` does the same sums.
+    private static let addGlowKernel = try? CIColorKernel(source: """
+    kernel vec4 bokkiAddGlow(__sample s, __sample g) {
+      return vec4(max(s.rgb, 0.0) + g.rgb, s.a);
+    }
+    """)
+
+    private static let screenGlowKernel = try? CIColorKernel(source: """
+    kernel vec4 bokkiScreenGlow(__sample s, __sample g) {
+      vec3 low = clamp(s.rgb, 0.0, 1.0);
+      return vec4(low + g.rgb - low * g.rgb + max(s.rgb - 1.0, 0.0), s.a);
+    }
+    """)
+
+    private static func addGlow(_ glow: CIImage, over image: CIImage) -> CIImage {
+        guard let kernel = addGlowKernel,
+              let out = kernel.apply(extent: image.extent, arguments: [image, glow]) else {
+            return glow.applyingFilter("CILinearDodgeBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+        }
+        return out
+    }
+
+    private static func screenGlow(_ glow: CIImage, over image: CIImage) -> CIImage {
+        guard let kernel = screenGlowKernel,
+              let out = kernel.apply(extent: image.extent, arguments: [image, glow]) else {
+            return glow.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+        }
+        return out
     }
 
     /// LUTTONE1111: the brightness around each pixel, blurred at 3 % of the short side, sets the pixel's gain: the local
