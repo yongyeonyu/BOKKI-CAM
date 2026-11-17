@@ -365,11 +365,13 @@ float3 liveLUTLight(LiveLUTVaryings in, constant LiveLUTUniforms& u,
     if (u.localTone.y > 0.0) { c = liveLUTLocalTone(c, tone.sample(liveLUTLinear, in.frameUV).rgb, u.localTone.x); }
     // LIVECOLOR1105: a formula look leaves values past the gamut, below 0 and above 1. Core Image's blends meet them
     // at 0 and 1; here negatives swallowed the glow, and vivid colours stayed flat primaries.
-    if (u.hasHalation > 0.0) { c = min(max(c, 0.0) + halation.sample(liveLUTLinear, in.frameUV).rgb, 1.0); }
+    // HDRGLOW1117: the light above 1 stays. Halation adds to it, and bloom screens only the 0...1 part and puts the part
+    // above 1 back, as CameraLUTFinish does. The source's encoding clamps the result once, in `liveLUTShade`.
+    if (u.hasHalation > 0.0) { c = max(c, 0.0) + halation.sample(liveLUTLinear, in.frameUV).rgb; }
     if (u.hasBloom > 0.0) {
-        c = saturate(c);
+        float3 low = saturate(c);
         float3 glow = bloom.sample(liveLUTLinear, in.frameUV).rgb;
-        c = c + glow - c * glow;
+        c = low + glow - low * glow + max(c - 1.0, 0.0);
     }
     if (u.hasPaper > 0.0) { c *= paper.sample(liveLUTLinear, in.canvasUV).r; }
     if (u.hasVignette > 0.0) { c *= vignette.sample(liveLUTLinear, in.canvasUV).r; }
