@@ -1075,6 +1075,9 @@ extension DeferredPhotoProcessing {
                 pairedFilename: Self.pairedVideoFilename(for: job)
             )
         }
+        // REVIEW1117-SAVE S1: an identifier Photos cannot read back is not a save. Left in place, a failed
+        // re-save below kept it, the count check advanced the stage, and the storage sweep deleted the take.
+        for key in unresolved { identifiers[key] = nil }
         if unresolved.isEmpty {
             if job.stage == .originalsPersisted {
                 job.stage = .originalsSaved

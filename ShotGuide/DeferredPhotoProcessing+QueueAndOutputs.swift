@@ -83,7 +83,10 @@ extension DeferredPhotoProcessing {
             let inPhotos = originalsInPhotos || !job.derivativePhotoLibraryIdentifiers.isEmpty
                 || !job.compositionPhotoLibraryIdentifiers.isEmpty
             let finished = job.stage == .completed && inPhotos
+            // REVIEW1117-SAVE S1: a failed job's folder holds the only copy unless Photos reads its originals back
+            // (or the user deleted them there, PHOTODEL1116). A recorded identifier alone is not enough.
             let failedButSaved = job.stage == .blocked && originalsInPhotos
+                && job.originalKeys.allSatisfy { originalIsInPhotos(job, key: $0, deletedCounts: true) }
             guard finished || failedButSaved else { continue }
             let bytes = Self.allocatedBytes(at: directory)
             if (try? FileManager.default.removeItem(at: directory)) != nil {
@@ -399,19 +402,21 @@ extension DeferredPhotoProcessing {
         guard job.publishesOriginalsToPhotos else { return true }
         guard job.storagePolicy == .originalAndProcessed else { return true }
         guard job.saveToPhotos else { return true }
-        return job.originalKeys.allSatisfy { key in
-            guard let identifier = job.originalPhotoLibraryIdentifiers[key],
-                  let path = job.originalFiles[key],
-                  let safePath = try? Self.validatedRelativePath(path) else { return false }
-            let pairedFilename = key == "original" ? Self.pairedVideoFilename(for: job) : nil
-            let diskName = URL(fileURLWithPath: safePath).lastPathComponent
-            return validPhotoIdentifier(
-                identifier,
-                filenames: [Self.libraryFilename(diskName: diskName, job: job, key: key, original: true),
-                           Self.libraryFilename(diskName: diskName, job: job, key: key, original: true, legacy: true), diskName],
-                pairedFilename: pairedFilename, deletedCounts: deletedCounts
-            )
-        }
+        return job.originalKeys.allSatisfy { originalIsInPhotos(job, key: $0, deletedCounts: deletedCounts) }
+    }
+
+    func originalIsInPhotos(_ job: DeferredPhotoJob, key: String, deletedCounts: Bool = false) -> Bool {
+        guard let identifier = job.originalPhotoLibraryIdentifiers[key],
+              let path = job.originalFiles[key],
+              let safePath = try? Self.validatedRelativePath(path) else { return false }
+        let pairedFilename = key == "original" ? Self.pairedVideoFilename(for: job) : nil
+        let diskName = URL(fileURLWithPath: safePath).lastPathComponent
+        return validPhotoIdentifier(
+            identifier,
+            filenames: [Self.libraryFilename(diskName: diskName, job: job, key: key, original: true),
+                       Self.libraryFilename(diskName: diskName, job: job, key: key, original: true, legacy: true), diskName],
+            pairedFilename: pairedFilename, deletedCounts: deletedCounts
+        )
     }
 
     static func finalPhotoLibraryIdentifiers(

@@ -1336,6 +1336,60 @@ final class DeferredPhotoProcessingTests: XCTestCase {
         XCTAssertEqual(after, before, "The failed enqueue must not leave a job directory")
     }
 
+    // REVIEW1117-SAVE S1: an original identifier Photos cannot read back (an older build's wrong mapping, or a
+    // migrated legacy entry) is not proof the take is in Photos. The storage sweep must keep a failed job's folder,
+    // and a failed re-save must not leave the stale identifier counting as saved.
+    @MainActor
+    func testREVIEW1117UnverifiedOriginalIdentifierNeverLetsTheSweepDeleteTheTake() async throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("REVIEW1117-sweep-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let calls = DeferredPhotoWriterCalls()
+        let writer = DeferredPhotoLibraryWriter(
+            authorization: { true },
+            createAssets: { items in
+                calls.created.append(items)
+                throw NSError(domain: "REVIEW1117", code: 1)   // e.g. the disk is full
+            },
+            readback: { identifier, _, _ in identifier != "wrong-asset" },
+            lookup: { _, _, _ in nil },
+            saved: { calls.saved.append($0) },
+            exists: { _ in true }   // the asset exists, but it is another take's
+        )
+        let store = DeferredPhotoJobStore(applicationSupportDirectory: support)
+        let processing = DeferredPhotoProcessing(jobStore: store, photoLibraryWriter: writer)
+        let takeID = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: try makeSyntheticJPEG(), mode: .photo),
+            lutCube: try makeChannelSwapLUT(identifier: "REVIEW1117"),
+            intensity: 1,
+            codec: .jpeg,
+            backgroundOnly: false,
+            metadataSnapshot: nil,
+            storagePolicy: .originalAndProcessed,
+            publishOriginalToPhotos: true
+        )
+        let directory = support.appendingPathComponent("ShotGuide/DeferredPhotos/\(takeID)", isDirectory: true)
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+        manifest["originalPhotoLibraryIdentifiers"] = ["original": "wrong-asset"]
+        try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL, options: .atomic)
+
+        // The re-save fails: the stale identifier must not stay, and the stage must not advance.
+        _ = await processing.savePendingOriginals()
+        XCTAssertFalse(calls.created.isEmpty, "The unreadable original is saved again")
+        manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+        XCTAssertNil((manifest["originalPhotoLibraryIdentifiers"] as? [String: String])?["original"])
+        XCTAssertNotEqual(manifest["stage"] as? String, "originalsSaved")
+
+        // A failed job whose only original identifier cannot be read back keeps its folder.
+        manifest["stage"] = "blocked"
+        manifest["originalPhotoLibraryIdentifiers"] = ["original": "wrong-asset"]
+        try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL, options: .atomic)
+        let removed = await processing.removeFinishedJobs()
+        XCTAssertEqual(removed, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manifestURL.path), "The take's only copy was deleted")
+    }
+
     private func removeJobDirectory(_ takeID: String) {
         guard let directory = try? jobDirectory(takeID) else { return }
         try? FileManager.default.removeItem(at: directory)
