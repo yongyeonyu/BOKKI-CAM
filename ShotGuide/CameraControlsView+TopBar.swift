@@ -900,7 +900,7 @@ extension CameraControlsView {
         } action: { frame in
             onLensStripFrameChanged?(frame)
         }
-        // REVIEW1117-UI: no blanket lock here; each preset is locked only when it would switch the physical lens.
+        .disabled(isRecording)
     }
 
     // RESROW1003: center the combined content, with resolution to the right of
