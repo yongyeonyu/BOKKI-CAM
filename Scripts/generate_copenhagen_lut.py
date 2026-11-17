@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates ShotGuide/LUTs/copenhagen_blossom.cube (33-point, Rec.709 in/out).
+"""Generates ShotGuide/LUTSources/copenhagen_blossom.cube (33-point, Rec.709 in/out).
 
 LUTCPH1031: Copenhagen spring look, tuned on Google image references for "copenhagen cherry blossom
 spring pink pastel": pastel pink blossoms, a pale lilac-pink sky, fresh muted grass, high-key airy
@@ -63,4 +63,4 @@ def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs/copenhagen_blossom.cube")
+    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTSources/copenhagen_blossom.cube")

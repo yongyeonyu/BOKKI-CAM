@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates ShotGuide/LUTs/quebec_autumn.cube (33-point, Rec.709 in/out).
+"""Generates ShotGuide/LUTSources/quebec_autumn.cube (33-point, Rec.709 in/out).
 
 LUTQBC1031 (user reference: autumn forest chapel, maple garden): peak-foliage autumn — warm all the
 way down (amber shadows, golden highlights), reds, oranges and yellows rich and saturated, greens
@@ -76,4 +76,4 @@ def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs/quebec_autumn.cube")
+    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTSources/quebec_autumn.cube")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates ShotGuide/LUTs/oslo_fjord.cube (33-point, Rec.709 in/out).
+"""Generates ShotGuide/LUTSources/oslo_fjord.cube (33-point, Rec.709 in/out).
 
 LUTNOR1031: Norway fjord look, tuned on Google image references for "norway fjord green landscape":
 saturated emerald and yellow-green slopes, jade-turquoise water, soft cool overcast sky, cold teal
@@ -70,4 +70,4 @@ def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs/oslo_fjord.cube")
+    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTSources/oslo_fjord.cube")

@@ -39,12 +39,16 @@ final class CameraLUTEngineBenchmarkTests: XCTestCase {
         let values = cubes.reduce(0) { $0 + $1.values.count }
         report("library_cube_count", Double(cubes.count), "cubes")
         report("library_values_bytes", Double(values * MemoryLayout<LUTRGB>.stride) / 1_048_576, "MiB")
-        let url = bundledCubes.appendingPathComponent("seoul_film").appendingPathExtension("cube")
+        let sources = bundledCubes.deletingLastPathComponent().appendingPathComponent("LUTSources", isDirectory: true)
+        let url = sources.appendingPathComponent("seoul_film").appendingPathExtension("cube")
         let file = FileManager.default.fileExists(atPath: url.path)
-            ? url : try XCTUnwrap(FileManager.default.contentsOfDirectory(at: bundledCubes, includingPropertiesForKeys: nil)
+            ? url : try XCTUnwrap(FileManager.default.contentsOfDirectory(at: sources, includingPropertiesForKeys: nil)
                 .first { $0.pathExtension == "cube" })
         let text = try String(contentsOf: file, encoding: .utf8)
         report("parse_one_cube_single_thread", try median(9) { _ = try CubeLUTParser().parse(text, source: .builtIn) })
+        let packed = try Data(contentsOf: bundledCubes.appendingPathComponent(file.deletingPathExtension().lastPathComponent)
+            .appendingPathExtension(CubeLUTBinary.fileExtension))
+        report("decode_one_cubebin", try median(9) { _ = try CubeLUTBinary.decode(packed, identifier: "x", name: "x", source: .builtIn) })
         report("read_one_cube_file", try median(9) { _ = try String(contentsOf: file, encoding: .utf8) })
     }
 

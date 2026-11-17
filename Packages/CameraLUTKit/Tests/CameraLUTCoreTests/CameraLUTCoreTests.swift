@@ -75,7 +75,7 @@ struct CubeLUTFastParserTests {
 
     @Test func bundledCubesMatchTheFullParser() throws {
         let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../../../ShotGuide/LUTs").standardizedFileURL
+            .appendingPathComponent("../../../../ShotGuide/LUTSources").standardizedFileURL
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "cube" }
         #expect(files.count > 10)

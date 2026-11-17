@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates ShotGuide/LUTs/summer_platform.cube (33-point, Rec.709 in/out).
+"""Generates ShotGuide/LUTSources/summer_platform.cube (33-point, Rec.709 in/out).
 
 LUTSUM1031: a warm summer-afternoon film look — teal shadows, orange highlights,
 deep cyan-blue skies, olive-muted greens, punchy midtone contrast with a slightly
@@ -68,4 +68,4 @@ def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs/summer_platform.cube")
+    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTSources/summer_platform.cube")

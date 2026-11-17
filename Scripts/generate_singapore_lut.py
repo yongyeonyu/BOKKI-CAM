@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates ShotGuide/LUTs/singapore_neon.cube (33-point, Rec.709 in/out).
+"""Generates ShotGuide/LUTSources/singapore_neon.cube (33-point, Rec.709 in/out).
 
 LUTSGP1031 (user reference: Euljiro alley under neon at night): punchy night neon — deep blacks and
 strong contrast, hot orange-amber highlights, magenta and pink neon pushed, blue-teal shadows;
@@ -72,4 +72,4 @@ def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs/singapore_neon.cube")
+    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTSources/singapore_neon.cube")

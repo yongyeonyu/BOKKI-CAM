@@ -167,8 +167,13 @@ public enum CameraLUTPresets {
                 out[index] = Result { () throws -> CubeLUT in
                     let identifier = "shotguide-\(file)"
                     let url = directory.appendingPathComponent(file).appendingPathExtension("cube")
-                    if !FileManager.default.fileExists(atPath: url.path), CameraLUTRecipe.recipe(forIdentifier: identifier)?.replacesCube == true {
+                    if !FileManager.default.fileExists(atPath: url.path), !FileManager.default.fileExists(atPath: url.deletingPathExtension().appendingPathExtension(CubeLUTBinary.fileExtension).path), CameraLUTRecipe.recipe(forIdentifier: identifier)?.replacesCube == true {
                         return LUTCatalog.identity3D(size: 2, identifier: identifier, name: name)
+                    }
+                    // PERF1117: the packed file first; the text cube remains the fallback and the user-import format.
+                    let packed = url.deletingPathExtension().appendingPathExtension(CubeLUTBinary.fileExtension)
+                    if let data = try? Data(contentsOf: packed, options: .mappedIfSafe) {
+                        return try CubeLUTBinary.decode(data, identifier: identifier, name: name, source: .builtIn)
                     }
                     guard let text = try? String(contentsOf: url, encoding: .utf8) else { throw CameraLUTPresetError.missingCube(name) }
                     return try CubeLUTParser().parse(text, identifier: identifier, name: name, source: .builtIn)

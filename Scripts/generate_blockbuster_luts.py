@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates two blockbuster looks (33-point, Rec.709 in/out) into ShotGuide/LUTs/.
+"""Generates two blockbuster looks (33-point, Rec.709 in/out) into ShotGuide/LUTSources/.
 
 LUTBB1031 (user: "마블 스타일 / 캐리비안의 해적"). Product names are trademarks, so the
 filters carry generic names. Both are built from scratch (no third-party LUT data).
@@ -108,6 +108,6 @@ def write(path: str, title: str, grade) -> None:
 
 
 if __name__ == "__main__":
-    directory = sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs"
+    directory = sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTSources"
     for file, (title, grade) in LOOKS.items():
         write(os.path.join(directory, f"{file}.cube"), title, grade)

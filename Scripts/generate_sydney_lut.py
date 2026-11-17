@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates ShotGuide/LUTs/sydney_print.cube (33-point, Rec.709 in/out).
+"""Generates ShotGuide/LUTSources/sydney_print.cube (33-point, Rec.709 in/out).
 
 LUTPRINT1101 (user reference: screen-printed city posters — Sydney, Tokyo, Seoul, New York): a
 limited-ink print. Bright areas become warm paper, deep areas a teal-navy ink, and colours collapse
@@ -76,4 +76,4 @@ def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs/sydney_print.cube")
+    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTSources/sydney_print.cube")

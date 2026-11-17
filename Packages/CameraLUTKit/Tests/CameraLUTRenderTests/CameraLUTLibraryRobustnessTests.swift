@@ -20,7 +20,7 @@ final class CameraLUTLibraryRobustnessTests: XCTestCase {
         let cubes = CameraLUTPresets.cities.map(\.file).filter { file in
             let recipe = CameraLUTRecipe.recipe(forIdentifier: "shotguide-" + file)
             return recipe?.replacesCube != true && recipe?.isStepped != true
-        }.map { copy.appendingPathComponent($0).appendingPathExtension("cube") }
+        }.map { copy.appendingPathComponent($0).appendingPathExtension("cubebin") }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
         XCTAssertGreaterThan(cubes.count, 2)
         try FileManager.default.removeItem(at: cubes[0])
@@ -38,7 +38,8 @@ final class CameraLUTLibraryRobustnessTests: XCTestCase {
     }
 
     func testEveryBundledCubeFitsTheImportLimits() throws {
-        let cubes = try FileManager.default.contentsOfDirectory(at: bundledCubes, includingPropertiesForKeys: nil)
+        let sources = bundledCubes.deletingLastPathComponent().appendingPathComponent("LUTSources", isDirectory: true)
+        let cubes = try FileManager.default.contentsOfDirectory(at: sources, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "cube" }
         for url in cubes {
             let cube = try CubeLUTParser().parse(try String(contentsOf: url, encoding: .utf8))
