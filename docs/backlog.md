@@ -30,6 +30,19 @@
 - [ ] 손상·누락된 기본 LUT 큐브는 건너뛰고 `lastSkippedCubes`에 남기지만 앱(`CameraLUTLibrary.swift`)에서 진단으로 알리지 않음.
 - [ ] `MultiCamRotationTests.testMCROTA1009ActualCaptureKeepsItsRasterIndependentOfPreview` 간헐 실패 [11]: 11/16 한 번 1.4초 테이크 28.6fps(back pressure 드롭 3회) 뒤 다음 테이크 "first frames … not received". 수정 전 HEAD 단독 4/4 통과, 병합 후 전체 실행 881/881 통과로 재현 안 됨. 다음 테이크가 첫 프레임을 못 받는 원인 미확인.
 
+### REVIEW1117 (11/17 저장·UI 리뷰와 성능 세션에서 남은 것, main `aec16ad` 기준)
+- [ ] 기기 확인 [11][18] UI: 녹화 중 줌 프리셋은 같은 렌즈면 허용·다른 물리 렌즈만 잠금(단위 테스트로 직접 검증 안 됨). 백그라운드 복귀 resume 가드, 모드 스와이프, 오버레이 슬롯 갱신, 녹화 중 메뉴 잠금, 녹화 시작 시 보류 컨트롤 폐기도 화면 확인 안 함.
+- [ ] 렌즈 막대의 `.disabled`를 완전히 빼면 iPhone 11 Pro에서 `bottomControls`의 `View.opacity` EXC_BAD_ACCESS. 원인 미상, `.disabled(isRecording && 전 프리셋 잠김)`으로 우회. 크래시 리포트 `/Volumes/BOKKICamWork/logs/review1117-ui-keep/`.
+- [ ] `selectMaximumCombinationFormat` 실패 경로가 LUT를 지움.
+- [ ] GPS HUD 텔레메트리(rideTelemetry·rideLocation·rideTrack)와 Multi Photo 썸네일·포커스 데이터가 `GuideEditorView+Surface.swift` 전체를 다시 그림. RecordingDurationLabel처럼 분리 필요.
+- [ ] 접근성 identifier 없음: Codec, Audio Files, Performance Policy, Encoding Quality, Encoder Topology 메뉴, Front Screen Light 토글(`CameraControlsView+TopBar.swift`), `customPreviewLayoutMenu` 버튼(`GuideEditorView+Previews.swift`).
+- [ ] 의심(미확인) UI·동시성: `recordingStartTask = nil`로 소유권이 무효화되면 `clearRecordingStartSnapshots`·`rideTelemetryReducer.cancelRecording`이 건너뛰어질 수 있음. `flipCamera`가 busy 중 조용히 무시됨. 일부 Task 핸들이 deinit·`stopCaptureSession`에서 취소 안 됨. BGProcessingTask 패스가 우선 복구 패스와 겹칠 수 있음.
+- [ ] 의심(미확인) 저장: `DeferredPhotoLibraryWriter.savePhotosBatch`가 createAssets 성공 뒤 readback이 계속 실패하면 자산을 다시 만들어 중복 가능. RAW + 지역 LUT + Processed only가 `.blocked`로 영구 미저장(UI가 RAW에서 LUT를 막는지 확인). 단일 Horizon 수평본 이동 실패 시 look 손실(`lutBakedLive=true`로 남음). enqueue 성공 뒤 미리보기 복원 오류가 "녹화 실패"로 표시(`RecordingSession.swift:255`). 정지 처리 중 모드 전환 시 aperture 등을 스냅샷 대신 현재 값으로 읽음. `publishOriginalIfRetriesExhausted`가 `.originalAndProcessed`로 강제해 이후 수동 재시도에서 보정본이 빠질 수 있음. 사진 접근이 limited일 때 삭제 판정 오판 가능.
+- [ ] REVIEW1117-SAVE Q1(`e285905`, `MultiCamCaptureService+Recording.swift`)은 수정 전 실패를 기기에서 따로 확인하지 못함(테스트가 새 판정 함수를 직접 호출).
+- [ ] `MultiPhotoCaptureService.previewLayers`가 더 이상 채워지지 않아 preview layer 경로 전체가 죽은 코드로 보임. 삭제 검토(REFACTOR1117).
+- [ ] 성능 미조사(PERF1117): `DeviceCapabilityCatalog.bundled()` JSON 디코드, `ProductDiagnostics.start()` 비용, 선택한 큐브만 지연 로딩, 바이너리 크기. 상주 메모리 감소는 패스별 편차가 커서 미입증(Instruments 필요). xctrace는 iPhone 11 Pro에서 "Timed out waiting for device to boot"로 기록 불가. 연사 저장 직렬화 10.8 s.
+- [ ] CameraLUTKit이 SDR P3 사진의 sRGB 밖 색을 보존하도록 바뀜(`72532cd`). SDR P3 스냅샷 기대값이 달라질 수 있음.
+
 ### REVIEW1111 (11/11 전체 리뷰, 정적 읽기, 줄 번호는 `c00087c` 기준)
 
 AUDIT1113(A1~A5, B1)·STORAGE1114·SYSEND1114·APPOPT1116으로 고친 것(녹화 조각 기록, 저널 선기록, 사진 이름 충돌, 부분 실패 보존, 1초 공백 실패, 위치 태그 강제 켜짐, 로그 회전)은 지웠습니다.
