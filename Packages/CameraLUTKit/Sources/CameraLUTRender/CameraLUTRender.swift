@@ -126,8 +126,8 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         }
         cacheLock.unlock()
 
-        let floats = lut.values.flatMap { value in
-            [Float(value.red), Float(value.green), Float(value.blue), Float(1)]
+        let floats: [Float] = lut.values.flatMap { (value: LUTRGBFloat) -> [Float] in
+            [value.red, value.green, value.blue, 1]
         }
         let prepared = CameraPreparedLUTCube(
             identifier: lut.descriptor.identifier,
@@ -534,22 +534,23 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         return output as Data
     }
 
+    /// PERF1117: the cache key of a cube. It used to feed every byte of every value through FNV-1a (24 bytes per
+    /// value: ~45 ms for a 64³ cube on a Mac, over 90 % of `prepare`). Now one multiply-and-fold per 64-bit
+    /// word. The value is only an in-memory cache key and is not stored anywhere.
     private static func fingerprint(of lut: CubeLUT) -> UInt64 {
         var hash: UInt64 = 14_695_981_039_346_656_037
-        func combine(_ byte: UInt8) {
-            hash ^= UInt64(byte)
-            hash &*= 1_099_511_628_211
+        @inline(__always) func combine(_ word: UInt64) {
+            hash = (hash ^ word) &* 0x9E37_79B9_7F4A_7C15
+            hash ^= hash >> 29
         }
-        for byte in lut.descriptor.identifier.utf8 { combine(byte) }
-        withUnsafeBytes(of: lut.descriptor.size.littleEndian) { bytes in
-            for byte in bytes { combine(byte) }
-        }
-        for value in lut.values {
-            for component in [value.red, value.green, value.blue] {
-                var bits = component.bitPattern.littleEndian
-                withUnsafeBytes(of: &bits) { bytes in
-                    for byte in bytes { combine(byte) }
-                }
+        for byte in lut.descriptor.identifier.utf8 { combine(UInt64(byte)) }
+        combine(UInt64(truncatingIfNeeded: lut.descriptor.size))
+        combine(UInt64(truncatingIfNeeded: lut.values.count))
+        lut.values.withUnsafeBufferPointer { values in
+            for value in values {
+                combine(UInt64(value.red.bitPattern))
+                combine(UInt64(value.green.bitPattern))
+                combine(UInt64(value.blue.bitPattern))
             }
         }
         return hash

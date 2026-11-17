@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates ShotGuide/LUTs/helsinki_blue.cube (33-point, Rec.709 in/out).
+"""Generates ShotGuide/LUTSources/helsinki_blue.cube (33-point, Rec.709 in/out).
 
 LUTBLU1031C (user): a cold look with the blue family emphasised — icy blue-white balance, crisp
 contrast, blues and cyans richer and a touch deeper, warm colours (skin, wood, orange light) cooled
@@ -59,4 +59,4 @@ def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs/helsinki_blue.cube")
+    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTSources/helsinki_blue.cube")

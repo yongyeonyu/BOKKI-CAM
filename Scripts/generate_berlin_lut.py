@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates ShotGuide/LUTs/berlin_gray.cube (33-point, Rec.709 in/out).
+"""Generates ShotGuide/LUTSources/berlin_gray.cube (33-point, Rec.709 in/out).
 
 LUTGRAY1031D (user): only red, blue, green and yellow keep their colour; everything else — orange,
 cyan, magenta, purple, skin — goes to neutral grey (LUTGRAY1031E).
@@ -90,6 +90,6 @@ def write(path: str, title: str, grade) -> None:
 
 
 if __name__ == "__main__":
-    write(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs/berlin_gray.cube", "Berlin",
+    write(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTSources/berlin_gray.cube", "Berlin",
           grade_with(primary_weight, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),   # LUTGRAY1031E: neutral grey
                      keep_skin=True))

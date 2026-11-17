@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates the two Hong Kong looks (33-point, Rec.709 in/out) into ShotGuide/LUTs/.
+"""Generates the two Hong Kong looks (33-point, Rec.709 in/out) into ShotGuide/LUTSources/.
 
 LUTHK1031c (user: "기존 홍콩 lut도 괜찮았는데 1/2로 나누자"):
   hong_kong_90s.cube     "Hong Kong" — the 1990s film look (Chungking Express / Fallen Angels era):
@@ -118,6 +118,6 @@ def write(path: str, title: str, grade) -> None:
 
 
 if __name__ == "__main__":
-    directory = sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs"
+    directory = sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTSources"
     for file, (title, grade) in LOOKS.items():
         write(os.path.join(directory, f"{file}.cube"), title, grade)

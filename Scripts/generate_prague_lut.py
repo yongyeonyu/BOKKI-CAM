@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates ShotGuide/LUTs/prague_dusk.cube (33-point, Rec.709 in/out).
+"""Generates ShotGuide/LUTSources/prague_dusk.cube (33-point, Rec.709 in/out).
 
 LUTPRG1031 (user reference: wedding film still with goldfish): low-key, soft romantic film —
 darker mids, gently lifted blacks, a soft highlight roll-off; deep teal shadows, warm coral
@@ -57,4 +57,4 @@ def main(path: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTs/prague_dusk.cube")
+    main(sys.argv[1] if len(sys.argv) > 1 else "ShotGuide/LUTSources/prague_dusk.cube")

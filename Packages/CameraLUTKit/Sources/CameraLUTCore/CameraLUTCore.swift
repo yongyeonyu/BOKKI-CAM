@@ -19,6 +19,21 @@ public struct LUTRGB: Codable, Equatable, Sendable {
     }
 }
 
+/// PERF1117: a cube's stored value. Float is what the renderer uses (`prepare` turns every value into `Float`),
+/// and half the memory of `LUTRGB` for the ~36 thousand values a 33³ cube holds.
+public struct LUTRGBFloat: Codable, Equatable, Sendable {
+    public let red: Float
+    public let green: Float
+    public let blue: Float
+
+    public init(red: Float, green: Float, blue: Float) throws {
+        guard red.isFinite, green.isFinite, blue.isFinite else { throw CubeLUTError.nonFiniteValue }
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+}
+
 public enum LUTIntensity {
     public static func clamped(_ value: Double) -> Double {
         guard value.isFinite else { return 0 }
@@ -52,9 +67,9 @@ public struct CubeLUT: Codable, Equatable, Sendable {
     public let title: String?
     public let domainMinimum: LUTRGB
     public let domainMaximum: LUTRGB
-    public let values: [LUTRGB]
+    public let values: [LUTRGBFloat]
 
-    public init(descriptor: LUTDescriptor, title: String?, domainMinimum: LUTRGB, domainMaximum: LUTRGB, values: [LUTRGB]) throws {
+    public init(descriptor: LUTDescriptor, title: String?, domainMinimum: LUTRGB, domainMaximum: LUTRGB, values: [LUTRGBFloat]) throws {
         guard descriptor.size >= 2 else { throw CubeLUTError.invalidSize }
         let expected: Int
         switch descriptor.dimension {
@@ -143,9 +158,9 @@ public extension CubeLUT {
                         + (y == 0 ? lower[1] : upper[1]) * size
                         + (x == 0 ? lower[0] : upper[0])
                     let value = values[index]
-                    result.red += value.red * weight
-                    result.green += value.green * weight
-                    result.blue += value.blue * weight
+                    result.red += Double(value.red) * weight
+                    result.green += Double(value.green) * weight
+                    result.blue += Double(value.blue) * weight
                 }
             }
         }
@@ -155,13 +170,13 @@ public extension CubeLUT {
 
     private func sample1D(_ normalized: [Double]) -> LUTRGB {
         let size = descriptor.size
-        func channel(_ value: Double, _ component: KeyPath<LUTRGB, Double>) -> Double {
+        func channel(_ value: Double, _ component: KeyPath<LUTRGBFloat, Float>) -> Double {
             let position = value * Double(size - 1)
             let lower = Int(position.rounded(.down))
             let upper = min(lower + 1, size - 1)
             let fraction = position - Double(lower)
-            return values[lower][keyPath: component] * (1 - fraction)
-                + values[upper][keyPath: component] * fraction
+            return Double(values[lower][keyPath: component]) * (1 - fraction)
+                + Double(values[upper][keyPath: component]) * fraction
         }
         return LUTRGB.unchecked(
             red: channel(normalized[0], \.red),
@@ -398,7 +413,7 @@ public struct CubeLUTParser: Sendable {
         var size: Int?
         var domainMinimum = try LUTRGB(red: 0, green: 0, blue: 0)
         var domainMaximum = try LUTRGB(red: 1, green: 1, blue: 1)
-        var values: [LUTRGB] = []
+        var values: [LUTRGBFloat] = []
         var seen: Set<String> = []
         var sawContent = false
 
@@ -436,7 +451,7 @@ public struct CubeLUTParser: Sendable {
             default:
                 if directive.hasPrefix("LUT_") || directive == "TITLE" { throw CubeLUTError.unsupportedDirective(directive) }
                 guard size != nil, parts.count == 3, let r = Double(parts[0]), let g = Double(parts[1]), let b = Double(parts[2]) else { throw size == nil ? CubeLUTError.dataBeforeSize : CubeLUTError.invalidData }
-                values.append(try LUTRGB(red: r, green: g, blue: b))
+                values.append(try LUTRGBFloat(red: Float(r), green: Float(g), blue: Float(b)))
             }
         }
 
@@ -463,7 +478,7 @@ extension CubeLUTParser {
         return text.withUTF8 { bytes -> CubeLUT? in
             var title: String?
             var size: Int?
-            var values: [LUTRGB] = []
+            var values: [LUTRGBFloat] = []
             var index = 0
             let count = bytes.count
             while index < count {
@@ -507,14 +522,14 @@ extension CubeLUTParser {
     }
 
     /// Three numbers and nothing else, or nil.
-    private static func rgb(_ bytes: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int) -> LUTRGB? {
+    private static func rgb(_ bytes: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int) -> LUTRGBFloat? {
         var index = start
         guard let red = number(bytes, &index, end), let green = number(bytes, &index, end), let blue = number(bytes, &index, end) else { return nil }
         while index < end {
             guard bytes[index] == 32 || bytes[index] == 9 else { return nil }
             index += 1
         }
-        return try? LUTRGB(red: red, green: green, blue: blue)
+        return try? LUTRGBFloat(red: Float(red), green: Float(green), blue: Float(blue))
     }
 
     /// A plain decimal, correctly rounded: at most 15 digits over a power of ten that a Double holds exactly.
@@ -551,12 +566,12 @@ extension CubeLUTParser {
 public enum LUTCatalog {
     public static func identity3D(size: Int = 2, identifier: String = "identity", name: String = "Identity") -> CubeLUT {
         let validSize = max(2, size)
-        var values: [LUTRGB] = []
+        var values: [LUTRGBFloat] = []
         for blue in 0..<validSize {
             for green in 0..<validSize {
                 for red in 0..<validSize {
                     let divisor = Double(validSize - 1)
-                    values.append(try! LUTRGB(red: Double(red) / divisor, green: Double(green) / divisor, blue: Double(blue) / divisor))
+                    values.append(try! LUTRGBFloat(red: Float(Double(red) / divisor), green: Float(Double(green) / divisor), blue: Float(Double(blue) / divisor)))
                 }
             }
         }

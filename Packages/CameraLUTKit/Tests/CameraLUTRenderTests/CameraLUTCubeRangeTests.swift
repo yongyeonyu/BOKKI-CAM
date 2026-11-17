@@ -23,13 +23,13 @@ final class CameraLUTCubeRangeTests: XCTestCase {
 
     private func cubeFiles() throws -> [(name: String, lut: CubeLUT)] {
         let urls = try FileManager.default.contentsOfDirectory(at: bundledCubes, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "cube" }
+            .filter { $0.pathExtension == CubeLUTBinary.fileExtension }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         XCTAssertGreaterThan(urls.count, 20)
         return try urls.map { url in
             let name = url.deletingPathExtension().lastPathComponent
-            return (name, try CubeLUTParser().parse(try String(contentsOf: url, encoding: .utf8),
-                                                    identifier: "shotguide-\(name)", name: name, source: .builtIn))
+            return (name, try CubeLUTBinary.decode(try Data(contentsOf: url), identifier: "shotguide-\(name)",
+                                                   name: name, source: .builtIn))
         }
     }
 
