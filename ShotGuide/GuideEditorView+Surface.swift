@@ -421,7 +421,10 @@ extension GuideEditorView {
                             ? Edge.Set() : .all
                     )
                     .onCameraCaptureEvent(
-                        isEnabled: camera.accessState == .ready && !camera.isBusy && !showingRecentCapture,
+                        // REVIEW1117-UI: same gate as the on-screen shutter, so Camera Control and the volume
+                        // buttons can also cancel a starting take or queue the next one.
+                        isEnabled: camera.accessState == .ready && !(camera.isBusy && !camera.acceptsRecordingControl)
+                            && !showingRecentCapture,
                         defaultSoundDisabled: false
                     ) { event in
                         await cameraCaptureEvent(event)
