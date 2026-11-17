@@ -386,9 +386,7 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
     }
 
     private static func iso8601(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
+        DiagnosticTimestamp.iso8601Fractional.string(from: date)
     }
 
     private static func exifDate(_ date: Date) -> String {

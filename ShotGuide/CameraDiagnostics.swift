@@ -597,7 +597,7 @@ final class CameraDiagnostics: @unchecked Sendable {
     func beginCinematicFocusAttempt(fields: [String: String]) {
         var breadcrumb = CameraPrivacySanitizer.sanitizedFields(fields)
         breadcrumb["session_id"] = sessionIdentifier
-        breadcrumb["began_at"] = ISO8601DateFormatter().string(from: Date())
+        breadcrumb["began_at"] = DiagnosticTimestamp.iso8601.string(from: Date())
         UserDefaults.standard.set(breadcrumb, forKey: Self.cinematicFocusBreadcrumbKey)
         record("cinematic_subject_focus_attempt", fields: fields)
     }
@@ -1103,4 +1103,15 @@ final class CameraDiagnostics: @unchecked Sendable {
         }
         return result == KERN_SUCCESS ? UInt64(info.resident_size) : 0
     }
+}
+
+/// REFACTOR1117: one ISO 8601 formatter per format instead of a new one per call. `ISO8601DateFormatter`
+/// is thread-safe once configured, and these are never reconfigured.
+enum DiagnosticTimestamp {
+    nonisolated(unsafe) static let iso8601 = ISO8601DateFormatter()
+    nonisolated(unsafe) static let iso8601Fractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
 }

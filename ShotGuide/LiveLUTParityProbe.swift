@@ -1,3 +1,5 @@
+#if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+// REFACTOR1117: test-only probe; not compiled into Release.
 import CameraPreviewKit
 import CameraQualityCore
 import LUTKit
@@ -404,3 +406,4 @@ enum LiveLUTParityProbe {
         try? context.writeJPEGRepresentation(of: CIImage(cvPixelBuffer: buffer), to: url, colorSpace: p3)
     }
 }
+#endif

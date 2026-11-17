@@ -148,7 +148,7 @@ extension CameraCaptureController {
             CameraDiagnostics.shared.record("processing_queue_item", fields: [
                 "id": item.id,
                 "kind": item.kind,
-                "captured_at": ISO8601DateFormatter().string(from: item.capturedAt),
+                "captured_at": DiagnosticTimestamp.iso8601.string(from: item.capturedAt),
                 "stage": item.stage,
                 "completed": String(item.completed),
                 "can_retry": String(item.canRetry),

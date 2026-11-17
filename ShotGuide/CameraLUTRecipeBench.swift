@@ -1,3 +1,5 @@
+#if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+// REFACTOR1117: test-only probe; not compiled into Release.
 import CameraMediaProcessing
 import CameraMediaProcessing
 import CameraQualityRender
@@ -252,3 +254,4 @@ extension CameraCaptureController {
         }
     }
 }
+#endif
