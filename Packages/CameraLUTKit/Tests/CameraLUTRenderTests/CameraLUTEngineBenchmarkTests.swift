@@ -38,7 +38,7 @@ final class CameraLUTEngineBenchmarkTests: XCTestCase {
         report("library_load_all_cores", try median(7) { cubes = CameraLUTPresets.load(cubesIn: bundledCubes, onSkipped: nil) })
         let values = cubes.reduce(0) { $0 + $1.values.count }
         report("library_cube_count", Double(cubes.count), "cubes")
-        report("library_values_bytes", Double(values * MemoryLayout<LUTRGB>.stride) / 1_048_576, "MiB")
+        report("library_values_bytes", Double(values * MemoryLayout<LUTRGBFloat>.stride) / 1_048_576, "MiB")
         let sources = bundledCubes.deletingLastPathComponent().appendingPathComponent("LUTSources", isDirectory: true)
         let url = sources.appendingPathComponent("seoul_film").appendingPathExtension("cube")
         let file = FileManager.default.fileExists(atPath: url.path)

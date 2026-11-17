@@ -126,8 +126,8 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         }
         cacheLock.unlock()
 
-        let floats = lut.values.flatMap { value in
-            [Float(value.red), Float(value.green), Float(value.blue), Float(1)]
+        let floats: [Float] = lut.values.flatMap { (value: LUTRGBFloat) -> [Float] in
+            [value.red, value.green, value.blue, 1]
         }
         let prepared = CameraPreparedLUTCube(
             identifier: lut.descriptor.identifier,
@@ -548,9 +548,9 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         combine(UInt64(truncatingIfNeeded: lut.values.count))
         lut.values.withUnsafeBufferPointer { values in
             for value in values {
-                combine(value.red.bitPattern)
-                combine(value.green.bitPattern)
-                combine(value.blue.bitPattern)
+                combine(UInt64(value.red.bitPattern))
+                combine(UInt64(value.green.bitPattern))
+                combine(UInt64(value.blue.bitPattern))
             }
         }
         return hash

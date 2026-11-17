@@ -26,15 +26,15 @@ enum CubeLUTBinary {
         let dataStart = headerBytes + titleBytes
         guard titleBytes >= 0, data.count == dataStart + count * 12 else { throw DecodeError.wrongLength }
         let title = titleBytes == 0 ? nil : String(decoding: data.subdata(in: headerBytes..<dataStart), as: UTF8.self)
-        var values: [LUTRGB] = []
+        var values: [LUTRGBFloat] = []
         values.reserveCapacity(count)
         try data.withUnsafeBytes { raw in
             for index in 0..<count {
                 let base = dataStart + index * 12
-                func component(_ shift: Int) -> Double {
-                    Double(Float(bitPattern: UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: base + shift, as: UInt32.self))))
+                func component(_ shift: Int) -> Float {
+                    Float(bitPattern: UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: base + shift, as: UInt32.self)))
                 }
-                values.append(try LUTRGB(red: component(0), green: component(4), blue: component(8)))
+                values.append(try LUTRGBFloat(red: component(0), green: component(4), blue: component(8)))
             }
         }
         let descriptor = LUTDescriptor(identifier: identifier, name: name, source: source, dimension: .threeD, size: size)
@@ -51,7 +51,7 @@ enum CubeLUTBinary {
         append(1); append(UInt32(cube.descriptor.size)); append(UInt32(title.count))
         data.append(title)
         for value in cube.values {
-            for component in [value.red, value.green, value.blue] { append(Float(component).bitPattern) }
+            for component in [value.red, value.green, value.blue] { append(component.bitPattern) }
         }
         return data
     }

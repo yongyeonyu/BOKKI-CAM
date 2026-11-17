@@ -50,9 +50,9 @@ final class CameraLUTLibraryRobustnessTests: XCTestCase {
     func testPreparedCubeCacheKeepsTheMostRecentlyUsed() throws {
         let renderer = CameraLUTRenderer()
         func cube(_ seed: Int) throws -> CubeLUT {
-            var values: [LUTRGB] = []
+            var values: [LUTRGBFloat] = []
             for b in 0..<2 { for g in 0..<2 { for r in 0..<2 {
-                values.append(try LUTRGB(red: Double(r), green: Double(g), blue: min(1, Double(b) + Double(seed) / 1000)))
+                values.append(try LUTRGBFloat(red: Float(r), green: Float(g), blue: min(1, Float(b) + Float(seed) / 1000)))
             } } }
             return try CubeLUT(descriptor: LUTDescriptor(identifier: "c\(seed)", name: "c", source: .userImported,
                                                          dimension: .threeD, size: 2),

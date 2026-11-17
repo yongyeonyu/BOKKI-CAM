@@ -39,6 +39,24 @@ final class CubeLUTBinaryTests: XCTestCase {
         }
     }
 
+    /// The renderer's input is what it was before values were stored as Float: `Float(Double(text))`, worked out here
+    /// straight from the file text without the parser.
+    func testPreparedBytesEqualTheOriginalDoubleThenFloatConversion() throws {
+        for url in try files("LUTSources", "cube") {
+            let name = url.deletingPathExtension().lastPathComponent
+            var expected = [Float]()
+            for line in try String(contentsOf: url, encoding: .utf8).split(whereSeparator: \.isNewline) {
+                let parts = line.split(separator: " ")
+                guard parts.count == 3, let r = Double(parts[0]), let g = Double(parts[1]), let b = Double(parts[2]) else { continue }
+                expected += [Float(r), Float(g), Float(b), 1]
+            }
+            let packed = try CubeLUTBinary.decode(
+                try Data(contentsOf: shotGuide.appendingPathComponent("LUTs/\(name).cubebin")),
+                identifier: "shotguide-\(name)", name: name, source: .builtIn)
+            XCTAssertEqual(try CameraLUTRenderer().prepare(packed).rgbaFloatData, expected.withUnsafeBytes { Data($0) }, name)
+        }
+    }
+
     func testRoundTripAndBadFilesAreRefused() throws {
         let cube = LUTCatalog.identity3D(size: 5, identifier: "a", name: "A")
         let data = CubeLUTBinary.encode(cube)

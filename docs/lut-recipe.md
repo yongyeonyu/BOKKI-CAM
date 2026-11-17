@@ -6,7 +6,7 @@ A look's colour decisions as a formula, computed per pixel in OKLab, not read fr
 
 ENGSHARE1102: this repository owns the engine. `CameraLUTKit` holds the formula, the recipes, the face finish and the city list (`CameraLUTPresets`); `ShotGuide/LUTs` holds the cube files. BOKKI Filter reads both through relative paths in its `project.yml` and never changes them, so both folders must stay side by side in `~/Documents`.
 
-PERF1117: the bundled cubes are `ShotGuide/LUTs/*.cubebin` (float32, half the size, no parsing at launch). The text originals are `ShotGuide/LUTSources/*.cube`; the `Scripts/generate_*_lut*.py` scripts write there. After changing one, run `python3 -I Scripts/build_cubebin.py` and commit both; `CubeLUTBinaryTests` fails when they disagree. `CameraLUTPresets.load` reads `.cubebin` first and falls back to `.cube`, so BOKKI Filter needs no change.
+PERF1117: the bundled cubes are `ShotGuide/LUTs/*.cubebin` (float32, half the size, no parsing at launch). The text originals are `ShotGuide/LUTSources/*.cube`; the `Scripts/generate_*_lut*.py` scripts write there. After changing one, run `python3 -I Scripts/build_cubebin.py` and commit both; `CubeLUTBinaryTests` fails when they disagree. `CubeLUT.values` is `[LUTRGBFloat]` (Float; domain and `sample` results stay `LUTRGB` Double). `CameraLUTPresets.load` reads `.cubebin` first and falls back to `.cube`, so BOKKI Filter needs no change.
 
 ## Who can change what
 
