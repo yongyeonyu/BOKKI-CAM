@@ -40,6 +40,9 @@ final class HorizonLockSyncMonitor: @unchecked Sendable {
     private var latestEstimate: HorizonLockSyncEstimator.Estimate?
     private var bestConfidentEstimate: HorizonLockSyncEstimator.Estimate?
     private var formatKey: String?
+    /// The capturing camera (device type and position): sensors read out at different speeds, so each
+    /// keeps its own offset.
+    private var cameraIdentity = "unknown"
     private var storedBase: Double?
     private var intervals: [Double] = []
     private var measurements = 0
@@ -57,6 +60,16 @@ final class HorizonLockSyncMonitor: @unchecked Sendable {
 
     /// The measured constant offset for the running format: the kept value, or nil before any measurement.
     var baseOffsetSeconds: Double? { lock.withLock { storedBase } }
+
+    /// Names the camera the frames come from. A different camera starts a new measurement.
+    func setCamera(_ identity: String) {
+        let changed = lock.withLock { () -> Bool in
+            guard identity != cameraIdentity else { return false }
+            cameraIdentity = identity
+            return true
+        }
+        if changed { reset() }
+    }
 
     func reset() {
         lock.withLock {
@@ -127,6 +140,7 @@ final class HorizonLockSyncMonitor: @unchecked Sendable {
             return [
                 "final": String(final),
                 "format": formatKey ?? "unknown",
+                "camera": cameraIdentity,
                 "frame_rate": String(format: "%.2f", measuredFrameRate ?? 0),
                 "measurements": String(measurements),
                 "registration_failures": String(registrationFailures),
@@ -210,15 +224,15 @@ final class HorizonLockSyncMonitor: @unchecked Sendable {
             sourceSize = (width, height)
             guard formatKey == nil, let rate = measuredFrameRate else { return }
             let rounded = [24.0, 25, 30, 48, 50, 60, 100, 120, 240].min { abs($0 - rate) < abs($1 - rate) } ?? rate
-            let key = Self.storageKey(width: width, height: height, frameRate: rounded)
+            let key = Self.storageKey(camera: cameraIdentity, width: width, height: height, frameRate: rounded)
             formatKey = key
             let kept = defaults.object(forKey: key) as? Double
             storedBase = kept.flatMap { HorizonLockSyncEstimator.searchRangeSeconds.contains($0) ? $0 : nil }
         }
     }
 
-    static func storageKey(width: Int, height: Int, frameRate: Double) -> String {
-        "camera.video.horizonSyncBase.\(max(width, height))x\(min(width, height))@\(Int(frameRate.rounded()))"
+    static func storageKey(camera: String, width: Int, height: Int, frameRate: Double) -> String {
+        "camera.video.horizonSyncBase.\(camera).\(max(width, height))x\(min(width, height))@\(Int(frameRate.rounded()))"
     }
 
     // MARK: - Image turn

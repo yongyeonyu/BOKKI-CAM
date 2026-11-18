@@ -72,7 +72,25 @@ final class HorizonLockSyncMonitorTests: XCTestCase {
     }
 
     func testStorageKeyIsOrientationFree() {
-        XCTAssertEqual(HorizonLockSyncMonitor.storageKey(width: 1080, height: 1920, frameRate: 29.97),
-                       HorizonLockSyncMonitor.storageKey(width: 1920, height: 1080, frameRate: 30))
+        XCTAssertEqual(HorizonLockSyncMonitor.storageKey(camera: "wide.1", width: 1080, height: 1920, frameRate: 29.97),
+                       HorizonLockSyncMonitor.storageKey(camera: "wide.1", width: 1920, height: 1080, frameRate: 30))
+    }
+
+    /// Sensors read out at different speeds, so the front and back cameras keep separate offsets.
+    func testStorageKeyIsPerCamera() {
+        XCTAssertNotEqual(HorizonLockSyncMonitor.storageKey(camera: "wide.1", width: 1920, height: 1080, frameRate: 30),
+                          HorizonLockSyncMonitor.storageKey(camera: "wide.2", width: 1920, height: 1080, frameRate: 30))
+    }
+
+    func testChangingTheCameraStartsANewMeasurement() {
+        let defaults = UserDefaults(suiteName: "HorizonLockSyncMonitorTests")!
+        defaults.removePersistentDomain(forName: "HorizonLockSyncMonitorTests")
+        let monitor = HorizonLockSyncMonitor(defaults: defaults) { _ in nil }
+        monitor.setCamera("wide.1")
+        XCTAssertEqual(monitor.report(final: false)["camera"], "wide.1")
+        monitor.setCamera("wide.2")
+        XCTAssertEqual(monitor.report(final: false)["camera"], "wide.2")
+        XCTAssertEqual(monitor.report(final: false)["format"], "unknown")
+        XCTAssertNil(monitor.baseOffsetSeconds)
     }
 }

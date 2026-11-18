@@ -248,6 +248,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         }
     }
 
+    /// HZSYNC1117: the camera the frames come from, so the measured sync offset is kept per sensor.
+    func setSyncCamera(_ identity: String) {
+        syncMonitor?.setCamera(identity)
+    }
+
     var shakeCropScaleValue: Double { shakeCropScale }
     /// The pipeline must run whenever roll levelling OR translation
     /// stabilization is active. `mode != .off` alone is wrong: a shake-only
@@ -479,8 +484,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     }
 
     func stop() {
-        if let syncMonitor, syncMonitor.report(final: true)["measurements"] != "0" {
-            CameraDiagnostics.shared.record("horizon_sync_report", fields: syncMonitor.report(final: true))
+        if let report = syncMonitor?.report(final: true), report["measurements"] != "0" {
+            CameraDiagnostics.shared.record("horizon_sync_report", fields: report)
         }
         motionSource.stop()
         publishReadiness(.stopped)

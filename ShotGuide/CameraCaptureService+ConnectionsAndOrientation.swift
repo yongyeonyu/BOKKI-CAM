@@ -468,6 +468,7 @@ extension CameraCaptureService {
         if let device = currentVideoInput?.device {
             processor.setStabilizationProjection(fieldOfView: Double(device.activeFormat.videoFieldOfView),
                                                  zoom: Double(device.videoZoomFactor))
+            processor.setSyncCamera("\(device.deviceType.rawValue).\(device.position.rawValue)")
         }
         // HZREG27001: leveling is the requested capture behavior, not optional
         // decoration. A resource tier must never leave the switch on while
