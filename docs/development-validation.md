@@ -1,6 +1,6 @@
 # 개발 검증 명령
 
-빌드, 설치, 로그, 테스트 명령입니다. 과거 검증 이력은 `git show 1903d9a:docs/development-validation.md`로 봅니다. 남은 검증은 [backlog.md](backlog.md)에 있습니다.
+빌드, 설치, 로그, 테스트 명령입니다. 과거 검증 이력은 `git show 1903d9a:docs/development-validation.md`로 봅니다. 남은 검증·실기기 테스트는 [test.md](../test.md)에 있습니다.
 
 ## 기기
 | 기기 | CoreDevice ID | 비고 |
@@ -59,7 +59,8 @@ Scripts/run_device_unit_tests.sh <기기 UDID> -only-testing:ShotGuideTests/<Cla
 ```
 호스트 앱을 카메라 제한 인자로 띄운다(GRIDNIGHT1112). 그냥 `xcodebuild test`로 돌리면 앱이 카메라를 잡아 하드웨어 테스트가 실패하고 대기 촬영 작업이 돈다. 테스트 중 폰의 BOKKI CAM에는 "Camera restricted by policy"가 보이는 것이 정상이며, 다른 카메라 앱을 켜면 테스트가 실패한다. 일부 테스트는 사진 앱에 테스트 영상을 저장한다. 메뉴 화면 확인: `-ShotGuideUITestMenuProbe "<메뉴 제목>"`(예: `"White Balance"`), 실행 6초 뒤 그 메뉴가 열린다.
 
-- 스크립트 기본 DerivedData는 `/private/tmp`라 `BOKKI_TEST_DERIVED=/Volumes/BOKKICamWork/unit-dd`를 앞에 붙인다(끝나면 지운다).
+- DerivedData: `/Volumes/BOKKICamWork`가 마운트돼 있으면 스크립트 기본값이 `/Volumes/BOKKICamWork/tmp/unit-dd`다(SCRATCHDIR1118, 끝나면 `rm -rf /Volumes/BOKKICamWork/tmp/unit-dd`). 요청별로 나누려면 `BOKKI_TEST_DERIVED=/Volumes/BOKKICamWork/tmp/<요청ID>/unit-dd`.
+- 결과: 끝에 `passed N / failed M / restarts R`, 실패한 테스트 이름, `log: build/validation/UNIT-<시각>/unit.log`를 출력한다. 보고·커밋의 `Tests:` 줄은 이 숫자를 쓴다. 실기기 전에 앱 빌드만 확인하려면 위 앱 빌드 명령의 `build`를 `build-for-testing`으로 바꾼다.
 - 시작 직후 폰 화면을 본다. XCTest 암호 입력 창이 앱을 가리면 그동안의 테스트가 모두 실패한다(11/15 24건).
 - 배치 한 번의 실패 수를 회귀 지표로 쓰지 않는다. 지도 타일·카메라 점유·암호 창 같은 앞 테스트의 영향이 섞이므로, 실패한 것만 격리 재실행해 확인한다. 한 번에 전체가 통과한 기록이 있어야 "전체 통과"라고 쓴다.
 - 앱 단위 테스트는 시뮬레이터에서 돌지 않는다(앱이 `ScreenCaptureKit`을 import하고 시뮬레이터 SDK에 없다).
@@ -102,9 +103,7 @@ ShotGuideTests는 앱과 같은 Swift package product를 정적으로 다시 링
 
 ## 실행 기본 — SIMRUL1003
 
-- 앱 검증은 아래 iPhone 11 Pro·iPhone 18 Pro Max 두 실기기를 기본으로 하고 기기별 결과를 기록한다. 한 기기의 연결/잠금 문제는 미실행으로 남기며 자동으로 시뮬레이터를 만들지 않는다.
-- simulator 기기 생성·runtime 다운로드/설치 **전에** 용도·대상·예상 추가 용량·정리 범위를 설명하고 사용자 확인을 받는다. 과거 승인이나 이 문서의 명령 예시 자체는 새 생성의 승인이 아니다.
-- 사용한 용도가 끝나면 결과 요약을 보존하고 임시 기기·이번에 추가한 runtime/다운로드·그 용도의 simulator build/cache/runner/xcresult/첨부/로그를 폐기한다. 실기기 산출물·배포 파일·소스·사용자 원본·다른 작업의 공유 자원은 보존한다. 삭제 범위·종료 시점·정리 readback은 [engineering-rules.md §10](engineering-rules.md#10-실기기-기본시뮬레이터-사전-확인과-폐기--simrul1003)을 따른다.
+두 실기기가 기본이고, 시뮬레이터 생성·runtime 설치는 사전 확인 뒤에만 한다. 이 문서의 명령 예시는 승인이 아니다. 기준은 [engineering-rules.md §10](engineering-rules.md#10-실기기-기본시뮬레이터-사전-확인과-폐기--simrul1003).
 
 
 ## devicectl 프로브
@@ -117,7 +116,7 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 
 `build/validation/IP11NIGHT1101/<batch>.json` 큐를 iPhone 11에서 실행하고 `<batch>.results.jsonl`과 항목별 폴더를 남깁니다. 보통은 `build/validation/LITE1103/combo.sh <batch> [app]`로 돌립니다(잠자기 방지, 로그 `LITE1103/<batch>.log`). iPhone 18은 `BOKKI_DEVICE=<ID>`를 앞에 붙입니다(잠금은 기본값 `/tmp/bokki-device-<ID>.lock`).
 
-- 측정 빌드: `build/validation/LITE1103/build.sh <tag>` → `/private/tmp/lite-w0-dd/Build/Products/Release-iphoneos/ShotGuide.app`. 측정에 쓴 앱은 `LITE1103/app-<tag>/`에 복사해 둡니다.
+- 측정 빌드: `build/validation/LITE1103/build.sh <tag>` → `/private/tmp/lite-w0-dd/Build/Products/Release-iphoneos/ShotGuide.app`(내장 디스크 경로라 SCRATCH1116에 어긋남: 쓸 때 스크립트의 DerivedData를 `/Volumes/BOKKICamWork/tmp/<요청ID>/`로 바꾼다). 측정에 쓴 앱은 `LITE1103/app-<tag>/`에 복사해 둡니다.
 - 직접 실행할 때는 앱 인자 앞에 `--`가 필요합니다: `xcrun devicectl device process launch --device <ID> --terminate-existing com.taption.shotguide -- -ShotGuideUITestPerformance …`. 없으면 devicectl이 `-t`를 자기 옵션으로 읽어 실패합니다.
 - `-ShotGuideUITestPerformance`만 주면 기본 프로브가 실제로 촬영해 사진 앱에 저장합니다. 단독 실행은 하지 않습니다.
 
@@ -236,7 +235,7 @@ Scripts/run_host_tests.sh
 - **heartbeat의 프레임 간격·누락 수치는 프로브 탭 기준이다.** 네이티브 16:9 녹화에는 탭이 없어 `delivered_frames=0`이고, 4:3 크롭 경로의 간격도 저장 파일에는 없었다(BATCH1110). 저장본 완전성은 `recording_track_readback`의 `video_sample_count`와 `video_start/end_seconds`로 본다.
 - **반복 녹화 프로브는 처리본이 계획된 촬영에서만 두 번째 Photos 자산을 요구한다(PROBEDRV1110).** LUT·Voice Clear·HUD·수평·심도가 없는 촬영은 원본 1개가 정상이며, 결과 메타데이터 `derivedOutputPlanned=false`와 `single_video_save_plan derived_output_planned=false`로 구분한다. 11/9 이전에는 이런 촬영이 `Missing or reused Photos assets`로 실패 처리되어 1사이클에서 멈췄다(VOICEOFF1108 vc-off도 같은 경우).
 - **AirPods 경로는 자동 테스트에서 간헐적으로만 탄다.** 연결만 된 상태(A2DP)에서는 입력이 안 잡힌다(`no_bluetooth_route_evidence`). 착용 여부와 `airpods_recording_start_timing` 유무를 먼저 본다.
-- **설치 직후 첫 실행에서 Dual Aspect가 검게 나올 수 있다.** 다시 실행하면 정상이다(backlog).
+- **설치 직후 첫 실행에서 Dual Aspect가 검게 나올 수 있다.** 다시 실행하면 정상이다(test.md).
 - **번들 ID는 `com.taption.shotguide` 고정**이다(ASC 레코드 `6804921457`).
 - **진단 로그(`camera-latest.jsonl`)는 앱을 종료한 뒤 복사한다(IP18NIGHT1111).** 앱이 쓰는 중에 복사하면 0바이트로 받아지는 경우가 절반쯤 있었다. 0바이트면 잠시 뒤 다시 복사한다.
 - **마무리 질문이 뜨는 촬영(Seoul 같은 사후 처리 LUT, FINISH1105)은 `-ShotGuideUITestFinishChoice finish`를 줘야 내보내기가 돈다.** 주지 않으면 프로브가 "아니오"로 답해 `lut_export_source_quality`가 없다.

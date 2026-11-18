@@ -11,9 +11,13 @@
 set -euo pipefail
 device="${1:?기기 UDID가 필요합니다}"; shift
 root="$(cd "$(dirname "$0")/.." && pwd)"
-derived="${BOKKI_TEST_DERIVED:-/private/tmp/BOKKI-unit-derived}"
+# SCRATCHDIR1118: 외장 작업 이미지가 있으면 그 안의 tmp/ 아래(볼륨 최상위가 아니라 지울 수 있는 곳)에 만든다.
+if [[ -n "${BOKKI_TEST_DERIVED:-}" ]]; then derived="$BOKKI_TEST_DERIVED"
+elif [[ -d /Volumes/BOKKICamWork ]]; then derived=/Volumes/BOKKICamWork/tmp/unit-dd
+else derived=/private/tmp/BOKKI-unit-derived; echo "경고: /Volumes/BOKKICamWork가 없어 내장 디스크($derived)에 빌드합니다." >&2
+fi
 out="${BOKKI_TEST_OUT:-$root/build/validation/UNIT-$(date +%Y%m%dT%H%M%S)}"
-mkdir -p "$out"
+mkdir -p "$out" "$derived"
 cd "$root"
 lockf -t 900 /tmp/bokki-build.lock xcodebuild -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" \
   -destination 'generic/platform=iOS' -configuration Debug -derivedDataPath "$derived" \

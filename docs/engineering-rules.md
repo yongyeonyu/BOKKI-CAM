@@ -7,8 +7,17 @@
 2. 원인은 코드와 로그로 확정한다. 추정이면 추정이라고 쓴다. 같은 접근이 두 번 실패하면 패치를 반복하지 않고 원인을 다시 분석한다.
 3. 요청한 것만 바꾼다. 요청 밖의 UI/UX 변경은 먼저 알리고 승인받는다.
 4. 빌드 → 설치 → (가능하면) 실기기 로그/저장본으로 확인 → 보고.
-5. 실기기 통과 근거가 생긴 ID만 `temp.md`에서 지우고 `test.md`에 날짜·기기·근거·명령·산출물 경로를 남긴다.
-6. 커밋·push·브랜치·TestFlight는 사용자가 요청할 때만 한다.
+5. 실기기 통과 근거가 생긴 ID만 `temp.md`에서 지운다. `test.md`에서는 그 항목을 지우고, "현재 테스트 현황"에 날짜·기기·명령·산출물 경로를 한 줄로 남긴다.
+6. 남은 일이 생기면 `test.md`의 맞는 절에 한 줄로 넣는다: 실기기·손 확인은 "실기기 테스트"(기기 태그 [11]·[18]·[손]), 기기 없이 시작할 수 있는 수정은 "코드 작업", 사용자가 정할 것은 "결정 대기", 재현 안 된 의심은 "불확실". 다른 문서에 할 일 목록을 만들지 않는다.
+7. 커밋·push·브랜치·TestFlight는 사용자가 요청할 때만 한다.
+
+## 1A. 작업 기본값 (에이전트가 매번 다시 정하지 않을 것)
+- 시작: `git status -sb`, `git log --oneline -8`, `test.md`를 먼저 본다. 진행 중인 다른 세션의 변경·잠금을 건드리지 않는다.
+- 코드 리뷰 범위: 따로 정하지 않으면 마지막 `REVIEW…` 커밋 이후의 코드 커밋(빌드 번호·문서 커밋 제외). 재현·코드로 확정한 결함만 고치고, 의심은 `test.md` "불확실"로, 기기 확인이 필요한 것은 "실기기 테스트"로 보낸다.
+- 수정 뒤 확인 순서: 앱 빌드(`build-for-testing`) → 바꾼 곳의 테스트 클래스만 iPhone 11 Pro에서(`run_device_unit_tests.sh … -only-testing:`) → 패키지 코드를 바꿨으면 그 패키지 `swift test`. 전체 실행은 출시 전이나 요청 때만.
+- 한 기기만 연결돼 있으면 그 기기로 하고, 다른 기기는 `test.md` "실기기 테스트"에 남긴다.
+- 문서: 새 날짜 문서·리뷰 문서를 만들지 않는다(§11). 명령은 `development-validation.md`, 규칙은 이 문서, 제품 결정은 `shotguide-session-protocol.md`, 남은 일은 `test.md`.
+- 사용자 보고: 한국어, 결론 먼저, 실행 명령·산출물 경로·확인하지 못한 범위. 안전 검사·권한 때문에 못 한 일은 했다고 쓰지 않고 사용자가 실행할 명령을 준다.
 
 ## 2. 완료의 정의
 | 단계 | 의미 | 완료로 부를 수 있나 |
@@ -62,9 +71,11 @@
 - 주석에는 요청 ID를 남긴다(`// APRFIN2801: …`). 디버그용 임시 코드·AI 설명용 래퍼를 남기지 않는다.
 
 ## 6. 빌드·임시 파일·기기 잠금 (동시에 두 개 금지)
-1. 임시 파일, 빌드 산출물(DerivedData, SPM `.build`·scratch), 시뮬레이터 파일은 외장 디스크 `/Volumes/외장형HDD/dev-scratch/<프로젝트>/`(이 저장소는 `BOKKI-Cam`)에 둔다. 내장 디스크(`/private/tmp`, `~/Library/Developer/Xcode/DerivedData`)에 새로 만들지 않는다.
+1. 임시 파일, 빌드 산출물(DerivedData, SPM `.build`·scratch), 시뮬레이터 파일은 외장 디스크 `/Volumes/외장형HDD/dev-scratch/<프로젝트>/`(이 저장소는 `BOKKI-Cam`)에 둔다. 내장 디스크(`/private/tmp`, `~/Library/Developer/Xcode/DerivedData`)에 새로 만들지 않는다. 대화용 메모·스크립트는 세션 scratchpad에 둔다.
 2. 외장 디스크는 exFAT라 서명이 깨진다. 서명된 빌드(기기 설치·TestFlight)는 `dev-scratch/BOKKI-Cam/BOKKICamWork.sparseimage`(HFS+)를 `/Volumes/BOKKICamWork`에 마운트해 그 안에서 만든다: DerivedData `/Volumes/BOKKICamWork/dd`, SPM `/Volumes/BOKKICamWork/spm`, 로그 `/Volumes/BOKKICamWork/logs/<이름>.log`.
 3. 다 쓰면 지운다(이번 용도에 만든 것만). 다른 세션의 폴더·이미지, 실기기 산출물, 배포 archive·dSYM은 지우지 않는다.
+   - `SCRATCHDIR1118`: 작업마다 `/Volumes/BOKKICamWork/tmp/<요청ID>/`(단위 테스트 DerivedData, 받은 로그·저장본 사본 등)를 만들고 끝나면 이 폴더만 지운다. `/Volumes/<볼륨>/<폴더>`처럼 볼륨 최상위 폴더는 Claude Code 안전 검사가 `rm -rf`를 막으므로 작업 폴더로 쓰지 않는다(11/18 `unit-dd`·`dd` 정리를 사용자가 직접 해야 했음).
+   - 공용으로 다시 쓰는 것: `/Volumes/BOKKICamWork/dd`(앱 DerivedData), `/Volumes/BOKKICamWork/spm`(패키지 캐시), `/Volumes/BOKKICamWork/logs/`(빌드 로그, 이름에 요청 ID). 로그는 보고에 쓴 뒤 그 작업 것만 지운다.
 4. 빌드는 `lockf -t 900 /tmp/bokki-build.lock xcodebuild …`로 한 번에 하나만 돌린다. 성공 판정은 로그의 `** BUILD SUCCEEDED **`.
 5. 실기기 실행 전 기기 잠금 폴더 `/tmp/bokki-device-<UDID>.lock`을 `mkdir`로 잡고, 끝나면 자기 잠금만 지운다. 다른 세션의 잠금은 오래돼 보여도 지우지 않고 묻는다. 같은 경로를 `lockf`로 잡지 않는다(폴더라서 스크립트가 30분 기다리다 멈춘다).
 6. Release·TestFlight 빌드는 커밋된 코드만 있는 깨끗한 git worktree에서 만든다. 다른 작업이 진행 중인 체크아웃에서 만들지 않는다.
@@ -99,6 +110,12 @@
 - 순수 정책은 기존 platform-neutral 패키지로 분리한다. 같은 로직의 앱/패키지 사본이나 새 의존 계층을 만들지 않는다. 한 요청의 구조 변경은 책임 단위 최대10개로 제한한다.
 - 비용 최적화는 취소된 작업 중지·한정 버퍼 재사용·정확한 실패 cache·불필요한 복사/디스크 기록·빌드 중복 제거로 진행한다. 포맷·해상도·FPS·HDR·비트레이트·기능 축소로 대신하지 않는다.
 - source hash가 같은 유효한 검증은 재사용하고 변경/실패 범위만 다시 검사한다. 테스트 전체 성공은 별도 Photos/UI 수락의 성공을 뜻하지 않는다.
-- 완료·통과한 기록은 문서에서 지우고 남은 항목만 `docs/backlog.md`에 둔다. 이력은 git으로 본다(DOCCUT1102). 완료 ID만 temp에서 제거한다.
-- 날짜 붙은 리뷰·점검·결정 문서를 따로 만들지 않는다. 남은 항목은 backlog에 한 줄씩, 사용자가 정한 제품 규칙은 그 주제 문서(`shotguide-session-protocol.md`, `device-feature-table.md`, 이 문서)에 넣는다.
+- 완료·통과한 기록은 문서에서 지우고 남은 항목만 `test.md`에 둔다(DOCCUT1102, DOCTEST1118). 이력은 git으로 본다. 완료 ID만 temp에서 제거한다.
+- 날짜 붙은 리뷰·점검·결정 문서를 따로 만들지 않는다. 남은 항목은 `test.md`에 한 줄씩(줄 앞에 출처 ID), 사용자가 정한 제품 규칙은 그 주제 문서(`shotguide-session-protocol.md`, `device-feature-table.md`, 이 문서)에 넣는다.
+
+## 12. 커밋
+- 제목: `<요청ID>: <무엇이 어떻게 바뀌었나>` 한 줄(영어, 현재형, 예: `HZSYNC1117: Horizon Lock rotates each frame by the roll at its capture time`). 여러 ID면 `A/B: …`. TestFlight 빌드 번호 올림은 `Build N (TestFlight)` 단독 커밋.
+- 본문: 원인과 바뀐 동작을 `-` 목록으로, 마지막에 `Tests: <기기> <범위> <통과>/<실패>`(예: `Tests: iPhone 11 Pro HorizonLockTests 56/0, package 187/187`). 돌리지 않은 테스트는 적지 않는다.
+- 코드와 그 코드의 문서 갱신은 같은 커밋에 넣어도 된다. 다른 요청의 변경을 섞지 않는다.
+- 커밋 전 `git status --short`로 다른 세션의 미커밋 파일이 섞이지 않았는지 본다. `build/`는 git에서 빠져 있다.
 - 이전 Photos 삭제/녹화가 진행 중인 기기는 종료·재설치·중복 요청하지 않는다. 기존 작업의 완료 readback 후에만 후속 검증을 시작한다.

@@ -1,11 +1,11 @@
 # ShotGuide 문서 안내
 
-남은 작업은 [backlog.md](backlog.md) 한 곳에만 둡니다. 다른 문서는 지금 유효한 규칙·명령·참고 사실만 담고, 끝난 기록은 지웁니다.
+남은 작업·실기기 테스트·결정 대기·테스트 현황은 루트 [test.md](../test.md) 한 곳에만 둡니다(DOCTEST1118). 다른 문서는 지금 유효한 규칙·명령·참고 사실만 담고, 끝난 기록은 지웁니다. 꼭 지킬 규칙은 루트 `AGENTS.md`.
 
 | 문서 | 용도 |
 |---|---|
-| [backlog.md](backlog.md) | **남은 작업 전체:** 리뷰·점검에서 남은 결함, 기기 검증 대기, 버그, 계획, 결정 대기, 출시 |
-| [engineering-rules.md](engineering-rules.md) | 코드 변경 규칙: 요청 흐름, 완료 정의, 성능, 카메라 방향·손전등·오디오 경로, 구조, 빌드·임시 파일·기기 잠금, 진단 로그 |
+| [../test.md](../test.md) | **남은 작업 전체:** 현재 테스트 현황, 실기기 테스트(기기별), 코드 작업, 결정 대기, 출시, 불확실 |
+| [engineering-rules.md](engineering-rules.md) | 코드 변경 규칙: 요청 흐름, 작업 기본값, 완료 정의, 성능, 카메라 방향·손전등·오디오 경로, 구조, 빌드·임시 파일·기기 잠금, 진단 로그, 커밋 |
 | [shotguide-session-protocol.md](shotguide-session-protocol.md) | 채팅 경계, 유지할 제품 결정(출시 우선순위 포함), 이름·식별자 |
 | [device-feature-table.md](device-feature-table.md) | 칩·메모리·카메라와 기종별 기능 (HWGATE1105) |
 | [development-validation.md](development-validation.md) | 빌드·설치·로그·테스트 명령, 테스트 계층과 출시 게이트, 기기 ID, 프로브, 저장본 확인, 함정 |
@@ -21,10 +21,11 @@
 | [verification/](verification/) | 현재 비교 기준값과 명령: SAVEHW1101, IP11NIGHT1101, BASELINE1101, LITE1103(W0, iPhone 11·18 벤치, 원본 `data/`) |
 | [device-specs/](device-specs/) | 기기 사양 원본과 출처(기능 표의 근거) |
 
-루트: `temp.md` = 열린 요청 안내(git 제외), `test.md` = 현재 테스트 현황, `AGENTS.md` = 작업 규칙.
+루트: `AGENTS.md` = 꼭 지킬 규칙, `test.md` = 남은 작업 전체, `temp.md` = 열린 요청 안내(git 제외). `docs/backlog.md`는 test.md로 옮긴 뒤 안내만 남았습니다.
 
 지운 이력은 git에 있습니다: `git show <커밋>:<파일>`.
 
+- `357e420`: test.md로 합치기 전의 `docs/backlog.md`와 `test.md`
 - `1903d9a`: 11/2 이전 문서와 `test.md`
 - `5a5ab11`: 11/12까지의 `test.md`
 - `e3ea6e4`: 11/16에 정리한 리뷰·점검·결정 문서(`code-review-1107.md`, `code-review-1111.md`, `audit-2026-11-13.md`, `qa-release-2026-11-14.md`, `hand-check-127.md`, `decisions-1105.md`, `decisions-1107.md`, `review-2026-10-24/`~`review-2026-11-01/`, `verification-history/`, `testing-plan.md`, `ux-optimization-plan.md`, `lightweight-architecture-plan.md`, `project-identity-migration.md`, `handoff-prompt-2026-11-12.md`, `evidence/`)
