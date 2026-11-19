@@ -58,6 +58,8 @@ struct ShotGuideApp: App {
     @State private var guideEditor: GuideEditorView?
     /// PSTART1025V #1: the active event is recorded once per launch, not on every activation.
     @State private var recordedFirstActive = false
+    /// PAY1120 (user): 7 days free, then everything stops until the one-time unlock is bought.
+    @State private var purchases = PurchaseStore()
 
     init() {
         ProductDiagnostics.start()   // POSTHOG1116: warnings and errors only, before anything can fail
@@ -104,11 +106,30 @@ struct ShotGuideApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if presentsCamera, let guideEditor {
+                if purchases.access == .unknown {
+                    Color.black.ignoresSafeArea()
+                } else if !purchases.allowsUse {
+                    PaywallView(store: purchases)
+                } else if presentsCamera, let guideEditor {
                     guideEditor
                         .task { await lockedCaptureImporter.start() }
                 } else {
                     Color.clear
+                }
+            }
+            .environment(purchases)
+            .task { await purchases.load() }
+            // The camera is built only while use is allowed, so a locked app never starts a session; when the trial
+            // ends it is released and the purchase screen takes its place.
+            .onChange(of: purchases.allowsUse, initial: true) { _, allowed in
+                if allowed {
+                    if scenePhase == .active {
+                        if guideEditor == nil { guideEditor = GuideEditorView() }
+                        presentsCamera = true
+                    }
+                } else {
+                    guideEditor = nil
+                    presentsCamera = false
                 }
             }
             .onChange(of: scenePhase, initial: true) { _, phase in
@@ -116,8 +137,11 @@ struct ShotGuideApp: App {
                     CaptureIdleScheduler.cancelCurrentWork()
                     CaptureIdleScheduler.resumePriorityWhenActive()
                     BackgroundCompositionCoordinator.resumeForegroundOnlyWork()
-                    if guideEditor == nil { guideEditor = GuideEditorView() }
-                    presentsCamera = true
+                    if purchases.allowsUse {
+                        if guideEditor == nil { guideEditor = GuideEditorView() }
+                        presentsCamera = true
+                    }
+                    Task { await purchases.refreshEntitlements() }
                     // LOCKSAVE1116: Lock Screen captures that could not reach Photos yet are retried on every return.
                     Task { await lockedCaptureImporter.savePending() }
                     // PSTART1025V #1: separates process start from the point SwiftUI starts

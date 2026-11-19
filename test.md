@@ -253,6 +253,10 @@ Multi Photo·Merge
 - [ ] OVLTAP1111 미리보기에서 그리드 선 눌러 편집기: 실기기 터치 확인 [손].
 - [ ] OVLSEG1111 편집기 선택 옆 +/삭제·선 이동: 실기기 조작 확인 [손], 삭제 버튼을 쓰는 UI 테스트 2개 점검.
 
+### 2-6. PAY1120 7일 체험 + 일회성 구매 (구현됨, 미검증)
+- 구현: `ShotGuide/PurchaseStore.swift`(상품 `com.taption.shotguide.unlock` 비소모성, 체험 시작일·시계 하한은 Keychain), `PaywallView.swift`, 설정 About 시트의 Purchase 섹션(상태·가격·Restore Purchases·환불 안내), `ShotGuideApp` 게이트, 로컬 `ShotGuide/Products.storekit`(9.99, 스킴 연결). 순수 로직 `Packages/CameraContracts/.../AccessPolicy.swift`(+테스트 5건 통과).
+- 대기: 상품 ID·가격 확정과 App Store Connect 등록(참고 앱 Encoder의 $9.99 평생 해제를 따랐음), 실기기에서 `-ShotGuideAccess notStarted|trial|expired|unlocked`(Debug)로 화면 확인, Sandbox/StoreKit로 구매·복원·환불 확인, 체험 만료 시 녹화 중이던 촬영 처리, 잠금화면 캡처 확장(ShotGuideCaptureExtension)·Controls 위젯은 아직 잠기지 않음.
+
 ### 2-5. 다른 기종 필요(보유 기기 없음)
 
 - [ ] QAREL1114 TWOLENS1114: 실제 2렌즈 기종에서 Multi Photo·Merge 확인(기기 없음, 11 Pro에서 `-ShotGuideUITestHideTelephoto`로만 확인). 두 칸 배치에서 광각 칸이 납작하게 잘림. Merge·합성 레이아웃 메뉴가 2렌즈에서 맞는지.

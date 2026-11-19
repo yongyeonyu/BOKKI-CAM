@@ -28,7 +28,8 @@ source_run="$(ls "$derived"/Build/Products/*.xctestrun | grep -v restricted | he
 run="$derived/Build/Products/restricted.xctestrun"
 cp "$source_run" "$run"
 for argument in -ShotGuideUITestCameraRestricted -ShotGuideUITestNoPreferencePersistence \
-                -ShotGuideUITestIsolatePendingWork -ShotGuideUITestPerformanceManualStart; do
+                -ShotGuideUITestIsolatePendingWork -ShotGuideUITestPerformanceManualStart \
+                -ShotGuideAccess unlocked; do
   /usr/libexec/PlistBuddy -c "Add :TestConfigurations:0:TestTargets:0:CommandLineArguments: string $argument" "$run"
 done
 only=("$@"); [[ ${#only[@]} -eq 0 ]] && only=(-only-testing:ShotGuideTests)

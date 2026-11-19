@@ -1,0 +1,27 @@
+{
+  "identifier" : "7C2A5E10",
+  "nonRenewingSubscriptions" : [],
+  "products" : [
+    {
+      "displayPrice" : "9.99",
+      "familyShareable" : false,
+      "internalID" : "7C2A5E1001",
+      "localizations" : [
+        {
+          "description" : "Use every BOKKI CAM feature, forever. One-time purchase, no subscription.",
+          "displayName" : "BOKKI CAM Unlock",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.taption.shotguide.unlock",
+      "referenceName" : "BOKKI CAM Unlock",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_failTransactionsEnabled" : false,
+    "_storeKitErrors" : []
+  },
+  "subscriptionGroups" : [],
+  "version" : { "major" : 3, "minor" : 0 }
+}

@@ -32,6 +32,7 @@ APP=/Volumes/BOKKICamWork/dd/Build/Products/Debug-iphoneos/ShotGuide.app
 xcrun devicectl device install app --device <ID> "$APP"
 xcrun devicectl device process launch --device <ID> com.taption.shotguide
 ```
+PAY1120: 7일 체험이 끝나거나 시작 전이면 카메라 대신 구매 화면이 뜬다. 프로브·테스트 실행에는 앱 인자 `-- -ShotGuideAccess unlocked`를 붙인다(Debug·acceptance 빌드 전용, 값은 notStarted|trial|expired|unlocked). `Scripts/run_device_unit_tests.sh`는 이 인자를 이미 넣는다.
 `BSErrorCodeDescription = Locked`면 설치는 됐고 기기 잠금 때문에 실행만 실패한 것이다. 실행 전 기기 잠금 `/tmp/bokki-device-<ID>.lock`을 `mkdir`로 잡는다(남의 잠금은 지우지 않는다).
 
 ## 진단 로그
