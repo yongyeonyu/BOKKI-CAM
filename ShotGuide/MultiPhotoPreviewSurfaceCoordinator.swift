@@ -141,6 +141,8 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
     private var mergeFootprint: MergeFootprint?
     private var mergeAlignment: LensPairAlignment?
     private var mergeAlignmentMisses = 0
+    /// The last few measurements; the drawn alignment follows their median, so one odd measurement does not move the picture.
+    private var mergeAlignmentHistory: [LensPairAlignment] = []
     private var mergeAlignmentTask: Task<Void, Never>?
     private lazy var mergeAlignmentCore = WideExtendedCompositionCore(context: imageContext)
 
@@ -212,6 +214,7 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             mergeUltraWideDistortion = effective
             mergeAlignment = nil
             mergeAlignmentMisses = 0
+            mergeAlignmentHistory = []
             guard var slot = slots[.backUltraWide], slot.front != nil else { return }
             slot.needsDraw = true
             slots[.backUltraWide] = slot
@@ -237,6 +240,7 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             mergeFootprint = footprint
             mergeAlignment = nil
             mergeAlignmentMisses = 0
+            mergeAlignmentHistory = []
             if var slot = slots[.backUltraWide], slot.front != nil {
                 slot.needsDraw = true
                 slots[.backUltraWide] = slot
@@ -302,12 +306,18 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             let previous = mergeAlignment
             if let found {
                 mergeAlignmentMisses = 0
-                // Half way to the new value, so a different scene does not make the picture jump.
-                mergeAlignment = previous.map { Self.blended($0, found) } ?? found
+                mergeAlignmentHistory.append(found)
+                if mergeAlignmentHistory.count > 5 { mergeAlignmentHistory.removeFirst() }
+                // The median of the last few, then a quarter of the way to it from what is drawn.
+                let target = Self.median(of: mergeAlignmentHistory)
+                mergeAlignment = previous.map { Self.blended($0, target, weight: 0.25) } ?? target
             } else {
                 mergeAlignmentMisses += 1
                 // One failed measurement is noise (a hand moved); three in a row is a scene with nothing to match.
-                if mergeAlignmentMisses >= 3 { mergeAlignment = nil }
+                if mergeAlignmentMisses >= 3 {
+                    mergeAlignment = nil
+                    mergeAlignmentHistory = []
+                }
             }
             guard mergeAlignment != previous, var slot = slots[.backUltraWide], slot.front != nil else { return }
             slot.needsDraw = true
@@ -315,14 +325,28 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
         }
     }
 
-    private static func blended(_ old: LensPairAlignment, _ new: LensPairAlignment) -> LensPairAlignment {
-        zip(old.homography, new.homography).map { ($0 + $1) / 2 }.withUnsafeBufferPointer { values in
-            LensPairAlignment(
-                model: new.model, homography: Array(values), k1Delta: (old.k1Delta + new.k1Delta) / 2,
-                rmsResidualBefore: new.rmsResidualBefore, rmsResidual: new.rmsResidual,
-                usedMatches: new.usedMatches, rejectedMatches: new.rejectedMatches, reason: new.reason
-            )
-        }
+    /// `old` moved `weight` of the way to `new`.
+    private static func blended(_ old: LensPairAlignment, _ new: LensPairAlignment, weight: Double) -> LensPairAlignment {
+        LensPairAlignment(
+            model: new.model,
+            homography: zip(old.homography, new.homography).map { $0 + ($1 - $0) * weight },
+            k1Delta: old.k1Delta + (new.k1Delta - old.k1Delta) * weight,
+            rmsResidualBefore: new.rmsResidualBefore, rmsResidual: new.rmsResidual,
+            usedMatches: new.usedMatches, rejectedMatches: new.rejectedMatches, reason: new.reason
+        )
+    }
+
+    /// Entry by entry median of the homographies and of k1.
+    private static func median(of alignments: [LensPairAlignment]) -> LensPairAlignment {
+        func middle(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }
+        let last = alignments[alignments.count - 1]
+        return LensPairAlignment(
+            model: last.model,
+            homography: (0..<9).map { index in middle(alignments.map { $0.homography[index] }) },
+            k1Delta: middle(alignments.map(\.k1Delta)),
+            rmsResidualBefore: last.rmsResidualBefore, rmsResidual: last.rmsResidual,
+            usedMatches: last.usedMatches, rejectedMatches: last.rejectedMatches, reason: last.reason
+        )
     }
 
     func disconnect(from service: MultiPhotoCaptureService?) {
