@@ -127,6 +127,9 @@ final class PurchaseStore {
 
     /// Starts the 7 days. Once only: a start date already in the keychain is kept, so a reinstall does not give a new trial.
     func startTrial() {
+        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        forced = nil   // a launch-argument state must not swallow a real tap
+        #endif
         if trialStore.load() == nil { trialStore.save(clock()) }
         trialStartedAt = trialStore.load() ?? clock()
         message = nil
@@ -135,6 +138,9 @@ final class PurchaseStore {
 
     func buyUnlock() async {
         guard !busy else { return }
+        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        forced = nil
+        #endif
         message = nil
         guard let product = unlockProduct else {
             await loadProducts()
