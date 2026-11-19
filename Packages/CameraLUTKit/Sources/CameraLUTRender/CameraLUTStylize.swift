@@ -7,58 +7,146 @@ import Foundation
 /// paint kernel, assembled from only the steps a style uses, draws at full resolution. Film and the old camera
 /// skip the smoothing and only develop. Runs as part of `CameraLUTFinish`, so preview, photo, video and
 /// thumbnails share it and the live grade's lattice does not see it. Sizes are fractions of the short side.
-public struct CameraLUTStylize: Hashable, Sendable {
+public struct CameraLUTStylize: Hashable, Sendable, Codable {
     // Smoothing. Reach as a fraction of the short side; 0 skips smoothing, paint and edges.
-    var radius: Double = 0
-    var sharpness: Double = 20
+    public var radius: Double = 0
+    public var sharpness: Double = 20
     /// Generalized Kuwahara with strokes along the picture's contours, instead of the edge-keeping blur.
-    var strokes = false
+    public var strokes = false
     // Paint. 0 steps or points leaves that property continuous.
-    var lightnessSteps: Double = 0
-    var chromaStep: Double = 0
-    var huePoints: Double = 0
+    public var lightnessSteps: Double = 0
+    public var chromaStep: Double = 0
+    public var huePoints: Double = 0
     /// Half width of the step between two levels, as a fraction of a level; 0.5 is no visible step.
-    var softness: Double = 0.1
-    var chroma: Double = 1
+    public var softness: Double = 0.1
+    public var chroma: Double = 1
     /// How far the dark end lifts toward paper white, 0…1.
-    var lift: Double = 0
+    public var lift: Double = 0
     // Edges.
-    var ink: Double = 0
-    var inkDarkness: Double = 0.92
-    var inkWidth: Double = 0.0012
-    var inkLow: Double = 0.1
-    var inkHigh: Double = 0.2
+    public var ink: Double = 0
+    public var inkDarkness: Double = 0.92
+    public var inkWidth: Double = 0.0012
+    public var inkLow: Double = 0.1
+    public var inkHigh: Double = 0.2
     /// Pencil hatching in the dark tones, 0…1, and its period.
-    var hatch: Double = 0
-    var hatchPeriod: Double = 0.006
+    public var hatch: Double = 0
+    public var hatchPeriod: Double = 0.006
     /// A dark band beside edges, pigment or shade, 0…1, and its width.
-    var pooling: Double = 0
-    var poolingWidth: Double = 0.003
+    public var pooling: Double = 0
+    public var poolingWidth: Double = 0.003
     /// Light along edges, 0…1.
-    var rim: Double = 0
+    public var rim: Double = 0
     /// Lightness above which the picture fades to bare paper.
-    var paperWhite: Double = 0
+    public var paperWhite: Double = 0
     /// Relief lit from the top left, 0…1.
-    var impasto: Double = 0
+    public var impasto: Double = 0
     /// Noise fixed to the picture's position, so it holds still between frames: pigment or bristles, 0…1, and how
     /// far colour wanders from its place.
-    var granulation: Double = 0
-    var bleed: Double = 0
+    public var granulation: Double = 0
+    public var bleed: Double = 0
     /// Keeps skin tones and open sky continuous, 0…1, so a face does not blotch and a sky stays a gradient.
-    var skinKeep: Double = 0
-    var skyKeep: Double = 0
+    public var skinKeep: Double = 0
+    public var skyKeep: Double = 0
     /// Clean red, green, blue and yellow keep only a few bright levels, at their pure hue, and lift this far in chroma.
-    var primaries: Double = 0
+    public var primaries: Double = 0
     /// Printed dots in the mid and dark tones, 0…1, and their spacing.
-    var halftone: Double = 0
-    var halftonePeriod: Double = 0.008
+    public var halftone: Double = 0
+    public var halftonePeriod: Double = 0.008
     // Develop. Noise that changes on every frame.
-    var grain: Double = 0
-    var colourNoise: Double = 0
-    var sharpen: Double = 0
+    public var grain: Double = 0
+    public var colourNoise: Double = 0
+    public var sharpen: Double = 0
     /// PRINT1111 (user: an old print): a worn paper frame, yellowing from the edges in, stains, a light leak, dust and
     /// scratches, 0…1. The pattern is fixed to the picture, so it is for stills (`CameraLUTPresets.isPhotoOnly`).
-    var print: Double = 0
+    public var print: Double = 0
+
+    /// Every field with its default. A public init takes any of them by name, so the defaults live in one place.
+    public init(radius: Double = 0, sharpness: Double = 20, strokes: Bool = false, lightnessSteps: Double = 0, chromaStep: Double = 0,
+                huePoints: Double = 0, softness: Double = 0.1, chroma: Double = 1, lift: Double = 0, ink: Double = 0,
+                inkDarkness: Double = 0.92, inkWidth: Double = 0.0012, inkLow: Double = 0.1, inkHigh: Double = 0.2, hatch: Double = 0,
+                hatchPeriod: Double = 0.006, pooling: Double = 0, poolingWidth: Double = 0.003, rim: Double = 0, paperWhite: Double = 0,
+                impasto: Double = 0, granulation: Double = 0, bleed: Double = 0, skinKeep: Double = 0, skyKeep: Double = 0,
+                primaries: Double = 0, halftone: Double = 0, halftonePeriod: Double = 0.008, grain: Double = 0, colourNoise: Double = 0,
+                sharpen: Double = 0, print: Double = 0) {
+        self.radius = radius; self.sharpness = sharpness; self.strokes = strokes
+        self.lightnessSteps = lightnessSteps; self.chromaStep = chromaStep; self.huePoints = huePoints
+        self.softness = softness; self.chroma = chroma; self.lift = lift
+        self.ink = ink; self.inkDarkness = inkDarkness; self.inkWidth = inkWidth; self.inkLow = inkLow; self.inkHigh = inkHigh
+        self.hatch = hatch; self.hatchPeriod = hatchPeriod; self.pooling = pooling; self.poolingWidth = poolingWidth; self.rim = rim
+        self.paperWhite = paperWhite; self.impasto = impasto; self.granulation = granulation; self.bleed = bleed
+        self.skinKeep = skinKeep; self.skyKeep = skyKeep; self.primaries = primaries
+        self.halftone = halftone; self.halftonePeriod = halftonePeriod
+        self.grain = grain; self.colourNoise = colourNoise; self.sharpen = sharpen; self.print = print
+    }
+
+    // MARK: Safe ranges (STYLEDETAIL1120)
+
+    /// The numeric fields by name with the range the engine accepts. Each range holds every preset and keeps a 4K frame
+    /// and a 48 MP photo cheap: smoothing runs at no more than 1080 short-side pixels, so `radius`, `poolingWidth`
+    /// and `inkWidth` only widen a bounded blur; `bleed` and `inkWidth` grow the region a pixel reads by at most
+    /// 0.01 and 0.005 of the short side; the periods cannot fall under 0.002 of it (cost does not depend on them).
+    /// `strokes` is a switch and has no range. `inkHigh` must stay above `inkLow`, which `sanitized` enforces.
+    nonisolated(unsafe) static let fields: [(name: String, keyPath: WritableKeyPath<CameraLUTStylize, Double>, range: ClosedRange<Double>)] = [
+        ("radius", \.radius, 0...0.02), ("sharpness", \.sharpness, 1...60),
+        ("lightnessSteps", \.lightnessSteps, 0...12), ("chromaStep", \.chromaStep, 0...0.2), ("huePoints", \.huePoints, 0...24),
+        ("softness", \.softness, 0...0.5), ("chroma", \.chroma, 0...2.5), ("lift", \.lift, 0...1),
+        ("ink", \.ink, 0...1), ("inkDarkness", \.inkDarkness, 0...1), ("inkWidth", \.inkWidth, 0.0003...0.005),
+        ("inkLow", \.inkLow, 0...0.5), ("inkHigh", \.inkHigh, 0.02...1),
+        ("hatch", \.hatch, 0...1), ("hatchPeriod", \.hatchPeriod, 0.002...0.02),
+        ("pooling", \.pooling, 0...1), ("poolingWidth", \.poolingWidth, 0.001...0.01), ("rim", \.rim, 0...1),
+        ("paperWhite", \.paperWhite, 0...1), ("impasto", \.impasto, 0...2), ("granulation", \.granulation, 0...0.3),
+        ("bleed", \.bleed, 0...0.01), ("skinKeep", \.skinKeep, 0...1), ("skyKeep", \.skyKeep, 0...1), ("primaries", \.primaries, 0...1),
+        ("halftone", \.halftone, 0...1), ("halftonePeriod", \.halftonePeriod, 0.002...0.02),
+        ("grain", \.grain, 0...1.5), ("colourNoise", \.colourNoise, 0...0.05), ("sharpen", \.sharpen, 0...3), ("print", \.print, 0...1)
+    ]
+
+    /// `fields` keyed by field name, for apps and servers that copy the ranges.
+    public static let ranges: [String: ClosedRange<Double>] = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.range) })
+
+    /// The same style with every value inside its range: out of range values are cut to the nearest bound, NaN becomes the
+    /// field's default, and `inkHigh` is kept above `inkLow`. A style from a file or a market must pass through this.
+    public var sanitized: CameraLUTStylize {
+        var result = self
+        let defaults = CameraLUTStylize()
+        for field in Self.fields {
+            let value = result[keyPath: field.keyPath]
+            result[keyPath: field.keyPath] = value.isNaN
+                ? defaults[keyPath: field.keyPath] : min(max(value, field.range.lowerBound), field.range.upperBound)
+        }
+        if result.inkHigh < result.inkLow + 0.01 { result.inkHigh = min(result.inkLow + 0.01, 1) }
+        return result
+    }
+
+    public var isSane: Bool { self == sanitized }
+
+    /// Whether the style's picture is fixed to the picture's position (the print frame), so it is for stills only.
+    public var isPhotoOnly: Bool { print > 0 }
+
+    // MARK: Codable
+
+    private struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(_ name: String) { stringValue = name }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    /// A key that is missing, or holds the wrong type, reads as its default, so older files stay readable as fields grow.
+    public init(from decoder: Decoder) throws {
+        self.init()
+        let container = try decoder.container(keyedBy: Key.self)
+        for field in Self.fields {
+            if let value = try? container.decodeIfPresent(Double.self, forKey: Key(field.name)) { self[keyPath: field.keyPath] = value }
+        }
+        if let value = try? container.decodeIfPresent(Bool.self, forKey: Key("strokes")) { strokes = value }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: Key.self)
+        for field in Self.fields { try container.encode(self[keyPath: field.keyPath], forKey: Key(field.name)) }
+        try container.encode(strokes, forKey: Key("strokes"))
+    }
 
     static let workingShortSide = 1080.0
 
@@ -67,8 +155,12 @@ public struct CameraLUTStylize: Hashable, Sendable {
     /// neighbouring pixels too; a live grade leaves it out and keeps the noise.
     public var gradesLive: Bool { radius <= 0 && print <= 0 }
     /// The live grade's share of this style: `bokkiStyleDevelop`'s grain and colour noise strengths.
-    public var liveGrain: Double { gradesLive ? grain : 0 }
-    public var liveColourNoise: Double { gradesLive ? colourNoise : 0 }
+    public var liveGrain: Double { gradesLive ? Self.clamped(grain, "grain") : 0 }
+    public var liveColourNoise: Double { gradesLive ? Self.clamped(colourNoise, "colourNoise") : 0 }
+    private static func clamped(_ value: Double, _ name: String) -> Double {
+        guard let range = ranges[name], !value.isNaN else { return 0 }
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
 
     /// Printed comic: heavy ink, rough clumps of colour.
     public static let comic = CameraLUTStylize(radius: 0.0055, sharpness: 26, lightnessSteps: 4, chromaStep: 0.07, huePoints: 8, softness: 0.05,
@@ -102,8 +194,13 @@ public struct CameraLUTStylize: Hashable, Sendable {
     /// A print from an album: grain under a worn, stained paper frame.
     public static let oldPrint = CameraLUTStylize(grain: 0.5, print: 1)
 
-    private static let all: [CameraLUTStylize] = [.comic, .animation, .sketch, .watercolor, .oil, .game, .film, .digicam, .colourSteps, .pop,
-                                                  .oldPrint]
+    /// The presets by name, in the order the apps list them.
+    public static let named: [(id: String, preset: CameraLUTStylize)] = [
+        ("comic", .comic), ("animation", .animation), ("sketch", .sketch), ("watercolor", .watercolor), ("oil", .oil), ("game", .game),
+        ("colourSteps", .colourSteps), ("pop", .pop), ("film", .film), ("digicam", .digicam), ("oldPrint", .oldPrint)
+    ]
+
+    private static var all: [CameraLUTStylize] { named.map(\.preset) }
 
     /// PRINT1111: everything is placed in short sides from the canvas origin, so a preview and a full photo match.
     private static let printKernel = try? CIColorKernel(source: """
@@ -139,7 +236,7 @@ public struct CameraLUTStylize: Hashable, Sendable {
     private static let tapsPerSide = 4
 
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var paints: [CameraLUTStylize: CIKernel] = [:]
+    nonisolated(unsafe) private static var paints: [UInt32: CIKernel] = [:]
     nonisolated(unsafe) private static var develops: [Bool: CIKernel] = [:]
     nonisolated(unsafe) private static var frame: UInt32 = 0
 
@@ -358,9 +455,13 @@ public struct CameraLUTStylize: Hashable, Sendable {
     }
 
     private var paint: CIKernel? {
-        if let known = Self.lock.withLock({ Self.paints[self] }) { return known }
+        // The source depends only on which steps are on, not on their values, so sliding a value never recompiles.
+        let steps = [huePoints, lightnessSteps, chromaStep, primaries, skinKeep, skyKeep, lift, impasto, halftone, hatch, ink, pooling, rim,
+                     paperWhite, granulation, bleed]
+        let signature = steps.enumerated().reduce(UInt32(0)) { $0 | (($1.element > 0 ? 1 : 0) << UInt32($1.offset)) }
+        if let known = Self.lock.withLock({ Self.paints[signature] }) { return known }
         guard let kernel = try? CIKernel(source: paintSource) else { return nil }
-        Self.lock.withLock { Self.paints[self] = kernel }
+        Self.lock.withLock { Self.paints[signature] = kernel }
         return kernel
     }
 
@@ -398,6 +499,8 @@ public struct CameraLUTStylize: Hashable, Sendable {
 
     public func apply(to image: CIImage, canvas: CGRect, amount: Double) -> CIImage {
         guard amount > 0 else { return image }
+        let safe = sanitized
+        guard safe == self else { return safe.apply(to: image, canvas: canvas, amount: amount) }
         let drawn = radius > 0 ? painted(image, canvas: canvas) : developed(image, canvas: canvas, amount: amount)
         guard let drawn else { return image }
         guard radius > 0, amount < 1 else { return drawn }

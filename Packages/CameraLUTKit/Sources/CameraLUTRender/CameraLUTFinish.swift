@@ -8,7 +8,7 @@ import Foundation
 /// preview, photo, video and menu thumbnails share them. Sizes are fractions of the picture's short
 /// side, so a 1080-pixel preview and a 4K file look the same. No grain: a fixed noise pattern reads
 /// as dirt on the lens in video.
-public struct CameraLUTFinish: Equatable, Sendable {
+public struct CameraLUTFinish: Equatable, Sendable, Codable {
     /// Darkening toward the corners, 0…1.
     public var vignette: Double = 0
     /// Soft glow spread from bright areas, 0…1.
@@ -33,17 +33,43 @@ public struct CameraLUTFinish: Equatable, Sendable {
         self.localTone = localTone
     }
 
+    private enum CodingKeys: String, CodingKey { case vignette, bloom, halation, paper, stylize, localTone }
+
+    /// A key that is missing reads as its default, so older files stay readable as fields grow.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        vignette = try c.decodeIfPresent(Double.self, forKey: .vignette) ?? 0
+        bloom = try c.decodeIfPresent(Double.self, forKey: .bloom) ?? 0
+        halation = try c.decodeIfPresent(Double.self, forKey: .halation) ?? 0
+        paper = try c.decodeIfPresent(Double.self, forKey: .paper) ?? 0
+        stylize = try c.decodeIfPresent(CameraLUTStylize.self, forKey: .stylize)
+        localTone = try c.decodeIfPresent(Double.self, forKey: .localTone) ?? 0
+    }
+
     public var isEmpty: Bool { vignette <= 0 && bloom <= 0 && halation <= 0 && paper <= 0 && stylize == nil && localTone <= 0 }
 
     /// The finish of a bundled look, keyed by its cube identifier (`shotguide-<file>`). LUTTONE1111: with high
     /// performance on, a high-performance look (LUTSTEP1111) also gets local tone.
     public static func finish(forIdentifier identifier: String) -> CameraLUTFinish? {
-        let base = table[identifier]
+        let base = lock.withLock({ userFinishes[identifier] }) ?? table[identifier]
         guard CameraLUTHighPerformance.isEnabled, base?.stylize == nil,
               CameraLUTRecipe.recipe(forIdentifier: identifier)?.isStepped == true else { return base }
         var toned = base ?? CameraLUTFinish()
         toned.localTone = CameraLUTHighPerformance.localTone
         return toned
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var userFinishes: [String: CameraLUTFinish] = [:]
+
+    /// Installs the finish the device stored for a custom or imported look (the same looks `CameraLUTRecipe.setUserRecipe`
+    /// takes); nil removes it. A bundled look is left alone. It follows the same paths as a bundled finish, local tone
+    /// and high performance included. Its style is cut to the safe ranges.
+    public static func setUserFinish(_ finish: CameraLUTFinish?, forIdentifier identifier: String) {
+        guard CameraLUTRecipe.isUserEditable(identifier) else { return }
+        var installed = finish
+        installed?.stylize = finish?.stylize?.sanitized
+        lock.withLock { userFinishes[identifier] = installed }
     }
 
     static let table: [String: CameraLUTFinish] = [
