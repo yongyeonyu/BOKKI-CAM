@@ -155,9 +155,12 @@ final class CameraCaptureController {
                 UltraWideGeometricCorrection.store(enabled)
                 // The kept wide/ultra-wide reading belongs to one state; a live one replaces this within a second.
                 multiPhotoDeviceLens = Self.loadStoredMultiPhotoDeviceLens(ultraWideCorrectionEnabled: enabled)
-                DispatchQueue.global(qos: .userInitiated).async {
-                    UltraWideGeometricCorrection.setCorrectionEnabled(enabled)
-                }
+                // PAIDQA1120: the device is not touched here. Changing the correction on a running
+                // session left the photo output configured for the other state ("Cannot Record");
+                // `applyValidatedSettings` rebuilds the graph, which applies the stored value.
+                CameraDiagnostics.shared.record("ultrawide_geometric_correction_requested", fields: [
+                    "enabled": String(enabled)
+                ])
             }
         }
     }
@@ -166,6 +169,7 @@ final class CameraCaptureController {
             // REVIEW1117-UI: a mode or settings change parked during the record countdown belongs to the
             // idle camera; it must not show in the mode rail during the take or fire after Stop.
             if isRecording { deferredCameraControl = nil }
+            updateIdleTimer()
             CameraProcessingActivity.shared.setRecording(isRecording || recordingStartTask != nil, owner: ObjectIdentifier(self))
             scheduleDeferredCameraControlIfReady()
         }
@@ -222,7 +226,18 @@ final class CameraCaptureController {
     @ObservationIgnored var sharedSoftwareApertureEnabled = false
     /// REPRIV2-1112: the interval loop's task and its shutter bypass flag.
     @ObservationIgnored var photoIntervalLoop = PhotoIntervalLoopState()
-    var isPhotoIntervalRunning = false
+    var isPhotoIntervalRunning = false {
+        didSet { updateIdleTimer() }
+    }
+
+    /// PAIDQA1120: Auto-Lock sent the app to the background in the middle of an unattended take or
+    /// interval run, which stopped it. The screen stays awake only while one of them is running.
+    func updateIdleTimer() {
+        let keepAwake = isRecording || isPhotoIntervalRunning
+        guard UIApplication.shared.isIdleTimerDisabled != keepAwake else { return }
+        UIApplication.shared.isIdleTimerDisabled = keepAwake
+        CameraDiagnostics.shared.record("idle_timer_changed", fields: ["keeps_awake": String(keepAwake)])
+    }
     private(set) var locationTaggingStatus = "Location tag off"
     var rideLocation: RideLocationSnapshot?
     var rideTrack: [RideCoordinate] = []
@@ -978,6 +993,10 @@ final class CameraCaptureController {
         ) {
             return merge
         }
+        // PAIDQA1120 (owner decision 11/20): with Merge hidden (MERGEOFF1120) the three-lens composite
+        // is off too. It still added a fourth photo, or left "Capture Again" in the queue, on phones
+        // newer than the iPhone 11 family. It returns with the same switch.
+        guard MultiPhotoMergeMode.isOffered else { return nil }
         // MPCOMP1106: no merge where the three shots can never land within 50 ms.
         guard LiveLUTPolicy.composesMultiPhoto, let calibration = multiPhotoCalibrationProfile else { return nil }
         // ONELENS1114 (iPhone 18 Pro Max, only Wide selected): the composite is made from the three rear lenses.

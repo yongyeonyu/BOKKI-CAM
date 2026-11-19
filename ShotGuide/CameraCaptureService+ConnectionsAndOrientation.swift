@@ -1328,6 +1328,7 @@ extension CameraCaptureService {
             finishOrphanedMovieTake(url: url, error: error, generation: generation)
             return
         }
+        let startWasPending = movieStartContinuation != nil
         if movieStartContinuation != nil {
             let startError = error.map {
                 CaptureError.captureFailed($0.localizedDescription)
@@ -1366,7 +1367,14 @@ extension CameraCaptureService {
                     }
                 }
             } else if let recordingURL {
-                Self.removeFailedRecording(at: recordingURL, stage: "start")
+                // PAIDQA1120: a take that was already running and ended with an error keeps its file for
+                // the next launch's recovery, and the screen leaves recording now.
+                let kept = Self.removeFailedRecording(
+                    at: recordingURL, stage: "start", keepsRecordedBytes: !startWasPending)
+                if kept, !stopAlreadyHandled {
+                    systemEndedTakeSavesToPhotos = false
+                    systemEndedRecordingObserver?()
+                }
             }
             movieDelegate = nil
             recordingSettings = nil

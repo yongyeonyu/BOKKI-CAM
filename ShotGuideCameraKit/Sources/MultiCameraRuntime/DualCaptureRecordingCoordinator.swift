@@ -23,7 +23,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         case dropped(String)
     }
 
-    private let lock = NSLock()
+    let lock = NSLock()
     private let videoAppendGroup = DispatchGroup()
     /// REVMC1116 (#2): segment writers whose rotation finish is still running.
     private let segmentRotationFinishGroup = DispatchGroup()
@@ -91,13 +91,13 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var audioInputGapSecondsByRoute: [String: Double] = [:]
     private var audioInputGapCountByRoute: [String: Int] = [:]
     private var readinessBeganAt: Date?
-    private var didStart = false
-    private var didFinish = false
+    private(set) var didStart = false
+    private(set) var didFinish = false
     private var acceptsSamples = true
-    private var startupError: Error?
+    private(set) var startupError: Error?
     /// AUDIT1113 (A4): a failure confined to one side. That side stops taking frames; the other
     /// side keeps recording and is finished normally (`DualCaptureSideDeliveryPolicy`).
-    private var sideFailures: [DualCaptureCameraSide: Error] = [:]
+    private(set) var sideFailures: [DualCaptureCameraSide: Error] = [:]
     private let pendingVideoLimit = 1
     private let pendingAudioLimit = 1_024
     private let pendingAudioDurationSeconds = 6.0

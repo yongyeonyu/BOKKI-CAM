@@ -977,6 +977,8 @@ extension CameraCaptureController {
             // so no depth frame could ever arrive until a lens change forced a rebuild.
             || previous.depthMonitorEnabled != updated.depthMonitorEnabled
             || previous.mirrorFrontCamera != updated.mirrorFrontCamera
+            // PAIDQA1120: the 0.5x correction changes the format's field of view and photo size.
+            || previous.ultraWideDistortionCorrectionEnabled != updated.ultraWideDistortionCorrectionEnabled
             || (updated.mode == .cinematic
                 && previous.zoomFactor != updated.zoomFactor
                 && (updated.zoomFactor < capability.cinematicMinimumZoomFactor - 0.01

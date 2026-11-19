@@ -115,6 +115,7 @@ enum LaunchFlag {
     case uiTestRecordingFPS
     case uiTestRecordingHDR
     case uiTestRecordingLens
+    case uiTestUltraWideCorrectionToggle
     case uiTestRecordingLUTIntensity
     case uiTestRecordingTimeLapseInterval
     case uiTestRecordingLayout
@@ -286,6 +287,7 @@ enum LaunchFlag {
         // ALL11BENCH1106: HDR, lens and look strength for the iPhone 11 coverage queue.
         case .uiTestRecordingHDR: "-ShotGuideUITestRecordingHDR"
         case .uiTestRecordingLens: "-ShotGuideUITestRecordingLens"
+        case .uiTestUltraWideCorrectionToggle: "-ShotGuideUITestUltraWideCorrectionToggle"
         case .uiTestRecordingLUTIntensity: "-ShotGuideUITestRecordingLUTIntensity"
         case .uiTestRecordingTimeLapseInterval: "-ShotGuideUITestRecordingTimeLapseInterval"
         // IP18ALL1107: iPhone 18 coverage (layout, Multi Camera fps, stabilization, codec, mic, photo format).

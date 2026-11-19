@@ -20,6 +20,9 @@ public enum UltraWideGeometricCorrection {
         lock.withLock { correctionEnabled = enabled }
     }
 
+    // PAIDQA1120: the device calls exist only on iOS; the stored value stays available so the
+    // package still builds and tests on the Mac host.
+    #if os(iOS)
     /// Stores the wanted state and applies it to the ultra-wide devices that already exist.
     public static func setCorrectionEnabled(_ enabled: Bool) {
         store(enabled)
@@ -76,4 +79,5 @@ public enum UltraWideGeometricCorrection {
             "fov_corrected": String(format: "%.3f", format.geometricDistortionCorrectedVideoFieldOfView)
         ]
     }
+    #endif
 }

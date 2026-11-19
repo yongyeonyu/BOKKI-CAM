@@ -323,7 +323,8 @@ final class SensorEngineTests: XCTestCase {
 
     func testHorizonLockMotionTimelineCapsHistoryAndResets() {
         let timeline = HorizonLockMotionTimeline()
-        for index in 0..<300 {
+        // PAIDQA1120: the history holds 640 samples since HZSYNC1117, so 700 are needed to drop index 43.
+        for index in 0..<700 {
             timeline.append(HorizonLockMotionSample(
                 hostTimestamp: Double(index),
                 rollRadians: Double(index) / 100
@@ -333,17 +334,17 @@ final class SensorEngineTests: XCTestCase {
         XCTAssertNil(timeline.rollRadians(at: 43, maximumExtrapolationSeconds: 0.25))
         XCTAssertEqual(
             timeline.latestUnwrappedRoll?.timestamp ?? 0,
-            299,
+            699,
             accuracy: 0.000_001
         )
         XCTAssertEqual(
             timeline.latestUnwrappedRoll?.roll ?? 0,
-            2.99,
+            6.99,
             accuracy: 0.000_001
         )
 
         timeline.reset()
         XCTAssertNil(timeline.latestUnwrappedRoll)
-        XCTAssertNil(timeline.rollRadians(at: 299))
+        XCTAssertNil(timeline.rollRadians(at: 699))
     }
 }

@@ -27,6 +27,21 @@ final class ProductDiagnosticsTests: XCTestCase {
         XCTAssertNil(ProductDiagnostics.level(forEvent: "capture_completed", isError: false))
         XCTAssertNil(ProductDiagnostics.level(forEvent: "app_did_become_active", isError: false))
         XCTAssertNil(ProductDiagnostics.level(forEvent: "photo_saved_errorless", isError: false))
+        // PAIDQA1120: timeouts written as "timed_out", exhausted recoveries and lost or cut-short takes are sent.
+        for event in ["photo_capture_timed_out", "recording_start_timed_out", "recording_stop_timed_out",
+                      "camera_graph_recovery_exhausted", "camera_session_start_watchdog_fired",
+                      "horizon_lock_take_abandoned", "multicam_storage_emergency_drop",
+                      "recording_stopped_storage_low", "recording_ended_by_system"] {
+            XCTAssertEqual(ProductDiagnostics.level(forEvent: event, isError: false), .warn, event)
+        }
+        for event in ["recording_handoff_finish_never_arrived", "photo_media_services_reset"] {
+            XCTAssertEqual(ProductDiagnostics.level(forEvent: event, isError: false), .error, event)
+        }
+        // A tap while the camera is busy stays on the device.
+        for event in ProductDiagnostics.quietEvents {
+            XCTAssertNil(ProductDiagnostics.level(forEvent: event, isError: false), event)
+        }
+        XCTAssertEqual(ProductDiagnostics.level(forEvent: "capture_rejected", isError: true), .error)
     }
 
     func testFieldsThatCouldIdentifyAFileOrPlaceAreDropped() {
@@ -41,7 +56,19 @@ final class ProductDiagnosticsTests: XCTestCase {
         ])
         XCTAssertEqual(Set(sanitized.keys), ["error_domain", "error_code", "error_type", "underlying_0_domain",
                                              "device_model", "mode", "codec", "reason", "detail"])
-        XCTAssertEqual(sanitized["reason"], "stored at <path>")
+        // PAIDQA1120: an error's wording never leaves the device; a short reason token does.
+        XCTAssertEqual(sanitized["reason"], ProductDiagnosticsRedactor.redactedText)
+        let errors = ProductDiagnosticsRedactor.sanitizedAttributes([
+            "error": "The file “IMG 0001” couldn’t be opened.", "writer_error": "Cannot Complete Action",
+            "capture_failure": "disk is full", "reason": "convergence_timeout", "error_code": "-11819",
+            "os_version": "Version 27.2 (Build 24B119)"
+        ])
+        XCTAssertEqual(errors["error"], ProductDiagnosticsRedactor.redactedText)
+        XCTAssertEqual(errors["writer_error"], ProductDiagnosticsRedactor.redactedText)
+        XCTAssertEqual(errors["capture_failure"], ProductDiagnosticsRedactor.redactedText)
+        XCTAssertEqual(errors["reason"], "convergence_timeout")
+        XCTAssertEqual(errors["error_code"], "-11819")
+        XCTAssertEqual(errors["os_version"], "Version 27.2 (Build 24B119)")
         XCTAssertFalse(sanitized["detail"]!.contains("example.com"))
         XCTAssertFalse(sanitized["detail"]!.contains("1D92103E"))
         XCTAssertEqual(ProductDiagnosticsRedactor.redact("saved IMG_0001.heic"), "saved <file>")

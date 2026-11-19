@@ -867,6 +867,9 @@ extension CameraCaptureController {
             return session === multiPhotoCaptureService.session
         }
         if activeCaptureGraph == .multiCam { return session === dualPreviewSession }
+        // PAIDQA1120: two-lens Dual Aspect runs on its own session; its interruptions and runtime
+        // errors were ignored, so an interrupted take was not finalized.
+        if dualAspectLensService.owns(session) { return true }
         return session === previewSession
     }
 

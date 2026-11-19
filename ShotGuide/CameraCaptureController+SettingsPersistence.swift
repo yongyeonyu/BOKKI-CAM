@@ -368,7 +368,7 @@ extension CameraCaptureController {
         settings.dualBackLensID = defaults.string(forKey: "camera.video.dual.back.lensID")
         let storedInterval = defaults.double(forKey: "camera.timeLapse.interval")
         if defaults.object(forKey: "camera.timeLapse.interval") != nil,
-           [0, 0.5, 1, 2, 5, 10, 30].contains(storedInterval) {
+           storedInterval == 0 || TimeLapseCadence.captureIntervalRange.contains(storedInterval) {
             // 0.5 was the old Time Lapse default, before interval capture was
             // folded into Video. It was never an explicit Video menu choice.
             settings.timeLapseIntervalSeconds = storedInterval == 0.5 && settings.mode != .timeLapse

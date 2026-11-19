@@ -86,6 +86,8 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
     private var writtenFrameCount = 0
     private var writerFailure: TimeLapseRecordingError?
     private var didFinish = false
+    /// PAIDQA1120: called once, off the lock, when the writer stops accepting frames mid-take.
+    private var failureHandler: (@Sendable (Error) -> Void)?
     /// TLHANG1111: step records for the iPhone 18 interval-shot hang. Set once before the first frame.
     public var trace: (@Sendable (String, [String: String]) -> Void)?
 
@@ -114,9 +116,25 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         )
     }
 
+    /// PAIDQA1120: a failed writer used to drop every later frame while the take kept "recording"
+    /// until Stop. The handler lets the owner stop and save what was written.
+    public func setFailureHandler(_ handler: (@Sendable (Error) -> Void)?) {
+        lock.lock()
+        failureHandler = handler
+        lock.unlock()
+    }
+
     public func append(_ sampleBuffer: CMSampleBuffer) {
         lock.lock()
-        defer { lock.unlock() }
+        var reportFailure: (() -> Void)?
+        defer {
+            if let failure = writerFailure, !didFinish, let handler = failureHandler {
+                failureHandler = nil
+                reportFailure = { handler(failure) }
+            }
+            lock.unlock()
+            reportFailure?()
+        }
         guard !didFinish, writerFailure == nil else { return }
 
         receivedFrameCount += 1
@@ -321,6 +339,12 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
 
     private func appendCandidate(_ candidate: Candidate) -> AppendResult {
         guard let input = writerInput else { return .failed }
+        // PAIDQA1120: a failed writer never becomes ready again; say so instead of waiting forever.
+        if let writer, writer.status == .failed {
+            writerFailure = TimeLapseRecordingError.captureFailed(
+                writer.error?.localizedDescription ?? "The interval video writer failed.")
+            return .failed
+        }
         guard input.isReadyForMoreMediaData else { return .unavailable }
         guard let sampleBuffer = retimedSampleBuffer(candidate.sampleBuffer) else {
             retimedDropCount += 1

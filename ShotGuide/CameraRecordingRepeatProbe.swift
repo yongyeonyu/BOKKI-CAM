@@ -1,5 +1,6 @@
 #if SHOTGUIDE_RECORDING_ACCEPTANCE
 import CameraMediaProcessing
+import CameraHardwareKit
 import Foundation
 import CameraCore
 import VideoModes
@@ -1126,6 +1127,19 @@ final class CameraRecordingRepeatProbe {
         }
         camera.applySettings(settings)
         try await wait("photo_settings_ready") { self.ready && self.camera.settings.mode == self.mode }
+        // PAIDQA1120: `-ShotGuideUITestUltraWideCorrectionToggle YES|NO` changes the 0.5x correction on the
+        // running camera, as the sensor menu switch does, before the first shot.
+        if let value = argument(.uiTestUltraWideCorrectionToggle), value.hasPrefix("live") {
+            // The pre-fix behaviour, kept for A/B: the device is changed while the session runs.
+            UltraWideGeometricCorrection.setCorrectionEnabled(value == "liveYES")
+            try await Task.sleep(for: .seconds(1))
+        } else if let value = argument(.uiTestUltraWideCorrectionToggle) {
+            var toggled = camera.settings
+            toggled.ultraWideDistortionCorrectionEnabled = (value as NSString).boolValue
+            camera.applySettings(toggled)
+            try await Task.sleep(for: .milliseconds(300))
+            try await wait("ultrawide_correction_ready") { self.ready && self.camera.settings.mode == self.mode }
+        }
         let firstIndex: Int
         if let path = argument(.uiTestLongRunResumePhotoReport) {
             try await recoverInterruptedMultiPhoto(path)

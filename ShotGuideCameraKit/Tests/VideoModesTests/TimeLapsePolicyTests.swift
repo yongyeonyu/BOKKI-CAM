@@ -9,10 +9,16 @@ final class TimeLapsePolicyTests: XCTestCase {
         for interval in TimeLapseCadence.supportedCaptureIntervals {
             XCTAssertEqual(TimeLapseCadence(captureInterval: interval).captureInterval, interval)
         }
-        XCTAssertEqual(
-            TimeLapseCadence(captureInterval: 4).captureInterval,
-            TimeLapseCadence.legacyDefaultCaptureInterval
-        )
+        // PAIDQA1120: every value the Video interval menu offers (1...60 s) is kept.
+        for interval in [3.0, 4, 15, 45, 60] {
+            XCTAssertEqual(TimeLapseCadence(captureInterval: interval).captureInterval, interval)
+        }
+        for interval in [0.0, 0.1, 61, -1, .nan, .infinity] {
+            XCTAssertEqual(
+                TimeLapseCadence(captureInterval: interval).captureInterval,
+                TimeLapseCadence.legacyDefaultCaptureInterval
+            )
+        }
         XCTAssertEqual(
             TimeLapseCadence(captureInterval: nil).captureInterval,
             TimeLapseCadence.legacyDefaultCaptureInterval

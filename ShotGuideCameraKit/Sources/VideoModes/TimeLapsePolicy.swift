@@ -3,6 +3,7 @@ import CameraContracts
 public struct TimeLapseCadence: Equatable, Sendable {
     public static let supportedCaptureIntervals: [Double] = [0.5, 1, 2, 5, 10, 30]
     public static let legacyDefaultCaptureInterval = 0.5
+    public static let captureIntervalRange: ClosedRange<Double> = 0.5...60
     public static let defaultPlaybackFrameRate = 30.0
 
     public let captureInterval: Double
@@ -17,9 +18,11 @@ public struct TimeLapseCadence: Equatable, Sendable {
     }
 
     public static func resolveCaptureInterval(_ requested: Double?) -> Double {
+        // PAIDQA1120: the Video interval menu offers every whole second from 1 to 60; values
+        // outside the old fixed list were recorded at 0.5 s.
         guard let requested,
               requested.isFinite,
-              supportedCaptureIntervals.contains(requested) else {
+              captureIntervalRange.contains(requested) else {
             return legacyDefaultCaptureInterval
         }
         return requested

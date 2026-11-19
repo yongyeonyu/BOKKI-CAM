@@ -388,7 +388,8 @@ extension CameraCaptureService {
                 configureAudioWaveformDelegate()
             }
             if let pendingURL, pendingURL != stopTimedOutRecordingURL {
-                Self.removeFailedRecording(at: pendingURL, stage: "writer")
+                // PAIDQA1120: the take was running; what it wrote stays for the next launch's recovery.
+                Self.removeFailedRecording(at: pendingURL, stage: "writer", keepsRecordedBytes: true)
             }
             restoreIdlePreviewConfiguration(for: stoppedSettings)
             lifecycle = .failed
@@ -720,7 +721,19 @@ extension CameraCaptureService {
         return url
     }
 
-    static func removeFailedRecording(at url: URL, stage: String) {
+    /// PAIDQA1120: with `keepsRecordedBytes`, a file that holds recorded media is left in place (the
+    /// launch-time recovery adopts and saves it, as it does after a crash). Returns whether it was kept.
+    @discardableResult
+    static func removeFailedRecording(at url: URL, stage: String, keepsRecordedBytes: Bool = false) -> Bool {
+        if keepsRecordedBytes {
+            let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if bytes >= minimumRecoverableRecordingBytes {
+                CameraDiagnostics.shared.record("recording_failed_staging_kept_for_recovery", fields: [
+                    "stage": stage, "file_extension": url.pathExtension.lowercased(), "bytes": String(bytes)
+                ])
+                return true
+            }
+        }
         let existed = FileManager.default.fileExists(atPath: url.path)
         try? FileManager.default.removeItem(at: url)
         CameraDiagnostics.shared.record("recording_failed_staging_removed", fields: [
@@ -729,7 +742,11 @@ extension CameraCaptureService {
             "existed": String(existed),
             "exists_after": String(FileManager.default.fileExists(atPath: url.path))
         ])
+        return false
     }
+
+    /// Below this a movie file holds a header at most.
+    static let minimumRecoverableRecordingBytes = 256 * 1024
 
     private static func validateRecordingTrackReadback(
         at url: URL,
@@ -928,6 +945,13 @@ extension CameraCaptureService {
 
     /// RECFAIL1116: hands the take's writer a one-shot failure callback that reaches the screen.
     func installRecordingWriterFailureHandler() {
+        // PAIDQA1120: the interval (time-lapse) writer reports through the same path.
+        if let timeLapse = timeLapseRecorder {
+            let recorderID = ObjectIdentifier(timeLapse)
+            timeLapse.setFailureHandler { [weak self] error in
+                Task { await self?.handleTimeLapseWriterFailure(error, recorderID: recorderID) }
+            }
+        }
         guard let sink = horizonLockRecorder else { return }
         let sinkID = ObjectIdentifier(sink)
         sink.setFailureHandler { [weak self] error in
@@ -947,6 +971,16 @@ extension CameraCaptureService {
         }
         CameraDiagnostics.shared.record(error: error, event: "recording_writer_failed_mid_take", fields: [
             "audit": "RECFAIL1116", "mode": settings.mode.rawValue,
+            "observer": String(recordingWriterFailureObserver != nil)])
+        recordingWriterFailureObserver?(error.localizedDescription)
+    }
+
+    /// PAIDQA1120: the interval writer stopped accepting frames mid-take; stop and keep what was written.
+    func handleTimeLapseWriterFailure(_ error: Error, recorderID: ObjectIdentifier) {
+        guard let recorder = timeLapseRecorder, ObjectIdentifier(recorder) == recorderID,
+              let settings = recordingSettings, lifecycle != .processing else { return }
+        CameraDiagnostics.shared.record(error: error, event: "recording_writer_failed_mid_take", fields: [
+            "audit": "PAIDQA1120", "mode": settings.mode.rawValue, "writer": "interval",
             "observer": String(recordingWriterFailureObserver != nil)])
         recordingWriterFailureObserver?(error.localizedDescription)
     }

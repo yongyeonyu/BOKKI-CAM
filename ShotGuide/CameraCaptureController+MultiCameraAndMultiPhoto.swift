@@ -1251,6 +1251,14 @@ extension CameraCaptureController {
 
     private func captureMultiPhoto() {
         guard accessState == .ready, !isBusy, !isModeTransitioning else { return }
+        // PAIDQA1120: the preview restore after a take holds the service's single operation token
+        // for about a second. A press inside it failed with an error alert; it is ignored instead.
+        guard multiPhotoPreviewRestoresInFlight == 0 else {
+            CameraDiagnostics.shared.record("multi_photo_capture_ignored", fields: [
+                "reason": "preview_restore_in_flight"
+            ])
+            return
+        }
         let captureRoles = multiPhotoCaptureRoles
         let preferredRole = preferredMultiPhotoCaptureRole.flatMap { captureRoles.contains($0) ? $0 : nil }
         let selectedPlan = multiPhotoCaptureService.plan(for: captureRoles, preferredCaptureRole: preferredRole)

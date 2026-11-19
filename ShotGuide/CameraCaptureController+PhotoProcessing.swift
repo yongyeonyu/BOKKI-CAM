@@ -928,7 +928,9 @@ extension CameraCaptureController {
                     settings: settings
                 )
                 let native = try await captureService.capturePhotoWhileRecording(
-                    saveToPhotos: colorEffect.item == nil ? nil : false,
+                    // PAIDQA1120: the take runs with the service's saveToPhotos off (the video is saved
+                    // by the queue), so nil here left a still without a look out of Photos.
+                    saveToPhotos: colorEffect.item == nil ? saveToPhotos : false,
                     metadataSnapshot: metadataSnapshot,
                     bakesEffects: bakesEffects
                 )

@@ -271,6 +271,32 @@ if git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
     fi
 fi
 
+# 10. error reports (POSTHOG1116 / PAIDQA1120). The PostHog project token lives only in the gitignored
+#     Config/PostHog.local.xcconfig, so a clean release worktree has none and the build would ship with
+#     error reporting off, silently. Take it from the main checkout (or TF_POSTHOG_XCCONFIG) and fail without one.
+POSTHOG_LOCAL="$REPO_ROOT/Config/PostHog.local.xcconfig"
+posthog_has_token() { grep -Eq '^[[:space:]]*POSTHOG_API_KEY[[:space:]]*=[[:space:]]*phc_[A-Za-z0-9]+' "$1" 2>/dev/null; }
+if posthog_has_token "$POSTHOG_LOCAL"; then
+    pass "PostHog project token present (error reports on)"
+else
+    main_root="$(git -C "$REPO_ROOT" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+    posthog_source="${TF_POSTHOG_XCCONFIG:-$main_root/Config/PostHog.local.xcconfig}"
+    if [ "$posthog_source" != "$POSTHOG_LOCAL" ] && posthog_has_token "$posthog_source"; then
+        if [ "$MODE" = "check" ] || [ "$DRY_RUN" -eq 1 ]; then
+            pass "PostHog project token found in the main checkout (copied into this worktree at build time)"
+        else
+            cp "$posthog_source" "$POSTHOG_LOCAL"
+            pass "PostHog project token copied from the main checkout (gitignored file)"
+        fi
+    elif [ "${TF_ALLOW_NO_ERROR_REPORTS:-0}" = "1" ]; then
+        note "note: no PostHog project token; this build sends no error reports (TF_ALLOW_NO_ERROR_REPORTS=1)"
+    else
+        failc "no PostHog project token: the build would ship with error reports off"
+        note "put POSTHOG_API_KEY = phc_... in Config/PostHog.local.xcconfig (gitignored),"
+        note "or set TF_POSTHOG_XCCONFIG to that file, or TF_ALLOW_NO_ERROR_REPORTS=1 to ship without."
+    fi
+fi
+
 echo
 if [ "$PREFLIGHT_FAILED" -ne 0 ]; then
     echo "PREFLIGHT FAILED — nothing was built or uploaded."
@@ -360,6 +386,14 @@ if [ "$DRY_RUN" -eq 0 ]; then
     if [ "$archived_bundle" != "$TF_BUNDLE_ID" ]; then
         echo "archive bundle id does not match TF_BUNDLE_ID ($TF_BUNDLE_ID) — stopping" >&2
         exit 1
+    fi
+    if [ "${TF_ALLOW_NO_ERROR_REPORTS:-0}" != "1" ]; then
+        archived_app="$(find "$ARCHIVE_PATH/Products/Applications" -maxdepth 1 -name '*.app' | head -1)"
+        archived_token="$(plutil -extract POSTHOG_API_KEY raw "$archived_app/Info.plist" 2>/dev/null || true)"
+        case "$archived_token" in
+            phc_*) echo "  archive carries a PostHog project token (error reports on)" ;;
+            *) echo "archive has no PostHog project token — stopping (PAIDQA1120)" >&2; exit 1 ;;
+        esac
     fi
     if [ "$archived_build" != "$NEXT_BUILD" ]; then
         echo "archive build number $archived_build != $NEXT_BUILD — stopping" >&2

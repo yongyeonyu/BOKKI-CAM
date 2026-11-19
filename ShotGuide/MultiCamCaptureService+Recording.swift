@@ -86,6 +86,7 @@ extension MultiCamCaptureService {
             mirrorsHorizontally: false
         ).rotationDegrees
         let takeDirectory = try makeTakeDirectory()
+        activeTakeDirectory = takeDirectory
         let frontURL = takeDirectory.appendingPathComponent("front.mov")
         let backURL = takeDirectory.appendingPathComponent("back.mov")
         let audioStoragePlan = DualCaptureAudioStoragePlan.make(
@@ -754,6 +755,14 @@ extension MultiCamCaptureService {
             installHorizonPreviewDelegatesIfNeeded()
             if let sideMissing = error as? DualCaptureSideMissingError {
                 await Self.queueKeptSide(of: sideMissing)
+            } else if let takeDirectory = activeTakeDirectory,
+                      FileManager.default.fileExists(atPath: takeDirectory.path) {
+                // PAIDQA1120: a failed Stop can leave playable fragments. Unmarked, the storage panel's
+                // normal clean removed them an hour later; marked, they stay until the next launch adopts them.
+                DeferredCaptureProcessing.markPreservedAfterFailure(files: [], directories: [takeDirectory])
+                CameraDiagnostics.shared.record("multicam_take_preserved_after_stop_failed", fields: [
+                    "audit": "PAIDQA1120"
+                ])
             }
             throw error
         }

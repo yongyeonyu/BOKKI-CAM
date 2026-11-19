@@ -12,7 +12,8 @@ import PostHog
 /// - A log carries the event name, device model, app/OS versions, capture settings (mode, codec,
 ///   resolution, frame rate) and error domain/code/type. Never a photo, video, file name, path, URL,
 ///   location, typed text or an error's localized description (it can quote a file name).
-/// - Keys are filtered by `ProductDiagnosticsRedactor`, values are redacted, and each event is rate limited.
+/// - Keys are filtered by `ProductDiagnosticsRedactor`, values are redacted, error wording under
+///   `error` / `reason` / `*_error` keys is replaced by `<text>`, and each event is rate limited.
 /// - With no project token (`POSTHOG_API_KEY` empty) or under XCTest, the SDK is never started.
 enum ProductDiagnostics {
     enum Level: String, Sendable {
@@ -44,7 +45,35 @@ enum ProductDiagnostics {
         started = true
         sink.start(projectToken: token)
         MXMetricManager.shared.add(crashReporter)
+        #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        runSelfTestIfRequested(processInfo: processInfo)
+        #endif
     }
+
+    /// Sends what is queued now (the SDK also sends on background, every 30 s and at 20 records).
+    static func flush() {
+        guard started else { return }
+        sink.flush()
+    }
+
+    #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+    /// PAIDQA1120: `-ShotGuideDebugDiagnosticsSelfTest <tag>` sends one warning and one error through the
+    /// same path as a real problem, so delivery can be checked in PostHog Logs (`selftest_tag`).
+    private static func runSelfTestIfRequested(processInfo: ProcessInfo) {
+        let arguments = processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-ShotGuideDebugDiagnosticsSelfTest") else { return }
+        let tag = arguments.indices.contains(index + 1) ? arguments[index + 1] : "none"
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
+            CameraDiagnostics.shared.record("diagnostics_selftest_timeout", fields: [
+                "selftest_tag": tag, "sample_file_name": "IMG_0001.MOV", "reason": "saved to /private/var/mobile/a/b.mov"
+            ])
+            CameraDiagnostics.shared.record(
+                error: NSError(domain: "BOKKISelfTest", code: 1120),
+                event: "diagnostics_selftest", fields: ["selftest_tag": tag])
+            flush()   // once: a second flush while the first is in flight delivered the batch twice
+        }
+    }
+    #endif
 
     static func projectToken(from value: Any?) -> String? {
         guard let token = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -56,16 +85,43 @@ enum ProductDiagnostics {
     /// events are errors; other events are sent only when their name says something went wrong.
     static func level(forEvent event: String, isError: Bool) -> Level? {
         if isError { return .error }
+        if quietEvents.contains(event) { return nil }
+        if let level = lossEvents[event] { return level }
         let words = Set(event.lowercased().split(separator: "_").map(String.init))
         if !words.isDisjoint(with: ["failed", "failure", "error", "errors", "crash", "exception", "fatal"]) {
             return .error
         }
-        if !words.isDisjoint(with: ["interrupted", "timeout", "expired", "rejected", "unavailable", "dropped",
-                                    "stalled", "lost", "mismatch", "missing", "aborted", "invalid", "corrupt"]) {
+        if !words.isDisjoint(with: ["interrupted", "timeout", "timed", "expired", "rejected", "unavailable",
+                                    "dropped", "stalled", "lost", "mismatch", "missing", "aborted", "invalid",
+                                    "corrupt", "exhausted", "watchdog", "abandoned", "emergency"]) {
             return .warn
         }
         return nil
     }
+
+    /// PAIDQA1120: a tap while the camera is busy is not a problem; these stay on the device.
+    static let quietEvents: Set<String> = [
+        "capture_rejected", "camera_mode_change_rejected", "capture_mode_rejected", "recording_start_rejected",
+        "multi_photo_capture_ignored"
+    ]
+
+    /// PAIDQA1120: events whose name has no problem word but that mean a take was lost, cut short or
+    /// saved incomplete.
+    static let lossEvents: [String: Level] = [
+        "recording_handoff_finish_never_arrived": .error,
+        "recording_handoff_finished_without_file": .error,
+        "photo_capture_late_delivery_window_closed": .error,
+        "photo_media_services_reset": .error,
+        "writer_audio_settings_none_valid": .error,
+        "recording_stopped_storage_low": .warn,
+        "recording_ended_by_system": .warn,
+        "multicam_take_kept_one_side": .warn,
+        "horizon_lock_take_saved_without_audio": .warn,
+        "multi_photo_saved_without_lens": .warn,
+        "lut_live_bake_non_finite": .warn,
+        "lut_live_bake_render_unwritten": .warn,
+        "stabilization_degraded": .warn
+    ]
 
     /// Called by `CameraDiagnostics.record` for every event; sends the problem ones.
     static func report(event: String, fields: [String: String], isError: Bool) {
@@ -148,10 +204,24 @@ enum ProductDiagnosticsRedactor {
         return blockedKeyFragments.contains { lowered.contains($0) }
     }
 
+    static let redactedText = "<text>"
+
+    /// PAIDQA1120 (owner decision 11/20): keys that carry an error's wording. Call sites put
+    /// `localizedDescription` and alert text under them, which the rule above says never leaves the device.
+    static func isErrorTextKey(_ key: String) -> Bool {
+        let lowered = key.lowercased()
+        return lowered == "error" || lowered == "reason" || lowered.contains("failure")
+            || lowered.hasSuffix("_error") || lowered.hasSuffix("_reason")
+    }
+
+    /// A sentence (anything with a space) under an error-text key is replaced; a short token such as
+    /// `convergence_timeout` or a code stays.
     static func sanitizedAttributes(_ fields: [String: String]) -> [String: String] {
         fields.reduce(into: [:]) { result, entry in
             guard !isBlockedKey(entry.key) else { return }
-            result[entry.key] = redact(entry.value)
+            let isSentence = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                .contains(where: \.isWhitespace)
+            result[entry.key] = isErrorTextKey(entry.key) && isSentence ? redactedText : redact(entry.value)
         }
     }
 }

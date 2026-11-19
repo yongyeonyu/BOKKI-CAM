@@ -55,6 +55,28 @@ final class DualCaptureSideDeliveryTests: XCTestCase {
         XCTAssertEqual(back, 90.0 / 30, accuracy: 0.15, "the failed side ends at its last accepted frame")
     }
 
+    // PAIDQA1120: a take that writes nothing is visible while it runs, not only at Stop.
+    func testPAIDQA1120HealthReportsARecorderThatWritesNothing() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = makeCoordinator(directory: directory)
+        XCTAssertEqual(coordinator.health, .waitingForFirstFrames)
+        XCTAssertNil(coordinator.health.failureMessage(elapsedSeconds: 1))
+        XCTAssertNotNil(coordinator.health.failureMessage(
+            elapsedSeconds: DualCaptureRecorderHealth.startGraceSeconds))
+
+        try await feed(coordinator, frames: 0..<30)
+        XCTAssertEqual(coordinator.health, .writing)
+        coordinator.injectSideFailure(.front, breakWriter: false)
+        XCTAssertEqual(coordinator.health, .writing, "one failed side keeps the take")
+        coordinator.injectSideFailure(.back, breakWriter: false)
+        guard case .failed = coordinator.health else { return XCTFail("both sides failed") }
+        XCTAssertNotNil(coordinator.health.failureMessage(elapsedSeconds: 0))
+        coordinator.stopAcceptingSamples()
+        _ = try? await coordinator.finish()
+        XCTAssertEqual(coordinator.health, .writing, "a finished recorder reports nothing")
+    }
+
     func testAUDIT1113BothSidesFailingStillDeliverWhatEachRecorded() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

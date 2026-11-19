@@ -21,7 +21,7 @@ git show 1903d9a:test.md
 - `5a5ab11`: 11/2~11/12 기록(TestFlight 123~126, IP18NIGHT1111, BATCH1110, REVIEW1111, 그리드·LUT 작업 등)
 - `1903d9a`: 그 이전 기록
 
-현재 상태 (2026-11-18):
+현재 상태 (2026-11-18, PAIDQA1120은 11/20):
 
 - 최신 TestFlight: 1.0.3(135), `processingState=VALID`, BOKKI CAM Internal, `internalBuildState=IN_BETA_TESTING`. 커밋 `7e479cf`. 1.0.3 심사에 연결된 빌드는 11/16 기록상 131.
 - 최신 변경(HZSYNC1117 `540033f`, HZFULL1117 `42cf318`): ShotGuideCameraKit 187건 0 실패. iPhone 11 Pro `ShotGuideTests` Horizon 관련 클래스 103/0. 실기기 결과와 남은 확인은 2-4의 HZSYNC1117·HZFULL1117.
@@ -31,6 +31,12 @@ git show 1903d9a:test.md
   - iPhone 18 Pro Max: 11/14 18건 실패 → 재실행 통과(11/12는 842 통과·5 실패, 수정 뒤 개별 통과). 한 번에 전부 통과한 기록은 없습니다(2-1 첫 항목).
 - 패키지 테스트: 11/16 CameraContracts 125, CameraEngineKit 43, CameraPreviewKit 29, CameraOverlayKit 19 + Swift Testing, CameraLUTKit 103(건너뜀 7), CameraQualityKit 148(건너뜀 5) 모두 0 실패. 실패하는 패키지 테스트는 없습니다. 명령은 [docs/development-validation.md](docs/development-validation.md)의 "패키지 테스트 전체".
 - UI 테스트(`ShotGuideUITests`)는 돌리지 않았습니다(DEVCTL1030).
+- PAIDQA1120(11/20, 유료 출시 전 점검. 판정표·남은 항목은 7절). 산출물 `build/validation/PAIDQA1120/`(단위 테스트·호스트 로그, 기기 로그 끝부분 `gdc*.jsonl`, 프로브 스크립트 `probe.sh`, 변경 패치). 설치 상태: iPhone 11 Pro는 이 작업 변경 + 페이월(PAY1120)이 든 Debug 빌드, iPhone 18 Pro Max는 페이월 직전 HEAD + 이 작업 변경의 Debug 빌드(C4·E5 반영 전):
+  - 호스트: `swift test --package-path ShotGuideCameraKit` 1079 통과·0 실패(`UltraWideGeometricCorrection.swift`의 기기 호출을 `#if os(iOS)`로 감싸 Mac 빌드 복구, `testHorizonLockMotionTimelineCapsHistoryAndResets`는 기록 640개 기준으로 고침).
+  - iPhone 11 Pro 단위 테스트(HEAD `dc7534d` + 이 작업 변경만 얹은 worktree, 페이월 없음): `ProductDiagnosticsTests`·`CameraFeatureModelsTests`·`CameraProcessingTests`·`RealtimePiPRecordingTests` 423 통과·1 실패. 실패는 `testBUBROT2701BubbleAxesFollowPhysicalPhotoOrientation`(0.2277 ≠ 0.3367, LEVELWIDE1120에서 버블 범위를 1.5배로 넓힌 뒤 기대값이 안 맞음, 이 작업과 무관. 3-11).
+  - PostHog 수신 확인: 두 기기에서 `-ShotGuideDebugDiagnosticsSelfTest <tag>`로 경고 1건·오류 1건을 보내고 PostHog Logs(`service.name=bokki-cam-ios`, `deployment.environment=debug`)에서 조회. iPhone 11 Pro `paidqa-1120022708` 0.6초 뒤 도착, iPhone 18 Pro Max `paidqa18-025131` 0.1초 뒤 도착. 파일명 속성(`sample_file_name`)은 빠지고 경로는 `<path>`로 가려짐. Release(`production`) 빌드에서의 수신은 미확인.
+  - iPhone 11 Pro 0.5x 보정 끔 촬영(`-ShotGuideUITestUltraWideCorrectionToggle`): Photo 0.5x 3장 저장(`correction_enabled=false` 재구성 확인), Multi Photo 3렌즈 3회 완료(`missing_roles` 없음). 옛 방식(`liveNO`, 실행 중 세션에서 바로 끄기)도 Photo·Multi Photo 모두 3회 정상이라 보고된 "셔터 안 눌림"은 재현되지 않음(7절).
+  - iPhone 18 Pro Max: 화면이 잠겨 있어 카메라 프로브가 `capture_session_interrupted reason=1`로 끝남. 카메라 확인은 못 함 [손: 잠금 해제].
 
 ## 2. 실기기 테스트
 
@@ -45,6 +51,18 @@ git show 1903d9a:test.md
 저장·유실
 - [ ] REVIEW1116 기기 확인 [11][18]: 잠금 화면·제어 센터 카메라로 찍은 사진·영상이 사진 앱에 들어가는지(`locked_capture_saved`), 권한 없을 때 다음 실행에서 다시 저장되는지.
 - [ ] REVIEW1116 기기 확인 [11][18]: 녹화 중 writer 실패 시 그때까지 찍은 부분이 저장되는지(`recordingEndedEarlyByWriterFailure`), Horizon 수평본 실패 시 원본이 테이크로 남는지(`horizonCopyError`), 정지 시간 초과·끊김 뒤 늦은 finish가 저장되는지.
+- [ ] PAIDQA1120 수정의 기기 확인 [11][18] (코드·단위 테스트만 통과, 실제 실패는 일부러 만들어야 함):
+  - A1 녹화 중 사진: 룩 없이 Save to Photos 켠 상태(기본)에서 녹화 중 찍은 사진이 사진 앱에 들어가는지 [손: 녹화 중 사진 버튼]. 수정 전에는 썸네일만 보이고 저장되지 않았음(`saveToPhotos: nil`이 테이크의 꺼진 값을 따름).
+  - C1 Multi Camera 녹화기가 시작 못 함·양쪽 실패: 2초 주기 감시가 `recording_stopped_writer_failed`로 테이크를 끝내는지(늦은 마이크 0.75초, 한쪽 카메라 무프레임 5초). 단위 테스트 `testPAIDQA1120HealthReportsARecorderThatWritesNothing`.
+  - E2 인터벌(타임랩스) writer 중간 실패: 같은 경로로 정지·저장(`recording_writer_failed_mid_take writer=interval`). 단위 테스트 `testWriterFailureIsReportedOnceWhileRecording`.
+  - A2 영화 출력(Cinematic·Slow Motion 등) 테이크가 오류로 끝날 때: 256 KB 이상 기록된 파일은 지우지 않고 남겨 다음 실행 복구가 저장(`recording_failed_staging_kept_for_recovery`), 화면은 "Recording was ended by the system. The video is kept in the app."
+  - C2 Multi Camera 정지 실패 뒤 테이크 폴더가 "unsaved"로 표시되어 저장 공간 정리에서 안 지워지는지(`multicam_take_preserved_after_stop_failed`).
+  - B1 2렌즈 Dual Aspect 녹화 중 전화·Siri: 테이크가 마감·저장되는지(전에는 그 세션의 중단·런타임 오류를 무시).
+  - E3 화면 자동 잠금: 녹화·인터벌 사진 중에는 화면이 꺼지지 않고(`idle_timer_changed keeps_awake=true`), 끝나면 다시 자동 잠금이 되는지. 자동 잠금 30초로 인터벌 사진 3분.
+  - E1 영상 인터벌 3·4·15·45초: 저장본의 프레임 간격이 고른 값인지(전에는 1·2·5·10·30초 외에는 0.5초로 기록), 재실행 뒤 값 유지.
+  - D1 0.5x 보정 스위치를 메뉴에서 끄고 켠 직후 촬영 [손]: Photo·Video·Multi Photo·Multi Camera·Dual Aspect, iPhone 18 Pro Max 포함. 프로브로는 iPhone 11 Pro Photo·Multi Photo만 확인.
+  - C4(사용자 결정 11/20: 합성도 끔) [18]: 후면 3렌즈 Multi Photo 한 번 촬영에서 `multi_photo_capture_started`가 `composition=off`이고 사진이 3장만 저장되며 대기열에 "Capture Again"이 안 남는지. `MultiPhotoMergeMode.isOffered`를 되살리면 3렌즈 합성도 함께 돌아옴.
+  - E5(사용자 결정 11/20: 문장은 막고 코드만) : 실제 오류 알림을 한 번 낸 뒤 PostHog Logs의 `camera_ui_error_presented`에서 `error`가 `<text>`이고 `error_domain`·`error_code`는 남는지. 단위 테스트는 통과(iPhone 11 Pro `ProductDiagnosticsTests` 5/0).
 - [ ] REVIEW1116 기기 확인 [11][18]: 색 보정 LUT 연사가 프레임마다 사진 앱에 모두 들어가는지(이름에 테이크 태그 8자리), 큐 쓰기 실패·렌더 3회 실패 시 원본이 사진 앱에 가는지.
 - [ ] REVIEW1117-SAVE Q1(`e285905`, `MultiCamCaptureService+Recording.swift`)은 수정 전 실패를 기기에서 따로 확인하지 못함(테스트가 새 판정 함수를 직접 호출).
 - [ ] QAREL1114 LATEAUDIO1114 [11][18]: 소리가 늦게 시작된 촬영이 저장되는지 기기에서 확인(`recording_audio_started_late`). 원인(녹화 시작 때 소리가 0.5초 늦음)과 Multi Camera 쪽 검증 규칙은 그대로.
@@ -88,7 +106,7 @@ LUT·색·사진·Light
 - [ ] LIGHTVID1114 영상 Light 남은 것: ① 화면(뷰파인더) 표시는 됨(11 Pro 캡처 확인). 화면과 저장본 한 프레임 일치 확인, 큰 조명 조정함(LIGHTTUNE1114). 남은 것: 작은 불빛이 있는 밤 장면에서 세기·길이, 가는 네온 선에서 Starlight가 남는 정도, 폰을 가로로 든 화면의 방향, HDR 화면, 화면 표시가 미리보기 프레임률에 주는 영향. ② 실기기 [11][18]: 빛이 있는 장면, LUT와 함께, Starlight, 10bit HDR, 가로·전면 카메라 방향, 60fps 가능 여부(`-camera.video.light.maxFrameRate`), 장시간 발열. ③ 범위 밖으로 둔 촬영(Horizon Lock, 타임랩스, ProRes, Multi Cam·PiP, Dual Aspect, Cinematic, 촬영 후 적용 LUT)에서 Light 항목이 꺼져 보이는지와 넣을지 여부. ④ 설정 키가 `camera.photo.light.*`로 사진·영상 공용임. 절차·실측은 `docs/development-validation.md` "영상 Light".
 
 Multi Photo·Dual Aspect·Multi Camera
-- [ ] AUDIT1113 D5: Multi Photo 연속 촬영에서 두 번째 사진이 오류로 실패할 수 있음: 저장 직후 미리보기 복구(약 1초) 동안 셔터가 열려 있음 [기기 필요].
+- [ ] AUDIT1113 D5 → PAIDQA1120 C3 [11][18]: Multi Photo 저장 직후 미리보기 복구(약 1초) 동안의 셔터 입력은 이제 오류 대신 무시됨(`multi_photo_capture_ignored reason=preview_restore_in_flight`). 원인은 복구와 촬영이 같은 작업 토큰을 쓰는 것. 기기에서 빠른 두 번 누르기로 오류 알림이 안 뜨는지 확인(프로브는 한 장씩 기다려 찍어 이 경로를 안 탐).
 - [ ] CODEREV1107 G4-1: 같은 렌즈를 두 칸에 고른 Dual Aspect(공유 센서)에서 16:9 칸이 검게 남음(secondary driver nil) [기기 확인].
 - [ ] CODEREV1107: 퀵테이크 해제가 `isCaptureDisabled`를 확인해, 비활성 중 손을 떼면 퀵테이크 녹화가 안 멈출 수 있음 [기기].
 - [ ] TORCHDA1109·TORCHKEEP1108 손전등: 독립 렌즈 Dual Aspect에서 설정 화면의 손전등 값 표시, 렌즈 전환 중 LED 상태.
@@ -223,7 +241,7 @@ Multi Photo·Merge
   - MERGEBLK1119(11/19): 폰에서 합성본의 광각 바깥(초광각 부분)이 검게 나오던 문제. 원인은 렌더 메모리 예산(128MB)이 출력 캔버스(5651×7534 = RGBA8 162MB)보다 작아서, 오류 없이 바깥이 비었다(맥은 같은 예산에서 정상이라 단위 테스트로는 안 잡힘). iPhone 11 Pro 빌드 135에서 예산별로 쟀다: 128·160MB 검정, 192·256·512·2048MB 정상. 예산 = max(128, 원본 1장, 캔버스×4바이트×1.5)로 수정(`renderMemoryTargetMegabytes(…outputPixels:)`), iPhone 11 Pro 실행 뒤 정상 확인. [ ] 남은 것: iPhone 18 Pro Max에서 같은 확인(원 보고 기기), TestFlight 빌드에 반영. iPhone 11 Pro 메모리 피크는 예산 260MB에서 557~601MB(전 511MB)로 확인.
   - MERGEOFF1120(11/20, 사용자: 머지는 적자, 한방에 찍히는 기능만 유지): Merge 메뉴를 숨기고 모드를 항상 off로 고정했다(`MultiPhotoMergeMode.isOffered = false`, 저장값·런치 인자도 무시). 머지 코드·Adjust·미리보기 정렬 파일은 그대로 두었고 스위치를 true로 바꾸면 되살아난다. 두 실기기에서 Multi Photo 한 번 촬영 시 렌즈별 사진 3장(각 3024x4032)이 저장되고 합성본은 없음을 확인. 근거(PHOTORES1119): 광각+초광각 동시 촬영은 두 기종 모두 최대 12MP(멀티캠·가상 카메라 동일), iPhone 18 Pro Max 단독 렌즈만 48MP. 머지는 가운데가 초광각 단독보다 선명하나 이음새(깊이 차이)가 약점. 되살릴 때 남은 일: 이음새, Adjust 세분화, 목표 원 캘리브레이션, 0.5x 보정 끔 연동.
   - CROPDIM1120(11/20, 사용자: 비율에 따라 미리보기 음영이 저장본과 안 맞음): 사진 모드에서 센서 래스터는 가로, 뷰포트는 세로인데 표시 회전이 0이라 크롭 박스가 틀린 축에 그려졌다(16:9 사진이 좌우로 잘려 저장되는데 위아래가 음영). `photoCaptureBox`(GuideEditorView+Handlers.swift)가 래스터·뷰포트 방향이 다르면 4분의 1 회전으로 계산한다. 확인: iPhone 18 Pro Max 세로 16:9·1:1과 iPhone 11 Pro 가로 16:9·1:1에서 음영 폭 비율이 저장 크기와 같음(2268x4032, 3024x3024, 4032x2268). 미확인: 9:16·4:3, 가로 두 방향(왼쪽/오른쪽), Horizon Lock 켠 상태, 비디오 모드의 음영. 같은 검증 인자는 `-camera.photo.aspectRatio 16:9|1:1`.
-  - MERGEPREV1119(11/19, 사용자: 미리보기를 저장본처럼): 머지 미리보기의 초광각에도 저장본과 같은 자동 정렬(원근 변환 + k1 변화)을 적용. 미리보기 좌표로 광각 자리(footprint)를 정해 두 라이브 프레임에서 2초마다 측정(`WideExtendedCompositionCore.measurePreviewAlignment`, 512px, 백그라운드), 새 값과 이전 값을 절반씩 섞어 화면이 튀지 않게 하고, footprint나 straightening이 바뀌면 처음부터. 연속 3번 실패하면 끔. 국소 워프·레지스트레이션(이동+배율 탐색)은 미리보기에 없음. 로그 `merge_preview_alignment`(`applied`·`model`·`k1_delta`·`rotation_deg`·`matches`). iPhone 18 Pro Max 실기기: 정적 장면에서 19회 측정 모두 적용(homography 대부분, 가끔 similarity), k1_delta 0.014~0.046, rotation 0.07~0.4°, 화면에 검은 영역·튐 없음. [ ] 남은 것: 같은 장면 전후 눈 비교, 모델이 homography/similarity로 번갈아 바뀌며 k1_delta가 0.02↔0.045로 흔들림(이력 필요), 손으로 든 상태의 안정성, 미리보기 프레임레이트 영향 측정, iPhone 11 Pro 확인, 단위 테스트(호스트 빌드는 다른 세션의 `UltraWideGeometricCorrection.swift`가 macOS에서 컴파일되지 않아 현재 막힘).
+  - MERGEPREV1119(11/19, 사용자: 미리보기를 저장본처럼): 머지 미리보기의 초광각에도 저장본과 같은 자동 정렬(원근 변환 + k1 변화)을 적용. 미리보기 좌표로 광각 자리(footprint)를 정해 두 라이브 프레임에서 2초마다 측정(`WideExtendedCompositionCore.measurePreviewAlignment`, 512px, 백그라운드), 새 값과 이전 값을 절반씩 섞어 화면이 튀지 않게 하고, footprint나 straightening이 바뀌면 처음부터. 연속 3번 실패하면 끔. 국소 워프·레지스트레이션(이동+배율 탐색)은 미리보기에 없음. 로그 `merge_preview_alignment`(`applied`·`model`·`k1_delta`·`rotation_deg`·`matches`). iPhone 18 Pro Max 실기기: 정적 장면에서 19회 측정 모두 적용(homography 대부분, 가끔 similarity), k1_delta 0.014~0.046, rotation 0.07~0.4°, 화면에 검은 영역·튐 없음. [ ] 남은 것: 같은 장면 전후 눈 비교, 모델이 homography/similarity로 번갈아 바뀌며 k1_delta가 0.02↔0.045로 흔들림(이력 필요), 손으로 든 상태의 안정성, 미리보기 프레임레이트 영향 측정, iPhone 11 Pro 확인, 단위 테스트(호스트 빌드는 PAIDQA1120에서 복구).
   - MERGEAUTO1119(11/19, 사용자: 촬영 뒤 자동 최적화, 어떤 각도로 찍어도 맞게): 정합(이동+배율) 뒤에 자동 정렬 단계 추가. 광각 가장자리를 따라 두 줄 + 안쪽 5×5 격자의 패치를 NCC로 초광각에서 찾고(`LensPairMatcher`), 남은 차이를 원근 변환(8자유도: 렌즈 사이 회전·기울기, 가까운 평면의 원근) + 초광각 k1로 맞춘다(`LensPairAlignmentFitter`, Levenberg–Marquardt, 이상치 2회 제거, 모델 사다리 homography → similarity → none, 상한: 회전 2°·배율 3%·이동 0.02·원근 0.04·k1 0.1, 수동 Adjust가 있으면 절반 이하). 이음새 오차(`seam_error`, 광각 가장자리 띠의 블록별 평균 제거 절대차)가 3% 이상 줄 때만 초광각에 적용(k1은 기존 왜곡에 더해 한 번에, 변환은 `CIPerspectiveTransform`). 새 UI 없음, 미리보기는 그대로(저장본에만 적용). 로그: `auto_model`·`auto_fit`·`auto_reason`·`auto_matches`·`auto_rotation_deg`·`auto_k1_delta`·`auto_perspective`·`auto_rms_px`(전>후, 4032px 기준)·`seam_error_before`·`seam_error`. 맥에서 실제 사진 쌍: iPhone 18 Pro Max 욕실 7.5→3.9px(seam 0.0157→0.0143), iPhone 11 Pro 방 24→15px. iPhone 11 Pro 실행 2회: homography 적용, 22→13px·15→7.6px, seam 0.0399→0.0372·0.0388→0.0361, `render_ms` 3225~3485(수정 전 빌드 135는 2031이나 그때는 바깥이 검게 비던 렌더라 자동 단계만의 증가분은 미측정), 피크 557~601MB. 로컬 워프(같은 날): 전역 보정 뒤 남는 시차를 매치 잔차의 가우시안 가중 평균(`LensPairResidualField`, 64×48 격자, σ 0.06, 최대 0.006)으로 펴 `CameraMetalImageKernels.displacementWarp`(새 Metal 커널)로 초광각에 적용, 이음새 오차가 3% 더 줄 때만. 로그 `local_warp_px`·`local_warp_matches`. 맥 실제 사진: iPhone 18 Pro Max seam 0.0143→0.0129(최대 4.3px 이동), iPhone 11 Pro 방 0.0382→0.0329. iPhone 11 Pro 실행 3회: 2회 적용(15.0·12.2px), seam 0.0361→0.0296, 0.0356→0.0327, 1회는 전역 보정조차 이득 없어 그대로(0.0356); `render_ms` 3450~3510(변화 없음), 피크 600~637MB. 눈으로: 타일·벽은 매끈해졌으나 욕조 모서리처럼 깊이가 불연속인 곳의 계단은 남음(부드러운 변위장으로는 불연속을 못 맞춤). 작업 크기 1024→768(같은 날): iPhone 11 Pro 실행 `render_ms` 2950(3450 안팎에서 약 0.5초 감소, 수정 전 빌드 2031 대비 증가분은 약 0.9초), auto_matches 63, seam 0.0412→0.0318, 둘레는 검지 않음. 이음새 오차가 크면 페더를 넓힘: seam 0.03 미만은 그대로, 0.08에서 저신뢰 폭(`lowConfidenceFeatherFraction`)까지 선형(`featherWidenFromSeamError`·`featherWidenSpan`, 맥 테스트 통과, 기기에서 폭 변화는 `feather_pixels`로 확인 가능하나 눈으로는 미확인). [ ] 남은 것: iPhone 18 Pro Max 실행(저녁), 자세 9종(pitch 0/−30/−60 × roll 0/45/90) 전후 비교 [손], 자동 단계만의 시간을 끈 상태와 비교한 값(총 시간 차이로만 추정), 가까운 물체의 시차는 변환 하나로 못 맞춤(욕조 모서리·천의 어긋남 남음; 이음새 따라 국소 워프가 다음 후보, 결정 필요), 보정 뒤 캔버스가 최대 4% 줄어듦(초광각의 유효 영역이 줄어서), 계획의 나머지: 촬영 자세(중력) 기록·중력 평면 후보·기기 R로 만든 시작값·기기별 값 축적은 미구현(자세 기록은 쓰는 곳이 생길 때 같이). 수동 k1이 −0.185처럼 크면 자동 단계는 상한 때문에 아무것도 하지 않는다(`auto_reason=…_k1`).
   - MERGESYNC1113(11/13): 사진 셔터 시차 해결. 원인은 촬영용 센서 포맷: 4:3 사진을 요청하면 '1080p 이하' 제한 때문에 640×480 포맷만 남았고(그 사이에 4:3 포맷이 없음), iPhone 11 Pro는 이 포맷에서 일부 렌즈의 사진을 요청 뒤 한참 지나 찍는다(1배 0.65~0.84초, 단독 촬영도 같음, 3렌즈 한 번은 망원 0.98초). 제한을 1920×1440으로 올리자 모든 렌즈가 이미 들어온 프레임으로 찍는다: Merge 2렌즈 시차 0.70~0.87초 → 0.13~0.20초(그래프 cost 0.45), 3렌즈 세 장이 0.19~0.22초 안(cost 0.53 → 0.59). 망원 제외·`speed` 우선은 효과가 없었다. 시차 값(`skew_ms`)은 사진의 실제 촬영 시각으로 계산(전에는 처리 완료 시각). 로그 `capture_format_applied`(렌즈별 포맷·후보), 실험 인자 `-camera.multiPhoto.captureFormat small|largest|unbinned|fourThirds`, `-camera.multiPhoto.captureQuality speed`. [손] iPhone 18 Pro Max 미확인(11/13 새벽 연결 끊김): 큰 포맷에서 cost·예산 초과 여부와 시차. [ ] 남은 0.19초는 광각이 약 0.25초 전 프레임을, 1배가 약 0.06초 전 프레임을 쓰는 차이: 더 줄일 수 있는지 미확인.
   - MERGESYNC1113 추가 실측(11/13 오후, iPhone 11 Pro): Merge 등 2렌즈 이하 촬영은 입력 30fps(3렌즈는 15fps 유지): 광각·1배 시차 0.12~0.25초 → 0.06~0.09초, 그래프 cost 0.45 → 0.69. 3렌즈 12회 번갈아 비교(새 포맷 6·이전 포맷 6): 실패 0/12. 새 포맷은 광각·1배가 항상 0.16~0.22초 안, 이전 포맷은 1배가 0.7~1.1초 늦음(6회 중 5회). 망원은 두 포맷 모두 가끔 2~3초 늦다(새 포맷 6회 중 2회, 이전 6회 중 2회): [ ] 원인 미확인(망원 고유). (−11819 자동 재시도 없음은 3-9)
@@ -270,9 +288,8 @@ Multi Photo·Merge
 - [ ] 11/2 리뷰: 고도는 정수 m로 저장되어도 통과합니다(재인코딩을 피하려는 선택). `EncodedPhotoMetadataWriter.swift` `gpsCoordinateTolerance`
 - [ ] REVIEW1117 의심(미확인) 저장: `DeferredPhotoLibraryWriter.savePhotosBatch`가 createAssets 성공 뒤 readback이 계속 실패하면 자산을 다시 만들어 중복 가능. RAW + 지역 LUT + Processed only가 `.blocked`로 영구 미저장(UI가 RAW에서 LUT를 막는지 확인). 단일 Horizon 수평본 이동 실패 시 look 손실(`lutBakedLive=true`로 남음). enqueue 성공 뒤 미리보기 복원 오류가 "녹화 실패"로 표시(`RecordingSession.swift:255`). 정지 처리 중 모드 전환 시 aperture 등을 스냅샷 대신 현재 값으로 읽음. `publishOriginalIfRetriesExhausted`가 `.originalAndProcessed`로 강제해 이후 수동 재시도에서 보정본이 빠질 수 있음. 사진 접근이 limited일 때 삭제 판정 오판 가능.
 - [ ] CODEREV1107 G8-9: 배치 원본 저장 확인에서 빠진 항목을 개별 저장으로 다시 만들어 같은 사진이 두 장 생길 수 있음.
-- [ ] REVIEW1111 촬영 유실: Multi Camera 녹화기가 시작하지 못했거나 중간에 실패해도 Stop 전까지 모름(타이머는 계속 감). `DualCaptureRecordingCoordinator.swift`
 - [ ] REVIEW1111 촬영 유실: Multi Camera 한쪽 파일이 아예 없으면 여전히 "실패" 알림(남은 쪽은 다음 실행에 거둬들임). 부분 결과 알림이 2초 상단 알림이라 곧 이은 "saved"에 덮임. Merge에서 렌즈가 빠진 촬영이 대기열에 실패로 보일 수 있음.
-- [ ] REVIEW1111 촬영 유실: 30초 시간 초과·취소 뒤 도착한 사진을 버림. `CameraCaptureService+Completion.swift`
+- [ ] REVIEW1111 → PAIDQA1120 A3: 30초 시간 초과 뒤 도착한 사진의 원본은 이제 저장되지만 룩·크롭·스탬프·위치 없이 들어감. 같은 계열로, 셔터가 풀린 뒤 처리 중인 사진이 앱 이탈·그래프 교체(`reset()`)로 끊기면 "Capture cancelled" 알림과 함께 룩 없는 사진만 남거나 유실 가능(기기 미확인). `CameraCaptureService+Completion.swift`, `+PreviewAndCalibration.swift` `reset`
 - [ ] REVIEW1111 촬영 유실: 응답 없는 사진 delegate가 Multi Photo를 모드 이탈 전까지 막음(가능). `MultiPhotoCaptureService.swift`
 - [ ] AUDIT1113: "Processed" 저장 설정이면 원본이 처리 성공 전까지 보관함에 가지 않음. `DeferredCaptureProcessing+Stages.swift`
 - [ ] AUDIT1113: 저장 공간 정리가 실행마다 27개를 "삭제 대상"으로 판정하고 0바이트를 지우는 이유(APPOPT1116 전후 같음).
@@ -295,7 +312,6 @@ Multi Photo·Merge
 - [ ] REVIEW1111: `openTracks`를 잠금 없이 두 스레드에서 접근, `installTap` ObjC 예외 미처리(가능). `AirPodsTrackRecorder.swift`
 - [ ] CODEREV1107 G8-4: AirPods 탭 콜백이 writeLock을 잡은 채 약 1초마다 저널 JSON 인코딩·원자 교체.
 - [ ] CODEREV1107 G1-5: 일시정지 연타 시 AirPods 트랙의 두 번째 `pause()`가 `notRecording`을 던져 오류 배너.
-- [ ] CODEREV1107 G7-1: `SafeAudioWriterSettings` 최종 폴백(44.1k 모노)이 검증 없이 반환되어 Horizon 녹화 시작이 ObjC 예외로 중단될 수 있음. AUDIT1113 B2 뒤 재확인.
 
 ### 3-3. 화질·색·LUT
 
@@ -309,7 +325,7 @@ Multi Photo·Merge
 - [ ] REVIEW1111: 배경 LUT 사진이 원본 EXIF를 잃음. `CinematicBackgroundLUTRenderer.swift`
 - [ ] REVIEW1111: 발열·메모리 critical 때의 해상도 축소가 축소가 아니라 좌하단 1/4 자르기. `DualCaptureRecordingCoordinator.swift`
 - [ ] REVIEW1111: 노이즈 제거 영상은 0초부터, 오디오는 원본 시각 그대로 넣어 어긋날 수 있음. `CameraDenoisedVideoProcessor.swift`
-- [ ] REVIEW1111: 동작 센서가 0.75초 넘게 끊기면 Horizon 영상이 오류 없이 멈춤(오디오만 계속). `HorizonLockFrameProcessor.swift`
+- [ ] PAIDQA1120 D4: Horizon 렌더 실패·동작 센서 공백 때 수평 보정 안 된 원본 크기 프레임이 보정본 크기로 맞춘 writer에 그대로 들어가, 테이크 중간에 기울고 비율이 다른 프레임이 섞임(알림 없음). 센서가 0.5초 넘게 끊기면 테이크를 알림과 함께 정지·저장하는 것은 확인됨(옛 "오류 없이 멈춤" 항목은 해결). `HorizonLockFrameProcessor.swift`, `CameraVideoDataMultiplexer.swift`
 - [ ] REVIEW1111: 간격 촬영 풀 복사가 버퍼 attachment를 옮기지 않음(가능). `TimeLapseRecordingCoordinator.swift`
 - [ ] REVIEW1111: `.cube` 가져오기가 크기 128 초과와 0…1 밖 DOMAIN을 받아들이지만 그리지 못함. 파서 변경은 BOKKI Filter에도 적용(ENGSHARE1102). `CameraLUTCore.swift`
 - [ ] CODEREV1107 G2-23: Portrait 1:1·16:9에서 깊이·매트를 원본 4:3 기하로 늘려 붙여 배경 흐림 경계가 피사체와 어긋남.
@@ -368,7 +384,7 @@ Multi Photo·Merge
 
 - [ ] REVIEW1117 의심(미확인) UI·동시성: `recordingStartTask = nil`로 소유권이 무효화되면 `clearRecordingStartSnapshots`·`rideTelemetryReducer.cancelRecording`이 건너뛰어질 수 있음. `flipCamera`가 busy 중 조용히 무시됨. 일부 Task 핸들이 deinit·`stopCaptureSession`에서 취소 안 됨. BGProcessingTask 패스가 우선 복구 패스와 겹칠 수 있음.
 - [ ] AUDIT1113: 바쁜 동안 바꾼 설정은 보류 칸이 하나라 두 번째 변경이 첫 번째를 덮음. Merge 메뉴 선택도 바쁠 때 조용히 무시됨(아래 "카메라 시작 중 변경 유실"과 같은 계열).
-- [ ] 버그: 카메라 시작 중 변경 유실: setMode, EV (test.md:245)
+- [ ] 버그: 카메라 시작 중 변경 유실: EV (setMode는 이제 보류했다가 다시 적용됨, PAIDQA1120 확인). `flipCamera`는 바쁜 동안 조용히 무시됨.
 - [ ] 버그: 녹화 중 보류된 프리뷰 바인딩이 재시도되지 않음 (test.md:635)
 - [ ] AUDIT1113: 볼륨 버튼·카메라 컨트롤 셔터가 바쁜 동안 꺼짐. `MultiPhotoCaptureService` 일부 상태를 큐 밖에서 읽고 씀.
 
@@ -395,7 +411,23 @@ Multi Photo·Merge
 
 - [ ] AUDIT1113: 타이머 촬영 시 Merge 배율이 카운트다운 전에 고정되어 그 사이 초점이 바뀌면 최대 1.5% 어긋남.
 - [ ] AUDIT1113: Merge 측정 배율이 `iPhone12,3`에만 묶여 있음(11 Pro Max는 화각 계산값. 기기가 값을 주면 그 값이 우선).
-- [ ] MERGESYNC1113: AVFoundation −11819(미디어 서비스 재시작)로 3렌즈 촬영이 실패하고 사용자에게 오류가 뜨는 일이 11/13에 2번 있었음(이 12회에서는 재현 안 됨, 이전 포맷에서도 11/12에 1번): 자동 재시도 없음.
+
+### 3-9A. PAIDQA1120 남은 발견 (11/20 정적 리뷰, 기기 미확인. 상세·근거 줄은 세션 노트 `paidqa1120-A~E-*.md`)
+
+- [ ] A4: 시스템이 끝낸 테이크는 복사로 사진 앱에 넣는데, 용량이 거의 없으면 복사가 실패(로그만)하고 알림은 "saved to Photos"라고 함. 파일은 tmp에서 다음 실행을 기다림. `CameraPhotoLibraryImporter.swift`
+- [ ] A5: Quick Take에서 저장 등록은 성공했는데 미리보기 복원 오류가 나면 "녹화 실패" 알림. `CameraCaptureController+RecordingSession.swift`
+- [ ] A6: 사진 셔터에는 저장 공간 검사가 없음(녹화에는 있음). 가득 찬 폰에서 찍을 때마다 원시 쓰기 오류. `CameraPhotoLibraryImporter.swift`
+- [ ] B2: 자동으로 끝난 Quick Take(중단·발열·용량·writer 실패) 뒤 Photo 화면 뒤에 1080p 영상 그래프가 남아 다음 사진이 셔터 시점에 세션을 다시 만듦.
+- [ ] B3: 실행 중인 카메라가 중단(전화 등)돼도 화면에 표시가 없고 멈춘 미리보기 위에 셔터가 켜져 있음.
+- [ ] B4·E7 인터벌 사진: 장수 표시가 성공이 아니라 시도 횟수, 계속 실패해도 반복이 끝나지 않음, 정지해도 카운트다운 중인 한 장은 찍힘, Photo 메뉴 문구가 "30 fps 클립이 된다"고 함(`SensorPreviewMenuView.swift`).
+- [ ] C5: 응답 없는 사진 delegate가 Multi Photo를 모드 이탈 전까지 막음(15초 뒤 나머지 렌즈는 저장되지만 `activeDelegates`가 `stop()`에서만 비워져 이후 촬영이 7초 뒤 실패).
+- [ ] C6: Multi Camera critical 압박의 "해상도 축소"는 8비트 BGRA 모서리 자르기이고 세그먼트 병합이 테이크 전체를 다시 인코딩(3-3·3-8 기존 항목과 같은 원인). critical이면 2초 안에 테이크를 끝내므로 세그먼트 교체를 끄는 것이 가장 단순.
+- [ ] D5: Horizon·실시간 LUT 원본 포맷 풀 생성 실패를 매 프레임 재시도(G8-15 그대로).
+- [ ] D 미확인: GPU `waitUntilCompleted`에 앱 상태 검사가 없음(백그라운드 진입 직후 프레임), "Processed only" 테이크의 정지 후 그레이딩이 계속 실패할 때 원본이 저장되는지.
+- [ ] E8: `ProductDiagnostics.report`가 호출 스레드(영상 데이터 큐 포함)에서 가림 처리와 posthog-ios 파일 쓰기를 함(이벤트당 2초·20회 제한 안).
+- [ ] E U1 [18]: Video + 인터벌 + ProRes가 `AVAssetWriterInput`에 비트레이트·재정렬 키를 `canApply` 없이 넘김(ObjC 예외 가능). iPhone 18 Pro Max에서 한 번 실행.
+- [ ] PostHog 잡음: 백그라운드 진입마다 `capture_session_interrupted`(reason 1)·`multi_photo_service_capture_session_interrupted`가 warn으로 전송됨(11/19~20 로그의 대부분). reason 1은 보내지 않게 할지 검토.
+- [ ] Portrait·Cinematic·Creator 고유 경로, 사진 LUT·Light 효과, 연사(버튼에서 닿는 경로 없음)는 이번 리뷰에서 깊이 보지 못함.
 
 ### 3-10. 진단·로그
 
@@ -410,6 +442,9 @@ Multi Photo·Merge
 ### 3-11. 테스트·도구
 
 - [ ] QAREL1114 ONELENS1114(렌즈를 셋보다 적게 고른 Multi Photo는 합성을 요청하지 않음)는 자동 테스트 없음: iPhone 11·18 프로브로만 확인(11/15 둘 다 통과). 자동 테스트 추가.
+- [ ] PAIDQA1120: `CameraFeatureModelsTests.testBUBROT2701BubbleAxesFollowPhysicalPhotoOrientation` 실패(11/20 iPhone 11 Pro, 0.2277 ≠ 0.3367). LEVELWIDE1120(`aba475c`)에서 버블 이동 범위가 바뀐 뒤 기대값을 안 고친 것으로 보임.
+- [ ] PAIDQA1120: 영상 반복 프로브(`-ShotGuideUITestRecordingRepeat` 단독)에서 `-ShotGuideUITestRecordingLens ultraWide`가 적용되지 않음(11/20 iPhone 11 Pro, 화각 67°로 녹화). 0.5x 영상 검증에 필요.
+- [ ] PAIDQA1120: `Scripts/testflight_release.sh`의 PostHog 토큰 점검(새 preflight 10번, 아카이브 뒤 Info.plist 확인)은 문법 검사만 함. 다음 TestFlight 빌드업의 `--check`에서 확인.
 - [ ] 버그: 기존 실패 테스트 14건 원인 미조사 (ver/S2-HWPATH.md:90,101)
 - [ ] 버그: LOG11O1005 호스트 크래시, PORMAT 경로 불일치, MP4 트랙 이름 손실 (test.md:161,173)
 - [ ] DISTTABLE1112: 영상 프로브의 LUT 지정(`-ShotGuideUITestRecordingLook shotguide-porto`)이 11/13 밤 `Color-effect acceptance requires an installed 3D LUT`로 실패: LUT ID 변경 또는 라이브러리 로드 시점 문제, 미확인.
@@ -447,6 +482,7 @@ Multi Photo·Merge
 - [ ] 계획: 앱에 남은 순수 정책을 패키지로: `VideoCombinationFormatPolicy`·`CameraCaptureColorSpacePolicy`, `CameraQualityPolicy`, `PiPRecordingPolicy`·`CameraFeaturePolicy`, `CameraFeatureModels.swift`의 값·로직. `CameraCore`(잡동사니 최하단: Horizon*, RideHUD*, PhotoLibrary*, Recording*Policy) 분할과 `sources:` 명시 목록 제거.
 - [ ] 계획: C10 녹화 시작 commit 잔여, 리팩토링 잔여 3건, 경고 3건 (docs/review-2026-10-27/code-review-refactor-top5.md:159-161,215-217)
 - [ ] GLOW1114·STAR1114 BOKKI Filter 미반영: 엔진(`Packages/CameraLUTKit`)에 공개 타입 `CameraLightStreak`·`CameraStarlight`가 생겼습니다. Filter는 아직 쓰지 않으며 빌드 확인도 하지 않았습니다. 설정·인코더(`CameraLightEffect*`)는 `CameraQualityKit`에 있어 Filter와 무관합니다.
+- [ ] PAIDQA1120 리팩토링 후보(동작 변화 없음, 이번에는 하지 않음. 2,000줄 넘는 파일은 없음): ① "끝난 영상 파일을 지울지·복구로 넘길지·저장할지"가 네 곳에서 따로 결정됨 → `CameraCore`의 순수 정책 하나(A2가 여기서 나옴) ② `needsReconfiguration`·`modeFormatChanged`를 패키지의 순수 함수 + 표 테스트로(D1이 여기서 나옴) ③ `saveToPhotos`가 사진에서는 "사용자 설정", 녹화에서는 "서비스가 직접 저장"으로 뜻이 달라짐 → 별도 플래그(A1이 여기서 나옴) ④ `observeSessionNotifications`의 판정을 `CameraSessionRuntime` 정책으로 ⑤ `suspendForBackground`와 `stopCaptureSession`의 상태 초기화 약 25줄 중복 ⑥ 타이머 카운트다운 반복문 3벌(취소 가능하게 만들 자리) ⑦ 픽셀 버퍼 풀 생성 3벌(실패 기억 포함, D5) ⑧ 2,000줄에 가까운 파일: `CameraCaptureController+RecordingLifecycle.swift` 1,868(`stopRecordingStageDeferredSave` 약 390줄, Multi Camera 정지가 두 번 적힘), `CameraCaptureService+HorizonAndRecordingStart.swift` 1,834(사진 촬영이 들어 있음), `DualCaptureRecordingCoordinator.swift` 1,998(앞·뒤 writer 입력 구성이 두 번).
 
 ### 3-15. 미구현·계획
 
@@ -519,8 +555,8 @@ LUT 이름(LUTNOCN1031)
 ## 6. 불확실(재현 먼저)
 
 저장·녹화
+- 불확실 PAIDQA1120 0.5x 보정 끔에서 "셔터가 안 눌림": iPhone 11 Pro Photo 0.5x·Multi Photo에서 재현 안 됨(옛 방식·새 방식 모두 3회 정상). 사용자도 어느 상황이었는지 기억하지 못함(11/20). 다시 보이면 About의 버전과 시각을 남길 것(0.5x 영상, 메뉴에서 끈 직후, Dual Aspect·Multi Camera 미확인). 독립 프로브(`DistortionVariantProbeSession`)의 "Cannot Record"는 그 프로브가 자기 세션을 돌리며 값을 바꾸는 방식이라 앱 촬영 경로와 다르고, 오류 코드를 버려 원인 구분이 안 됨.
 - 불확실 REVIEW1111: Horizon·공유 writer 정지에서 파일을 닫은 뒤 throw하는 경로(저장 검증 실패, 인코더 대기 12프레임 초과)가 A2·A4 뒤에도 임시 폴더에 파일을 남기는지 재확인. `HorizonLockRecorder.swift`
-- 불확실 EDGE1101: 녹화 중 thermal critical(단일 카메라): 시작 직후·이미 critical에서 시작한 녹화가 재평가되는지. 주기 감시는 Multi Camera·화면 녹화 경로에만 보임(`CameraCaptureController+RecordingSession.swift`).
 - 불확실 CODEREV1107 G1-7·G1-8: 사진 PiP 화면 캡처의 idle/blank 프레임과 cadence 검사가 정적 장면 녹화를 실패시키는지(`screen_capture_invalid_frame`·`screen_capture_cadence_mismatch`) [18].
 - 불확실 CODEREV1107 G2-24: 9:16 사진 크롭의 세로/가로 반전: 세로로 16:9·9:16을 찍어 픽셀 크기·EXIF 방향 비교.
 - 불확실 CODEREV1107 G2-40: 멀티캠 화면 녹화 중 제어 센터로 시스템 녹화를 끊은 뒤 다음 시작이 "Another screen recording is in progress"로 막히는지.
@@ -569,3 +605,37 @@ LUT 이름(LUTNOCN1031)
 - 불확실 2026-09-29, 10-16 audit, 10-19 리뷰의 후보는 재검증하지 않았습니다. `git show 1903d9a:docs/review-2026-10-19/photo-deferred.md`처럼 봅니다.
 - REVIEW1111 검토하지 못한 범위: `BackgroundCompositionCoordinator.swift`, `DeferredPhotoProcessing` 뒷부분, `CameraControlsView`·`OverlayGridEditorView`(패턴 검색만), `SensorEngine/`, `MultiPhotoModeKit/`, Multi Photo 미리보기 순환부, `PiPScreenCaptureFallback.swift`.
 - 불확실 AUDIT1113 점검하지 못한 것: 작은 화면·글자 크기 확대, 4~6 GB 기종 메모리, 2.5·3·5배 망원 기종, iPad 호환 모드, 탭 초점 좌표 변환, 격자·수평계 회전, 모드 상태 전환과 해상도·fps·HDR·손떨림 조합, 발열·저전력 종료, Metal·Core Image 렌더러, `@unchecked Sendable` 약 40개.
+
+## 7. PAIDQA1120 유료 판정표 (2026-11-20)
+
+기준: "걸맞음" = 실패·중단·강제 종료에서도 결과물이 남고 사용자가 상태를 안다. "부족" = 동작하지만 알려진 빈틈이 있다. "미확보" = 코드나 기기에서 확인되지 않았거나 유실 경로가 있다. 근거는 11/20 정적 리뷰(영역 5개)와 위 1절의 실행 결과이며, 화질·사용감은 판정하지 않았습니다. "수정됨"은 코드와 단위 테스트까지이고 기기 확인은 2-1에 있습니다.
+
+| 기능 | 판정 | 근거 |
+|---|---|---|
+| 사진(룩 없음) | 걸맞음 | 셔터가 풀리기 전에 디스크 기록·저널, 커밋 재시도, 다음 실행 복구 |
+| 사진 + 룩·크롭·스탬프 | 부족 | 대기열에 들어간 뒤는 안전. 처리 중 앱 이탈·그래프 교체 시 룩 없이 저장되거나 끊김(A3) |
+| 녹화 중 사진 | 부족(수정됨) | 기본 설정에서 저장이 안 되던 버그 수정(A1), 기기 확인 전 |
+| 영상 녹화·정지·강제 종료 복구 | 걸맞음 | 마커 후 이동, tmp 입양, 정지 시간 초과·중단 경합 처리 |
+| 영상이 AVFoundation 오류로 끝남 | 부족(수정됨) | 파일을 지우던 두 곳을 복구로 넘김(A2), 실제 오류로 확인 전 |
+| 저장 공간 부족 | 녹화 걸맞음 · 사진 부족 | 녹화는 시작 거부·자동 정지. 사진은 검사 없음(A6), 시스템 종료 테이크 문구(A4) |
+| 사진·마이크 권한 거부 | 걸맞음 | 버려지는 것 없음, 허용 뒤 재개 |
+| 전화·Siri·백그라운드 중 녹화 | 걸맞음 | 마감·저장·백그라운드 작업 유지. 2렌즈 Dual Aspect는 수정됨(B1) |
+| 중단 상태 표시 | 부족 | 화면에 표시 없음(B3) |
+| 발열·메모리 critical | 걸맞음 | 모든 모드에 2초 감시, 파일 마감 뒤 정지 |
+| 모드 전환 | 걸맞음 | 멈춘 상태 없음, 마지막 요청이 적용. 바쁜 동안 바꾼 설정은 한 칸만 보류 |
+| 런타임 오류 복구 | 부족 | 복구는 되나 Photo/후면·Horizon 끔이 영구 저장 |
+| Multi Camera "HW only" | 부족(수정됨) | 한쪽 실패·강제 종료·용량은 처리. 녹화기 미시작을 정지 때까지 모르던 것 수정(C1). critical 때 모서리 자르기 남음 |
+| Multi Camera "SW + HW"·PiP | 걸맞음(저장) | 원본 먼저, 실패 합성은 2회 뒤 보류. 합성 화질은 미판정 |
+| Dual Aspect | 미확보 | 2렌즈 정지 실패·내보내기 복구 경로 미추적, 같은 렌즈 두 칸의 검은 16:9 칸 |
+| Multi Photo | 부족 | 부분 결과 저장·−11819 재시도 있음, 3렌즈 합성 요청은 끔(C4). 무응답 delegate가 모드를 막음(C5) |
+| Horizon Lock 영상 | 걸맞음(빈틈 1) | 원본 보존·알림 후 정지. 보정 안 된 프레임 섞임(D4), 테이크 중 오디오 형식 변경 |
+| Horizon Lock 사진 | 걸맞음 | 보정 실패해도 사진 저장 |
+| 실시간 LUT 녹화 | 걸맞음 | 프레임별 Core Image 대체, 누락 집계·알림, 이중 그레이딩 없음 |
+| 정지 후 LUT 그레이딩 | 부족 | "Processed only"에서 반복 실패 시 원본 저장 여부 미확인 |
+| 0.5x 왜곡 보정 스위치 | 부족 | 재구성 경로로 변경·iPhone 11 Pro 확인. 보고된 셔터 증상은 재현 못 함, iPhone 18·영상 미확인 |
+| 인터벌 영상(타임랩스) | 부족(수정됨) | 간격 무시(E1)·중간 실패 미감지(E2)·자동 잠금 종료(E3) 수정, 기기 확인 전 |
+| 인터벌 사진 | 부족 | 장별 저장은 안전. 장수 표시·반복 종료 조건(E7) |
+| 사진 타이머 | 부족 | 카운트다운 취소 불가(기존 항목) |
+| 연사 | 미확보 | 버튼에서 닿는 경로 없음 |
+| Portrait·Cinematic·Creator | 미확보 | 이번 리뷰에서 표본만 확인 |
+| 오류 보고(PostHog) | 걸맞음 | 두 기기 수신 확인, 누락 이벤트 추가, 오류 문장 차단(E5), 출시 스크립트가 토큰을 요구. Release 빌드 수신은 미확인 |

@@ -357,12 +357,19 @@ extension CameraCaptureController {
                     return
                 }
                 let decision = await multiCamService.handleResourcePressure()
+                let recorderHealth = await multiCamService.recorderHealth()
                 guard !Task.isCancelled,
                       pressureToken.matches(
                           lifecycleGeneration: lifecycleGeneration,
                           recordingEpoch: recordingEpoch
                       ),
                       isRecording else { return }
+                // PAIDQA1120: a recorder that never started or lost both sides ends the take now, with
+                // the usual "could not be written" alert, instead of running the timer until Stop.
+                if !isBusy, let message = recorderHealth?.failureMessage(elapsedSeconds: recordingDuration) {
+                    stopRecordingAfterWriterFailure(message)
+                    return
+                }
                 dualHighCostPreviewEnabled = decision.usesHighCostPreview
                 let thermalWarning = decision.reasons.contains("thermal_critical")
                 guard decision.shouldSafelyFinishRecording, !isBusy else { continue }

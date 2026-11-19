@@ -71,6 +71,8 @@ actor MultiCamCaptureService {
     var frontVideoDelegate: MultiCameraSampleBufferDelegate?
     var backVideoDelegate: MultiCameraSampleBufferDelegate?
     var recorder: DualCaptureRecordingCoordinator?
+    /// PAIDQA1120: the running take's folder, so a failed Stop can mark what it left there as unsaved.
+    var activeTakeDirectory: URL?
     var isFinishingRecording = false
     var recordingFinalizationWaiters: [CheckedContinuation<Void, Never>] = []
     // ACTPER1005: a resumed stop/reset still owns teardown after the recording
@@ -889,6 +891,9 @@ actor MultiCamCaptureService {
             "back": backInput?.device.uniqueID ?? "unavailable"
         ]
     }
+
+    /// PAIDQA1120: nil while there is no take; read by the controller's 2 s recording monitor.
+    func recorderHealth() -> DualCaptureRecorderHealth? { recorder?.health }
 
     func handleResourcePressure(memoryWarning: Bool = false) -> ResourceDecision {
         if memoryWarning { receivedMemoryWarning = true }
