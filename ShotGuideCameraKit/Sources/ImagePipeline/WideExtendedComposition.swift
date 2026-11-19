@@ -41,7 +41,7 @@ public struct WideExtendedCompositionOptions: Equatable, Sendable {
         maximumScaleDeviation: Double = 0.04,
         gainMapShortSide: Int = 192,
         automaticAlignment: Bool = true,
-        automaticAlignmentLongSide: Int = 1024
+        automaticAlignmentLongSide: Int = 768
     ) {
         self.maximumOutputPixels = max(1, maximumOutputPixels)
         self.featherFraction = min(max(featherFraction, 0.01), 0.25)
@@ -834,7 +834,13 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         )
 
         // (5)/(6) Feathered edge inside the wide; wider when the registration is not trusted.
-        let fraction = usedRegistration ? options.featherFraction : options.lowConfidenceFeatherFraction
+        var fraction = usedRegistration ? options.featherFraction : options.lowConfidenceFeatherFraction
+        if usedRegistration, let seam = automatic?.seamAfter ?? automatic?.seamBefore {
+            // MERGEAUTO1119: what the alignment could not take out (parallax, depth steps) shows at the seam, so
+            // the blend widens with the measured seam error: nothing below 0.03, the low-confidence width at 0.08.
+            let share = min(max((seam - Self.featherWidenFromSeamError) / Self.featherWidenSpan, 0), 1)
+            fraction += (options.lowConfidenceFeatherFraction - fraction) * share
+        }
         let feather = max(2, min(placedWidth, placedHeight) * CGFloat(fraction))
         let mask = featherMask(wideRect: blendRect, feather: feather, canvas: outputRect)
         guard let blend = CIFilter(name: "CIBlendWithMask") else {
@@ -908,6 +914,8 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
 
     /// A fit must lower the seam error at least this much to be applied.
     static let automaticAlignmentMinimumSeamGain = 0.97
+    static let featherWidenFromSeamError = 0.03
+    static let featherWidenSpan = 0.05
 
     /// Matches the two pictures on a grid, fits the homography and k1 that are left after `registration`,
     /// and says whether applying them lowers the error along the seam.
