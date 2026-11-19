@@ -4,7 +4,9 @@ import CameraContracts
 
 /// BUBHAP1003: the level drawing and haptics use the same displayed coordinates.
 public enum BubbleLevelProjection {
-    public static let fullScaleGravity = sin(15.0 * .pi / 180)
+    /// LEVELWIDE1120: the bubble reaches the edge of its frame at this tilt. 22.5° is 1.5 times the earlier 15°;
+    /// the frame is drawn 1.5 times larger as well, so the movement per degree stays the same and the range grows.
+    public static let fullScaleGravity = sin(22.5 * .pi / 180)
 
     public static func offset(
         bubbleX: Double, bubbleY: Double, gravity: SIMD3<Double>,

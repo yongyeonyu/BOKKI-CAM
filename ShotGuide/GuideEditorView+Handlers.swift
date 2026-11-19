@@ -394,7 +394,14 @@ extension GuideEditorView {
         }
         let orientedRatio = leveledRaster.width >= leveledRaster.height ? ratio : 1 / ratio
         let crop = VideoFramingGeometry.photoAspectCropRect(source: leveledRaster, ratio: orientedRatio)
-        let quarterTurn = Int(abs(singlePreviewDisplayRotation.rounded())) % 180 == 90
+        // CROPDIM1120: the sensor raster is landscape while the viewport is portrait, and the layer shows the feed upright.
+        // The display rotation reads 0 there, so the box was drawn on the wrong axis (dimmed top and bottom for a 16:9
+        // photo that is saved narrower on the sides). A raster and a viewport of different orientation are a quarter turn
+        // apart whatever the display rotation says.
+        let rotatedDisplay = Int(abs(singlePreviewDisplayRotation.rounded())) % 180 == 90
+        let rasterIsLandscape = leveledRaster.width >= leveledRaster.height
+        let viewportIsLandscape = preview.width >= preview.height
+        let quarterTurn = rotatedDisplay || rasterIsLandscape != viewportIsLandscape
         return VideoFramingGeometry.previewCropRect(
             source: leveledRaster, crop: crop, preview: preview, quarterTurn: quarterTurn
         )

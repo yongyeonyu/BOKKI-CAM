@@ -19,6 +19,8 @@ import enum MultiPhotoModeRuntime.LensDistortionDeviceModel
 import class MultiPhotoModeRuntime.LensDistortionProbeSession
 import class MultiPhotoModeRuntime.PhotoResolutionProbeSession
 import struct MultiPhotoModeRuntime.PhotoResolutionProbeReport
+import class MultiPhotoModeRuntime.DistortionVariantProbeSession
+import struct MultiPhotoModeRuntime.DistortionVariantReport
 import enum CameraCore.CameraMode
 import enum CameraCore.HorizonLockMode
 import enum CameraCore.CameraPhysicalOrientation
@@ -758,6 +760,30 @@ extension CameraCaptureController {
                     .joined(separator: "|")
             }.joined(separator: ",")
         ])
+        start()
+    }
+
+    /// GDC1120: four ultra-wide photos with the device's geometric and the output's content-aware distortion correction
+    /// on and off, written to `Documents/GDC1120/`. The app's camera is stopped while they are taken; nothing is saved to Photos.
+    func runDistortionVariantProbe() async {
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("GDC1120", isDirectory: true)
+        try? FileManager.default.removeItem(at: directory)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        func save(_ report: DistortionVariantReport) {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try? encoder.encode(report).write(to: directory.appendingPathComponent("variants.json"), options: .atomic)
+        }
+        save(DistortionVariantReport(deviceModel: LensDistortionDeviceModel.current))
+        for _ in 0..<100 where !hasActiveCaptureSession { try? await Task.sleep(for: .milliseconds(100)) }
+        try? await Task.sleep(for: .seconds(3))
+        stop()
+        let report = await Task.detached { () -> DistortionVariantReport in
+            try? await Task.sleep(for: .seconds(5))
+            return await DistortionVariantProbeSession().measure(saveDirectory: directory)
+        }.value
+        save(report)
         start()
     }
 

@@ -266,6 +266,9 @@ extension CameraCaptureController {
     }
 
     func startPerformanceProbeIfRequested() {
+        CameraDiagnostics.shared.record("probe_start_requested", fields: [
+            "enabled": String(CameraPerformanceProbe.enabled), "task_exists": String(performanceTask != nil)
+        ])
         guard CameraPerformanceProbe.enabled, performanceTask == nil else { return }
         // SAVEHW1101: the full log is too big to copy off a device; keeps its last 4 MB in a small file.
         if LaunchArguments.has(.uiTestLogTail) {
@@ -310,6 +313,10 @@ extension CameraCaptureController {
         }
         if LaunchArguments.has(.uiTestDistortionProbe) {
             performanceTask = Task { @MainActor [weak self] in await self?.runDistortionProbe() }
+            return
+        }
+        if LaunchArguments.has(.uiTestDistortionVariantProbe) {
+            performanceTask = Task { @MainActor [weak self] in await self?.runDistortionVariantProbe() }
             return
         }
         if LaunchArguments.has(.uiTestPhotoResolutionProbe) {

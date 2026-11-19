@@ -191,7 +191,7 @@ public final class PhotoResolutionProbeSession: @unchecked Sendable {
         return result
     }
 
-    private final class Collector: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
+    final class Collector: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
         private let lock = NSLock()
         private var photos: [PhotoResolutionProbeReport.Photo] = []
         var finish: (([PhotoResolutionProbeReport.Photo]) -> Void)?
@@ -235,6 +235,109 @@ public final class PhotoResolutionProbeSession: @unchecked Sendable {
         ) {
             complete(error: error?.localizedDescription)
         }
+    }
+}
+
+public struct DistortionVariantReport: Codable, Sendable {
+    public struct Variant: Codable, Sendable {
+        public var name: String
+        public var geometricCorrection: Bool
+        public var contentAwareCorrection: Bool
+        public var geometricEnabledOnDevice: Bool?
+        public var contentAwareEnabledOnOutput: Bool?
+        public var fieldOfView: Double?
+        public var correctedFieldOfView: Double?
+        public var pixels: String?
+        public var error: String?
+    }
+
+    public var deviceModel: String
+    public var geometricSupported = false
+    public var contentAwareSupported = false
+    public var variants: [Variant] = []
+    public var state = "measuring"
+
+    public init(deviceModel: String) { self.deviceModel = deviceModel }
+}
+
+/// GDC1120 probe only: the same ultra-wide scene captured with the device's geometric distortion correction and the
+/// photo output's content-aware distortion correction each on and off (four photos, written as `<name>.jpg`).
+public final class DistortionVariantProbeSession: @unchecked Sendable {
+    public init() {}
+
+    public func measure(saveDirectory: URL) async -> DistortionVariantReport {
+        var report = DistortionVariantReport(deviceModel: LensDistortionDeviceModel.current)
+        guard let device = AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back) else {
+            report.state = "no_ultra_wide"
+            return report
+        }
+        report.geometricSupported = device.isGeometricDistortionCorrectionSupported
+        let wasEnabled = device.isGeometricDistortionCorrectionEnabled
+        let session = AVCaptureSession()
+        let output = AVCapturePhotoOutput()
+        session.beginConfiguration()
+        session.sessionPreset = .photo
+        guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input),
+              session.canAddOutput(output) else {
+            session.commitConfiguration()
+            report.state = "cannot_configure"
+            return report
+        }
+        session.addInput(input)
+        session.addOutput(output)
+        session.commitConfiguration()
+        report.contentAwareSupported = output.isContentAwareDistortionCorrectionSupported
+        session.startRunning()
+        defer {
+            session.stopRunning()
+            if device.isGeometricDistortionCorrectionSupported, (try? device.lockForConfiguration()) != nil {
+                device.isGeometricDistortionCorrectionEnabled = wasEnabled
+                device.unlockForConfiguration()
+            }
+        }
+        try? await Task.sleep(for: .seconds(2))
+        for geometric in [true, false] {
+            for contentAware in [true, false] {
+                let name = "gdc-\(geometric ? "on" : "off")-cadc-\(contentAware ? "on" : "off")"
+                var variant = DistortionVariantReport.Variant(
+                    name: name, geometricCorrection: geometric, contentAwareCorrection: contentAware
+                )
+                if device.isGeometricDistortionCorrectionSupported {
+                    if (try? device.lockForConfiguration()) != nil {
+                        device.isGeometricDistortionCorrectionEnabled = geometric
+                        device.unlockForConfiguration()
+                    }
+                }
+                if output.isContentAwareDistortionCorrectionSupported {
+                    session.beginConfiguration()
+                    output.isContentAwareDistortionCorrectionEnabled = contentAware
+                    session.commitConfiguration()
+                }
+                try? await Task.sleep(for: .seconds(2))
+                variant.geometricEnabledOnDevice = device.isGeometricDistortionCorrectionEnabled
+                variant.contentAwareEnabledOnOutput = output.isContentAwareDistortionCorrectionEnabled
+                variant.fieldOfView = Double(device.activeFormat.videoFieldOfView)
+                variant.correctedFieldOfView = Double(device.activeFormat.geometricDistortionCorrectedVideoFieldOfView)
+                let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+                settings.flashMode = .off
+                settings.photoQualityPrioritization = .speed
+                if output.isContentAwareDistortionCorrectionEnabled {
+                    settings.isAutoContentAwareDistortionCorrectionEnabled = true
+                }
+                let collector = PhotoResolutionProbeSession.Collector()
+                collector.saveTo = saveDirectory.appendingPathComponent("\(name).jpg")
+                let photos: [PhotoResolutionProbeReport.Photo] = await withCheckedContinuation { continuation in
+                    collector.finish = { continuation.resume(returning: $0) }
+                    output.capturePhoto(with: settings, delegate: collector)
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 15) { collector.complete(error: "timed_out") }
+                }
+                variant.pixels = photos.first?.imagePixels
+                variant.error = collector.error ?? photos.first?.error
+                report.variants.append(variant)
+            }
+        }
+        report.state = "done"
+        return report
     }
 }
 

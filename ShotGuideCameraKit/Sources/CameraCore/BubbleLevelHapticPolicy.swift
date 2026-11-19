@@ -9,8 +9,8 @@ public struct BubbleLevelHapticPolicy: Sendable {
     }
 
     public static let centeredDuration: TimeInterval = 0.5
-    public static let engageDistance: Double = sin(0.5 * .pi / 180) / sin(15 * .pi / 180)
-    public static let releaseDistance: Double = sin(0.9 * .pi / 180) / sin(15 * .pi / 180)
+    public static let engageDistance: Double = sin(0.5 * .pi / 180) / BubbleLevelProjection.fullScaleGravity
+    public static let releaseDistance: Double = sin(0.9 * .pi / 180) / BubbleLevelProjection.fullScaleGravity
 
     private var isFeedbackActive = false
     private var isCenterLatched = false

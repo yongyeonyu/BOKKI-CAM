@@ -213,6 +213,7 @@ final class CameraRecordingRepeatProbe {
     }
 
     func run() async {
+        CameraDiagnostics.shared.record("probe_run_started", fields: ["request": requestID])
         let monitored = UIDevice.current.isBatteryMonitoringEnabled
         UIDevice.current.isBatteryMonitoringEnabled = true
         defer { UIDevice.current.isBatteryMonitoringEnabled = monitored }

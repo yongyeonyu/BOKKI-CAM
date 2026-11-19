@@ -822,7 +822,8 @@ extension CameraCaptureController {
         guard !LaunchArguments.has(.uiTestCameraRestricted) else { return }
         // DISTTABLE1112: the distortion probe reads the lenses through a session of its own; stopped as stray, its
         // capture failed with "Cannot Record" (iPhone 11 Pro, 11/12).
-        guard !LaunchArguments.has(.uiTestDistortionProbe), !LaunchArguments.has(.uiTestPhotoResolutionProbe) else { return }
+        guard !LaunchArguments.has(.uiTestDistortionProbe), !LaunchArguments.has(.uiTestPhotoResolutionProbe),
+              !LaunchArguments.has(.uiTestDistortionVariantProbe) else { return }
         guard let session = object as? AVCaptureSession,
               sessionName(for: session) == "unknown",
               activeCaptureGraph != .dualAspect else { return }

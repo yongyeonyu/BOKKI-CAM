@@ -117,14 +117,13 @@ struct CameraLevelFramingOverlay: View {
                 && bubbleOffset.x.isFinite && bubbleOffset.y.isFinite {
                 GeometryReader { proxy in
                     // 1:1 square level frame centred in the preview.
-                    let side = min(proxy.size.width, proxy.size.height) * 0.34
+                    // LEVELWIDE1120: 0.51 = 1.5 x the earlier 0.34, matching the 1.5 x wider full-scale tilt.
+                    let side = min(proxy.size.width, proxy.size.height) * 0.51
                     let center = CGPoint(x: proxy.size.width / 2, y: proxy.size.height / 2)
                     // Full-scale tilt: the bubble reaches the frame edge at this
-                    // angle. 15° chosen because a shooting level needs fine
-                    // sensitivity for the small corrections that matter — 15°
-                    // full-scale gives readable travel per degree near centre
-                    // (a wider range would make the bubble barely move for a
-                    // 1–2° tilt, which is exactly the range users correct).
+                    // angle (22.5°, frame 1.5x larger than the earlier 15°, so
+                    // travel per degree near centre is unchanged: a shooting
+                    // level still needs fine sensitivity for 1–2° corrections).
                     let fullScaleG = BubbleLevelProjection.fullScaleGravity
                     let half = side / 2
                     // BUBHAP1003: draw the exact coordinates passed to haptic guidance.
