@@ -31,12 +31,13 @@ git show 1903d9a:test.md
   - iPhone 18 Pro Max: 11/14 18건 실패 → 재실행 통과(11/12는 842 통과·5 실패, 수정 뒤 개별 통과). 한 번에 전부 통과한 기록은 없습니다(2-1 첫 항목).
 - 패키지 테스트: 11/16 CameraContracts 125, CameraEngineKit 43, CameraPreviewKit 29, CameraOverlayKit 19 + Swift Testing, CameraLUTKit 103(건너뜀 7), CameraQualityKit 148(건너뜀 5) 모두 0 실패. 실패하는 패키지 테스트는 없습니다. 명령은 [docs/development-validation.md](docs/development-validation.md)의 "패키지 테스트 전체".
 - UI 테스트(`ShotGuideUITests`)는 돌리지 않았습니다(DEVCTL1030).
-- PAIDQA1120(11/20, 유료 출시 전 점검. 판정표·남은 항목은 7절). 산출물 `build/validation/PAIDQA1120/`(단위 테스트·호스트 로그, 기기 로그 끝부분 `gdc*.jsonl`, 프로브 스크립트 `probe.sh`, 변경 패치). 설치 상태: iPhone 11 Pro는 이 작업 변경 + 페이월(PAY1120)이 든 Debug 빌드, iPhone 18 Pro Max는 페이월 직전 HEAD + 이 작업 변경의 Debug 빌드(C4·E5 반영 전):
+- PAIDQA1120(11/20, 유료 출시 전 점검. 판정표·남은 항목은 7절). 산출물 `build/validation/PAIDQA1120/`(단위 테스트·호스트 로그, 기기 로그 끝부분 `gdc*.jsonl`, 프로브 스크립트 `probe.sh`, 변경 패치). 설치 상태: iPhone 11 Pro는 이 작업 변경 + 페이월(PAY1120)이 든 Debug 빌드, iPhone 18 Pro Max는 커밋 `1b162a7`의 Debug 빌드(페이월 포함):
   - 호스트: `swift test --package-path ShotGuideCameraKit` 1079 통과·0 실패(`UltraWideGeometricCorrection.swift`의 기기 호출을 `#if os(iOS)`로 감싸 Mac 빌드 복구, `testHorizonLockMotionTimelineCapsHistoryAndResets`는 기록 640개 기준으로 고침).
   - iPhone 11 Pro 단위 테스트(HEAD `dc7534d` + 이 작업 변경만 얹은 worktree, 페이월 없음): `ProductDiagnosticsTests`·`CameraFeatureModelsTests`·`CameraProcessingTests`·`RealtimePiPRecordingTests` 423 통과·1 실패. 실패는 `testBUBROT2701BubbleAxesFollowPhysicalPhotoOrientation`(0.2277 ≠ 0.3367, LEVELWIDE1120에서 버블 범위를 1.5배로 넓힌 뒤 기대값이 안 맞음, 이 작업과 무관. 3-11).
   - PostHog 수신 확인: 두 기기에서 `-ShotGuideDebugDiagnosticsSelfTest <tag>`로 경고 1건·오류 1건을 보내고 PostHog Logs(`service.name=bokki-cam-ios`, `deployment.environment=debug`)에서 조회. iPhone 11 Pro `paidqa-1120022708` 0.6초 뒤 도착, iPhone 18 Pro Max `paidqa18-025131` 0.1초 뒤 도착. 파일명 속성(`sample_file_name`)은 빠지고 경로는 `<path>`로 가려짐. Release(`production`) 빌드에서의 수신은 미확인.
   - iPhone 11 Pro 0.5x 보정 끔 촬영(`-ShotGuideUITestUltraWideCorrectionToggle`): Photo 0.5x 3장 저장(`correction_enabled=false` 재구성 확인), Multi Photo 3렌즈 3회 완료(`missing_roles` 없음). 옛 방식(`liveNO`, 실행 중 세션에서 바로 끄기)도 Photo·Multi Photo 모두 3회 정상이라 보고된 "셔터 안 눌림"은 재현되지 않음(7절).
-  - iPhone 18 Pro Max: 화면이 잠겨 있어 카메라 프로브가 `capture_session_interrupted reason=1`로 끝남. 카메라 확인은 못 함 [손: 잠금 해제].
+  - iPhone 18 Pro Max(11/20 03:30, 커밋 `1b162a7` Debug, `-ShotGuideAccess unlocked`): Photo 0.5x 보정 끔 3장 저장. Multi Photo 후면 3렌즈 3회 모두 `composition=off`·`asset_count=3`·`missing_roles` 없음, 보정 스위치 끔→켬이 재구성으로 적용(`correction_enabled=true`). 영상 인터벌 4초: 10.6초 촬영에 3프레임(`selected_interval_seconds=4.0`, 수정 전이면 0.5초 간격). 녹화 시작에 `idle_timer_changed keeps_awake=true`, 끝나면 false. PostHog 자체 테스트 `paidqa18b-033242`: `reason`이 `<text>`, `error_code`는 그대로, 1회만 도착.
+  - iPhone 18 Pro Max 단위 테스트(같은 4개 클래스): 429 통과·1 실패(같은 `testBUBROT2701…`), `build/validation/PAIDQA1120/unit18/unit.log`.
 
 ## 2. 실기기 테스트
 
@@ -58,11 +59,9 @@ git show 1903d9a:test.md
   - A2 영화 출력(Cinematic·Slow Motion 등) 테이크가 오류로 끝날 때: 256 KB 이상 기록된 파일은 지우지 않고 남겨 다음 실행 복구가 저장(`recording_failed_staging_kept_for_recovery`), 화면은 "Recording was ended by the system. The video is kept in the app."
   - C2 Multi Camera 정지 실패 뒤 테이크 폴더가 "unsaved"로 표시되어 저장 공간 정리에서 안 지워지는지(`multicam_take_preserved_after_stop_failed`).
   - B1 2렌즈 Dual Aspect 녹화 중 전화·Siri: 테이크가 마감·저장되는지(전에는 그 세션의 중단·런타임 오류를 무시).
-  - E3 화면 자동 잠금: 녹화·인터벌 사진 중에는 화면이 꺼지지 않고(`idle_timer_changed keeps_awake=true`), 끝나면 다시 자동 잠금이 되는지. 자동 잠금 30초로 인터벌 사진 3분.
-  - E1 영상 인터벌 3·4·15·45초: 저장본의 프레임 간격이 고른 값인지(전에는 1·2·5·10·30초 외에는 0.5초로 기록), 재실행 뒤 값 유지.
-  - D1 0.5x 보정 스위치를 메뉴에서 끄고 켠 직후 촬영 [손]: Photo·Video·Multi Photo·Multi Camera·Dual Aspect, iPhone 18 Pro Max 포함. 프로브로는 iPhone 11 Pro Photo·Multi Photo만 확인.
-  - C4(사용자 결정 11/20: 합성도 끔) [18]: 후면 3렌즈 Multi Photo 한 번 촬영에서 `multi_photo_capture_started`가 `composition=off`이고 사진이 3장만 저장되며 대기열에 "Capture Again"이 안 남는지. `MultiPhotoMergeMode.isOffered`를 되살리면 3렌즈 합성도 함께 돌아옴.
-  - E5(사용자 결정 11/20: 문장은 막고 코드만) : 실제 오류 알림을 한 번 낸 뒤 PostHog Logs의 `camera_ui_error_presented`에서 `error`가 `<text>`이고 `error_domain`·`error_code`는 남는지. 단위 테스트는 통과(iPhone 11 Pro `ProductDiagnosticsTests` 5/0).
+  - E3 화면 자동 잠금 [손]: 녹화 중 화면 유지 값이 켜졌다 꺼지는 것은 iPhone 18 Pro Max 로그로 확인. 실제로 자동 잠금 30초에서 인터벌 사진 3분이 끊기지 않는지는 미확인.
+  - E1 영상 인터벌: 4초는 iPhone 18 Pro Max에서 확인. 남은 것: 3·15·45초, iPhone 11 Pro, 재실행 뒤 값 유지.
+  - D1 0.5x 보정 스위치를 메뉴에서 끄고 켠 직후 촬영 [손]: Video·Multi Camera·Dual Aspect. 프로브로는 두 기기의 Photo·Multi Photo만 확인.
 - [ ] REVIEW1116 기기 확인 [11][18]: 색 보정 LUT 연사가 프레임마다 사진 앱에 모두 들어가는지(이름에 테이크 태그 8자리), 큐 쓰기 실패·렌더 3회 실패 시 원본이 사진 앱에 가는지.
 - [ ] REVIEW1117-SAVE Q1(`e285905`, `MultiCamCaptureService+Recording.swift`)은 수정 전 실패를 기기에서 따로 확인하지 못함(테스트가 새 판정 함수를 직접 호출).
 - [ ] QAREL1114 LATEAUDIO1114 [11][18]: 소리가 늦게 시작된 촬영이 저장되는지 기기에서 확인(`recording_audio_started_late`). 원인(녹화 시작 때 소리가 0.5초 늦음)과 Multi Camera 쪽 검증 규칙은 그대로.
@@ -632,7 +631,7 @@ LUT 이름(LUTNOCN1031)
 | Horizon Lock 사진 | 걸맞음 | 보정 실패해도 사진 저장 |
 | 실시간 LUT 녹화 | 걸맞음 | 프레임별 Core Image 대체, 누락 집계·알림, 이중 그레이딩 없음 |
 | 정지 후 LUT 그레이딩 | 부족 | "Processed only"에서 반복 실패 시 원본 저장 여부 미확인 |
-| 0.5x 왜곡 보정 스위치 | 부족 | 재구성 경로로 변경·iPhone 11 Pro 확인. 보고된 셔터 증상은 재현 못 함, iPhone 18·영상 미확인 |
+| 0.5x 왜곡 보정 스위치 | 부족 | 재구성 경로로 변경, 두 기기 Photo·Multi Photo 확인. 보고된 셔터 증상은 재현 못 함, 영상·Multi Camera·Dual Aspect 미확인 |
 | 인터벌 영상(타임랩스) | 부족(수정됨) | 간격 무시(E1)·중간 실패 미감지(E2)·자동 잠금 종료(E3) 수정, 기기 확인 전 |
 | 인터벌 사진 | 부족 | 장별 저장은 안전. 장수 표시·반복 종료 조건(E7) |
 | 사진 타이머 | 부족 | 카운트다운 취소 불가(기존 항목) |
