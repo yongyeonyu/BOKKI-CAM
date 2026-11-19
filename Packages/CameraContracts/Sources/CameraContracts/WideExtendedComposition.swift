@@ -6,6 +6,11 @@ import Foundation
 public enum MultiPhotoMergeMode: String, Codable, CaseIterable, Hashable, Sendable {
     case off
     case wideExtended
+
+    /// MERGEOFF1120: Merge is not offered for now (it does not beat the ultra-wide alone enough to ship). The
+    /// menu is hidden and the mode is always `off`, so Multi Photo keeps taking its separate photos in one
+    /// press. All merge code stays; set this to `true` to bring the menu and the mode back.
+    public static let isOffered = false
 }
 
 /// Canvas the wide + ultra-wide merge renders into.

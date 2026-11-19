@@ -99,6 +99,7 @@ enum LaunchFlag {
     case uiTestMultiCameraLayout
     case uiTestMenuProbe
     case uiTestDistortionProbe
+    case uiTestPhotoResolutionProbe
     case uiTestMergeAdjustPanel
     case uiTestLightPanel
     case uiTestMergeAdjustZoom
@@ -262,6 +263,8 @@ enum LaunchFlag {
         case .uiTestMenuProbe: "-ShotGuideUITestMenuProbe"
         // DISTTABLE1112: lens distortion values per rear lens → Documents/DISTTABLE1112/distortion.json.
         case .uiTestDistortionProbe: "-ShotGuideUITestDistortionProbe"
+        // PHOTORES1119: largest photo per rear lens, multi-camera vs virtual camera → Documents/PHOTORES1119/resolution.json.
+        case .uiTestPhotoResolutionProbe: "-ShotGuideUITestPhotoResolutionProbe"
         // MERGEADJ1113: opens the merge adjust panel at launch, for screenshots without a tap.
         case .uiTestMergeAdjustPanel: "-ShotGuideUITestMergeAdjustPanel"
         // GLOW1114: opens the look picker with the Light panel shown, for screenshots without a tap.

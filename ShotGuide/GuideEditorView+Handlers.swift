@@ -708,33 +708,35 @@ extension GuideEditorView {
                     }
                     .cameraTopPopoverSurface()
                 }
-                // WIDEBIG1112: one big photo from the wide and ultra-wide shots.
-                CameraTopSelectionMenu(
-                    title: "Merge",
-                    selected: camera.multiPhotoMergeMode,
-                    options: MultiPhotoMergeMode.allCases,
-                    optionTitle: { $0 == .wideExtended ? "Wide + Ultra Wide (big)" : "Off" },
-                    onSelect: camera.setMultiPhotoMergeMode,
-                    optionIdentifier: { "shotguide.camera.multiPhotoMerge.\($0.rawValue)" },
-                    // MERGEADJ1113: lens alignment, offered only while the merge preview is showing.
-                    dismissingFooter: camera.multiPhotoEffectiveRoles.lockedToMergePair ? { dismiss in
-                        AnyView(Button {
-                            camera.setMultiPhotoMergeAdjusting(true)
-                            dismiss()
-                        } label: {
-                            CameraTopPopoverChoice(title: "Adjust", selected: false)
-                        }
-                        .accessibilityIdentifier("shotguide.camera.multiPhotoMerge.adjust"))
-                    } : nil
-                ) {
-                    Label("Merge", systemImage: "square.on.square")
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: CameraSettingsUIStyle.rowMinimumHeight)
-                        .foregroundStyle(camera.multiPhotoMergeMode == .off ? .white : .yellow)
+                if MultiPhotoMergeMode.isOffered {
+                    // WIDEBIG1112: one big photo from the wide and ultra-wide shots.
+                    CameraTopSelectionMenu(
+                        title: "Merge",
+                        selected: camera.multiPhotoMergeMode,
+                        options: MultiPhotoMergeMode.allCases,
+                        optionTitle: { $0 == .wideExtended ? "Wide + Ultra Wide (big)" : "Off" },
+                        onSelect: camera.setMultiPhotoMergeMode,
+                        optionIdentifier: { "shotguide.camera.multiPhotoMerge.\($0.rawValue)" },
+                        // MERGEADJ1113: lens alignment, offered only while the merge preview is showing.
+                        dismissingFooter: camera.multiPhotoEffectiveRoles.lockedToMergePair ? { dismiss in
+                            AnyView(Button {
+                                camera.setMultiPhotoMergeAdjusting(true)
+                                dismiss()
+                            } label: {
+                                CameraTopPopoverChoice(title: "Adjust", selected: false)
+                            }
+                            .accessibilityIdentifier("shotguide.camera.multiPhotoMerge.adjust"))
+                        } : nil
+                    ) {
+                        Label("Merge", systemImage: "square.on.square")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: CameraSettingsUIStyle.rowMinimumHeight)
+                            .foregroundStyle(camera.multiPhotoMergeMode == .off ? .white : .yellow)
+                    }
+                    .accessibilityIdentifier("shotguide.camera.multiPhotoMerge")
                 }
-                .accessibilityIdentifier("shotguide.camera.multiPhotoMerge")
             }
             // SUBDRG1031 / ROTWID1031: like the other sub widgets, drag to move and turn with the device.
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { recordSubWidgetFrame($0) }

@@ -1131,6 +1131,23 @@ final class CameraFeatureModelsTests: XCTestCase {
     }
 
     @MainActor
+    func testUWGDC1119UltraWideDistortionCorrectionDefaultsOnAndPersists() throws {
+        XCTAssertTrue(ShotGuideCaptureSettings.default.ultraWideDistortionCorrectionEnabled)
+        let name = "UWGDC1119.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            UltraWideGeometricCorrection.store(true)
+        }
+        XCTAssertTrue(CameraCaptureController.loadSettings(defaults: defaults).ultraWideDistortionCorrectionEnabled)
+        var settings = ShotGuideCaptureSettings.default
+        settings.ultraWideDistortionCorrectionEnabled = false
+        CameraCaptureController.saveSettings(settings, defaults: defaults, arguments: [])
+        XCTAssertFalse(CameraCaptureController.loadSettings(defaults: defaults).ultraWideDistortionCorrectionEnabled)
+        XCTAssertFalse(UltraWideGeometricCorrection.isCorrectionEnabled)
+    }
+
+    @MainActor
     func testVIDREC925AVideoIntervalDefaultsOffAndLoadsLegacyValueSafely() throws {
         XCTAssertEqual(ShotGuideCaptureSettings.default.timeLapseIntervalSeconds, 0)
         let name = "VIDREC925A.\(UUID().uuidString)"

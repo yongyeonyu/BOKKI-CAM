@@ -360,7 +360,18 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     /// DISTTABLE1112: `profile` with the lens values delivered since it was built.
     public func applyingLiveLensDistortion(to profile: MultiPhotoCalibrationProfile) -> MultiPhotoCalibrationProfile {
-        lensDistortionStore.applying(to: profile)
+        // UWGDC1119: the correction state is read now, not when the profile was built: the profile can be
+        // older than the graph start that applies the user's setting (11/19: an uncorrected ultra-wide was
+        // straightened with the table for corrected pictures).
+        let states = Dictionary(
+            makeDiscoverySession().devices.compactMap { device -> (MultiCameraRole, LensDistortionImageState)? in
+                guard device.constituentDevices.isEmpty, let role = role(for: device) else { return nil }
+                return (role, LensDistortionImageState(device: device))
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        if !states.isEmpty { lensDistortionStore.setImageStates(states) }
+        return lensDistortionStore.applying(to: profile)
     }
 
     /// DISTTABLE1112 probe: what Multi Photo's own graph can say about each rear lens, without a capture.
@@ -1308,6 +1319,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             throw MultiPhotoCaptureError.cannotAddInput(deviceID)
         }
         session.addInputWithNoConnections(input)
+        applyUltraWideGeometricCorrection(to: device, role: role)
         input.videoMinFrameDurationOverride = CMTime(value: 1, timescale: 15)
         let configuredInput = ConfiguredPreviewInput(
             role: role,
@@ -1579,6 +1591,16 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     var captureOperationIsActive: Bool {
         captureOperation.captureOperationIsActive
+    }
+
+    /// UWGDC1119: puts the ultra-wide lens at the user's distortion-correction setting and logs the result.
+    func applyUltraWideGeometricCorrection(to device: AVCaptureDevice, role: MultiCameraRole) {
+        guard UltraWideGeometricCorrection.containsUltraWide(device) else { return }
+        UltraWideGeometricCorrection.apply(to: device)
+        var fields = UltraWideGeometricCorrection.diagnosticFields(for: device)
+        fields["role"] = role.rawValue
+        fields["graph"] = "multi_photo"
+        emit("ultrawide_geometric_correction", fields)
     }
 
     func emit(_ event: String, _ fields: [String: String] = [:]) {

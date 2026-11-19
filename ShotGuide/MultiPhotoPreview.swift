@@ -539,6 +539,28 @@ struct MultiPhotoPreview: View {
         )
     }
 
+    /// The alignment's homography (ultra-wide long-side units about its centre, y down) in the wide view's own
+    /// coordinates: wide pixels at their nominal place p go to H p.
+    private func mergeWideProjection(content: CGRect, wideRect: CGRect) -> ProjectionTransform {
+        guard let h = surfaces.mergeWideHomography, h.count == 9, content.width > 1, content.height > 1 else {
+            return ProjectionTransform()
+        }
+        let side = Double(max(content.width, content.height))
+        let cx = Double(content.midX) - Double(wideRect.minX), cy = Double(content.midY) - Double(wideRect.minY)
+        func product(_ a: [Double], _ b: [Double]) -> [Double] {
+            (0..<3).flatMap { row in (0..<3).map { column in (0..<3).reduce(0) { $0 + a[row * 3 + $1] * b[$1 * 3 + column] } } }
+        }
+        let toUnit = [1 / side, 0, -cx / side, 0, 1 / side, -cy / side, 0, 0, 1]
+        let fromUnit = [side, 0, cx, 0, side, cy, 0, 0, 1]
+        let m = product(fromUnit, product(h, toUnit))
+        guard m.allSatisfy(\.isFinite), abs(m[8]) > 1e-9 else { return ProjectionTransform() }
+        var transform = ProjectionTransform()
+        transform.m11 = CGFloat(m[0]); transform.m12 = CGFloat(m[3]); transform.m13 = CGFloat(m[6])
+        transform.m21 = CGFloat(m[1]); transform.m22 = CGFloat(m[4]); transform.m23 = CGFloat(m[7])
+        transform.m31 = CGFloat(m[2]); transform.m32 = CGFloat(m[5]); transform.m33 = CGFloat(m[8])
+        return transform
+    }
+
     private func mergePreview(zoomRatio: Double) -> some View {
         let ultraWide = MultiCameraRole.backUltraWide
         let wide = MultiCameraRole.backWide
@@ -620,6 +642,8 @@ struct MultiPhotoPreview: View {
                         .overlay {
                             Rectangle().stroke(Color.white.opacity(0.6), lineWidth: BokkiStroke.thin)
                         }
+                        // MERGEPREV1119: the wide is laid on the ultra-wide where the automatic alignment finds it.
+                        .projectionEffect(mergeWideProjection(content: content, wideRect: wideRect))
                         .position(x: wideRect.midX, y: wideRect.midY)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)

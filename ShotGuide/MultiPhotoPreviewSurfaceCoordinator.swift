@@ -144,6 +144,15 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
     /// The last few measurements; the drawn alignment follows their median, so one odd measurement does not move the picture.
     private var mergeAlignmentHistory: [LensPairAlignment] = []
     private var mergeAlignmentTask: Task<Void, Never>?
+    /// MERGEPREV1119: the drawn alignment's homography, for the wide view laid over the ultra-wide (the ultra-wide
+    /// itself is not moved, so the picture does not breathe). Long-side units of the ultra-wide, y down.
+    @Published private(set) var mergeWideHomography: [Double]?
+    private func publishMergeWideHomography(_ homography: [Double]?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.mergeWideHomography != homography else { return }
+            self.mergeWideHomography = homography
+        }
+    }
     private lazy var mergeAlignmentCore = WideExtendedCompositionCore(context: imageContext)
 
     override init() {
@@ -213,6 +222,7 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             guard mergeUltraWideDistortion != effective else { return }
             mergeUltraWideDistortion = effective
             mergeAlignment = nil
+            publishMergeWideHomography(nil)
             mergeAlignmentMisses = 0
             mergeAlignmentHistory = []
             guard var slot = slots[.backUltraWide], slot.front != nil else { return }
@@ -237,8 +247,17 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
     func setMergeFootprint(_ footprint: MergeFootprint?) {
         stateLock.withLock {
             guard mergeFootprint != footprint else { return }
+            // The zoom ratio is read again every second and moves in the fourth digit: a footprint that moved
+            // less than this keeps what was measured.
+            if let old = mergeFootprint, let footprint,
+               abs(old.offsetX - footprint.offsetX) < 0.005, abs(old.offsetY - footprint.offsetY) < 0.005,
+               abs(old.scale / footprint.scale - 1) < 0.01, old.manuallyAdjusted == footprint.manuallyAdjusted {
+                mergeFootprint = footprint
+                return
+            }
             mergeFootprint = footprint
             mergeAlignment = nil
+            publishMergeWideHomography(nil)
             mergeAlignmentMisses = 0
             mergeAlignmentHistory = []
             if var slot = slots[.backUltraWide], slot.front != nil {
@@ -298,11 +317,14 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             "rotation_deg": String(format: "%.3f", found?.rotationDegrees ?? 0),
             "matches": String(found?.usedMatches ?? 0),
             "footprint_scale": String(format: "%.4f", footprint.scale),
-            "manual": String(footprint.manuallyAdjusted)
+            "manual": String(footprint.manuallyAdjusted),
+            "drawn_k1": String(format: "%.4f", stateLock.withLock { mergeAlignment?.k1Delta ?? 0 }),
+            "drawn_rotation_deg": String(format: "%.3f", stateLock.withLock { mergeAlignment?.rotationDegrees ?? 0 })
         ])
         stateLock.withLock {
             // The footprint moved while this was measured: the result belongs to a picture that is gone.
-            guard mergeFootprint == footprint else { return }
+            // A measurement from a loop that was stopped (the footprint moved a lot) belongs to a picture that is gone.
+            guard !Task.isCancelled, mergeFootprint != nil else { return }
             let previous = mergeAlignment
             if let found {
                 mergeAlignmentMisses = 0
@@ -310,19 +332,37 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
                 if mergeAlignmentHistory.count > 5 { mergeAlignmentHistory.removeFirst() }
                 // The median of the last few, then a quarter of the way to it from what is drawn.
                 let target = Self.median(of: mergeAlignmentHistory)
-                mergeAlignment = previous.map { Self.blended($0, target, weight: 0.25) } ?? target
-            } else {
-                mergeAlignmentMisses += 1
-                // One failed measurement is noise (a hand moved); three in a row is a scene with nothing to match.
-                if mergeAlignmentMisses >= 3 {
-                    mergeAlignment = nil
-                    mergeAlignmentHistory = []
+                // A change too small to see (under ~1.5 px on a 1100 px screen) is not drawn: the picture
+                // would otherwise breathe with every measurement.
+                if let previous, Self.largestMove(from: previous, to: target) < Self.visibleMove {
+                    mergeAlignment = previous
+                } else {
+                    mergeAlignment = previous.map { Self.blended($0, target, weight: 0.25) } ?? target
                 }
+            } else {
+                // A scene with nothing to match says nothing about the lenses: what was measured stays drawn
+                // (it is cleared only when the footprint or the straightening changes).
+                mergeAlignmentMisses += 1
             }
-            guard mergeAlignment != previous, var slot = slots[.backUltraWide], slot.front != nil else { return }
-            slot.needsDraw = true
-            slots[.backUltraWide] = slot
+            guard mergeAlignment != previous else { return }
+            publishMergeWideHomography(mergeAlignment?.homography)
         }
+    }
+
+    /// Long-side units; 0.0015 of the ultra-wide's long side.
+    private static let visibleMove = 0.0015
+
+    /// How far the alignment moves the ultra-wide's centre, corners and edge middles, long-side units.
+    private static func largestMove(from a: LensPairAlignment, to b: LensPairAlignment) -> Double {
+        var largest = 0.0
+        for x in [-0.5, 0, 0.5] {
+            for y in [-0.375, 0, 0.375] {
+                let p = LensPairAlignmentFitter.predicted(x, y, homography: a.homography, k1: a.k1Delta)
+                let q = LensPairAlignmentFitter.predicted(x, y, homography: b.homography, k1: b.k1Delta)
+                largest = max(largest, ((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y)).squareRoot())
+            }
+        }
+        return largest
     }
 
     /// `old` moved `weight` of the way to `new`.
@@ -370,6 +410,7 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
         mergeAlignmentTask?.cancel()
         mergeAlignmentTask = nil
         stateLock.unlock()
+        mergeWideHomography = nil
         availableRoles.removeAll(keepingCapacity: false)
         sourceAspectRatios.removeAll(keepingCapacity: false)
         orientationResolutions.removeAll(keepingCapacity: false)
@@ -810,7 +851,7 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
                 frame, lutItem, preparedLUTCubeData, lutIntensity, metalView.targetAspectRatio,
                 isUltraWide ? mergeUltraWideDistortion : nil,
                 viewport, viewport?.wideRect == nil ? nil : slots[.backWide]?.front,
-                isUltraWide ? mergeAlignment : nil
+                nil as LensPairAlignment?
             )
         }
         guard let renderState else { return }

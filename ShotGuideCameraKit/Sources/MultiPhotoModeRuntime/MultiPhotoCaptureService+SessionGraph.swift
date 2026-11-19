@@ -96,6 +96,7 @@ extension MultiPhotoCaptureService {
                             throw MultiPhotoCaptureError.cannotAddInput(deviceID)
                         }
                         self.session.addInputWithNoConnections(input)
+                        self.applyUltraWideGeometricCorrection(to: device, role: role)
                         // MPFAST1005: this is a still-only stream, not a video
                         // recording FPS. Match the existing MultiPhoto preview
                         // reservation while retaining native still dimensions

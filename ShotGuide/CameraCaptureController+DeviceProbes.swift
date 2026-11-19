@@ -17,6 +17,8 @@ import CameraMediaProcessing
 import CameraSessionRuntime
 import enum MultiPhotoModeRuntime.LensDistortionDeviceModel
 import class MultiPhotoModeRuntime.LensDistortionProbeSession
+import class MultiPhotoModeRuntime.PhotoResolutionProbeSession
+import struct MultiPhotoModeRuntime.PhotoResolutionProbeReport
 import enum CameraCore.CameraMode
 import enum CameraCore.HorizonLockMode
 import enum CameraCore.CameraPhysicalOrientation
@@ -723,6 +725,38 @@ extension CameraCaptureController {
             "device_model": measured.deviceModel,
             "lenses": measured.lenses.map { "\($0.role):\($0.delivered)" }.joined(separator: ","),
             "notes": measured.notes.joined(separator: ";")
+        ])
+        start()
+    }
+
+    /// PHOTORES1119: largest photo per rear lens in a multi-camera session and through the rear virtual
+    /// camera, written to `Documents/PHOTORES1119/resolution.json`. The app's camera is stopped while the
+    /// probe captures; no photo is saved.
+    func runPhotoResolutionProbe() async {
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PHOTORES1119", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        func save(_ report: PhotoResolutionProbeReport) {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try? encoder.encode(report).write(to: directory.appendingPathComponent("resolution.json"), options: .atomic)
+        }
+        save(PhotoResolutionProbeReport(state: "waiting_for_camera", deviceModel: LensDistortionDeviceModel.current))
+        for _ in 0..<100 where !hasActiveCaptureSession { try? await Task.sleep(for: .milliseconds(100)) }
+        try? await Task.sleep(for: .seconds(3))
+        // stop() cancels this probe's task, so the captures must not inherit that cancellation.
+        stop()
+        let report = await Task.detached { () -> PhotoResolutionProbeReport in
+            try? await Task.sleep(for: .seconds(2))
+            return await PhotoResolutionProbeSession(saveDirectory: directory).measure()
+        }.value
+        save(report)
+        CameraDiagnostics.shared.record("photo_resolution_probe_finished", fields: [
+            "state": report.state,
+            "captures": report.captures.map { capture in
+                capture.requestedMaxPhoto + "=" + capture.photos.map { "\($0.sourceDeviceType):\($0.imagePixels ?? "?")" }
+                    .joined(separator: "|")
+            }.joined(separator: ",")
         ])
         start()
     }

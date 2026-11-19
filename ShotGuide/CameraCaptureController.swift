@@ -1,3 +1,4 @@
+import CameraHardwareKit
 import enum CameraCore.RecordingPhotoLibraryPolicy
 import enum CameraCore.RecordingControlPhase
 import enum CameraCore.RecordingCaptureActionPolicy
@@ -147,7 +148,18 @@ final class CameraCaptureController {
     }
 
     var settings: ShotGuideCaptureSettings {
-        didSet { SaveFormatConverter.update(from: settings) }
+        didSet {
+            SaveFormatConverter.update(from: settings)
+            if settings.ultraWideDistortionCorrectionEnabled != oldValue.ultraWideDistortionCorrectionEnabled {
+                let enabled = settings.ultraWideDistortionCorrectionEnabled
+                UltraWideGeometricCorrection.store(enabled)
+                // The kept wide/ultra-wide reading belongs to one state; a live one replaces this within a second.
+                multiPhotoDeviceLens = Self.loadStoredMultiPhotoDeviceLens(ultraWideCorrectionEnabled: enabled)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    UltraWideGeometricCorrection.setCorrectionEnabled(enabled)
+                }
+            }
+        }
     }
     var isRecording = false {
         didSet {
@@ -456,9 +468,9 @@ final class CameraCaptureController {
     }
     // WIDEBIG1112: Multi Photo "Merge" choice; Off by default.
     var multiPhotoMergeMode: MultiPhotoMergeMode =
-        MultiPhotoMergeMode(
-            rawValue: UserDefaults.standard.string(forKey: "camera.multiPhoto.mergeMode") ?? ""
-        ) ?? .off {
+        (MultiPhotoMergeMode.isOffered
+            ? MultiPhotoMergeMode(rawValue: UserDefaults.standard.string(forKey: "camera.multiPhoto.mergeMode") ?? "")
+            : nil) ?? .off {
         didSet {
             guard Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
             UserDefaults.standard.set(multiPhotoMergeMode.rawValue, forKey: "camera.multiPhoto.mergeMode")
@@ -1114,8 +1126,11 @@ final class CameraCaptureController {
             // profile (which may predate this setting) must not overwrite the value
             // `loadSettings` just read.
             let globalPhotoAspect = loadedSettings.photoAspectRatio
+            let globalUltraWideCorrection = loadedSettings.ultraWideDistortionCorrectionEnabled
             loadedSettings = profile.settings
             loadedSettings.photoAspectRatio = globalPhotoAspect
+            // UWGDC1119: likewise global; a profile written before this setting existed decodes it as "on".
+            loadedSettings.ultraWideDistortionCorrectionEnabled = globalUltraWideCorrection
             loadedSettings.resetHorizonForLaunch()
             loadedSettings.enforceAudioPolicy()
         }
@@ -1129,6 +1144,7 @@ final class CameraCaptureController {
         }
         let launchRecovery = CameraLaunchJournal.recoveryState(loadedSettings: loadedSettings)
         settings = launchRecovery.settings
+        UltraWideGeometricCorrection.store(settings.ultraWideDistortionCorrectionEnabled)
         settings.backgroundCompositionEnabled = CameraModeSettingsStore.backgroundCompositionEnabled
         // Restore the last mode before publishing the first UI frame. Runtime
         // graph preparation still checks hardware/resources and handles failures.

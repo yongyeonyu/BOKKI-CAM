@@ -434,6 +434,7 @@ extension CameraCaptureController {
         target.vectorscopeEnabled = current.vectorscopeEnabled
         target.timerDuration = current.timerDuration
         target.levelEnabled = current.levelEnabled
+        target.ultraWideDistortionCorrectionEnabled = current.ultraWideDistortionCorrectionEnabled
         target.depthMonitorEnabled = current.depthMonitorEnabled
         target.microphoneMode = current.microphoneMode
         target.gridPreset = current.gridPreset

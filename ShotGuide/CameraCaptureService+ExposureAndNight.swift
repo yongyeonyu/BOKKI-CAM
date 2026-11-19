@@ -392,9 +392,17 @@ extension CameraCaptureService {
 
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
+        UltraWideGeometricCorrection.applyWhileLocked(device)
+        if UltraWideGeometricCorrection.containsUltraWide(device) {
+            var fields = UltraWideGeometricCorrection.diagnosticFields(for: device)
+            fields["device_type"] = device.deviceType.rawValue
+            fields["graph"] = "single"
+            CameraDiagnostics.shared.record("ultrawide_geometric_correction", fields: fields)
+        }
 
         if let preferredFormat {
             device.activeFormat = preferredFormat
+            UltraWideGeometricCorrection.applyWhileLocked(device)
             if settings.singleCameraMode == .video
                 || settings.mode == .timeLapse
                 || settings.mode == .dualAspect

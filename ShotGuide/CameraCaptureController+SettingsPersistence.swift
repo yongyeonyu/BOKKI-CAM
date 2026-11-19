@@ -1,3 +1,4 @@
+import CameraHardwareKit
 import enum CameraCore.HorizonFixedCropAngle
 import enum CameraCore.RecordingPhotoLibraryPolicy
 import enum CameraCore.RecordingControlPhase
@@ -64,7 +65,8 @@ extension CameraCaptureController {
     /// WIDEBIG1112: "Merge" menu in the Multi Photo top row.
     func setMultiPhotoMergeMode(_ mode: MultiPhotoMergeMode) {
         // MERGEPV1113: the choice changes the running lenses, so it waits for a take or a mode change to end.
-        guard !isBusy, !isModeTransitioning, !captureTaskCoordinator.hasTask,
+        guard MultiPhotoMergeMode.isOffered || mode == .off,
+              !isBusy, !isModeTransitioning, !captureTaskCoordinator.hasTask,
               multiPhotoPreviewRestoresInFlight == 0,
               mode != multiPhotoMergeMode else { return }
         let previousRoles = multiPhotoEffectiveRoles
@@ -107,11 +109,16 @@ extension CameraCaptureController {
     /// The reading stored by an earlier launch, so Merge has this phone's values before the first frame.
     /// A value read on another model (a restored backup) is ignored.
     nonisolated static func loadStoredMultiPhotoDeviceLens(
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        ultraWideCorrectionEnabled: Bool? = nil
     ) -> MultiPhotoDeviceLensBase? {
-        MultiPhotoDeviceLensBase.resolved(
+        let correctionEnabled = ultraWideCorrectionEnabled
+            ?? (defaults.object(forKey: "camera.ultraWide.distortionCorrection") == nil
+                || defaults.bool(forKey: "camera.ultraWide.distortionCorrection"))
+        return MultiPhotoDeviceLensBase.resolved(
             live: nil,
-            stored: DeviceLensDefaults(jsonString: defaults.string(forKey: DeviceLensDefaults.defaultsKey)),
+            stored: DeviceLensDefaults(jsonString: defaults.string(forKey: DeviceLensDefaults.defaultsKey(
+                ultraWideCorrectionEnabled: correctionEnabled))),
             deviceModel: WideExtendedCompositionPolicy.currentDeviceModel,
             usesCentreOffset: defaults.bool(forKey: DeviceLensDefaults.centreOffsetSwitchKey)
         )
@@ -144,7 +151,8 @@ extension CameraCaptureController {
         multiPhotoDeviceLensLastRecorded = resolved.defaults
         let persists = Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments)
         if persists {
-            UserDefaults.standard.set(resolved.defaults.jsonString, forKey: DeviceLensDefaults.defaultsKey)
+            UserDefaults.standard.set(resolved.defaults.jsonString, forKey: DeviceLensDefaults.defaultsKey(
+                ultraWideCorrectionEnabled: UltraWideGeometricCorrection.isCorrectionEnabled))
         }
         var fields = resolved.diagnosticFields
         fields["stored"] = String(persists)
@@ -254,6 +262,11 @@ extension CameraCaptureController {
         settings.overlayGridSlot = gridSelection.overlaySlot
         settings.nByNGridDimension = gridSelection.nByNDimension
         settings.levelEnabled = defaults.object(forKey: "camera.level") as? Bool ?? settings.levelEnabled
+        // bool(forKey:) also reads the "YES"/"NO" strings a launch argument produces.
+        if defaults.object(forKey: "camera.ultraWide.distortionCorrection") != nil {
+            settings.ultraWideDistortionCorrectionEnabled = defaults.bool(forKey: "camera.ultraWide.distortionCorrection")
+        }
+        UltraWideGeometricCorrection.store(settings.ultraWideDistortionCorrectionEnabled)
         if defaults.object(forKey: "camera.hdr") != nil {
             settings.hdrEnabled = defaults.bool(forKey: "camera.hdr")
         }
@@ -478,6 +491,7 @@ extension CameraCaptureController {
             defaults.removeObject(forKey: "camera.grid.dimension")
         }
         defaults.set(settings.levelEnabled, forKey: "camera.level")
+        defaults.set(settings.ultraWideDistortionCorrectionEnabled, forKey: "camera.ultraWide.distortionCorrection")
         defaults.set(settings.hdrEnabled, forKey: "camera.hdr")
         defaults.set(settings.livePhotoEnabled, forKey: "camera.livePhoto")
         defaults.set(settings.mirrorFrontCamera, forKey: "camera.mirrorFront")

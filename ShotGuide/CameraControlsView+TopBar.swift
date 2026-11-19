@@ -761,6 +761,14 @@ extension CameraControlsView {
                     .accessibilityIdentifier("shotguide.camera.output.storagePolicy")
                     .disabled(isRecording)
                     CaptureStorageCleanupRow(isRecording: isRecording)
+                    // UWGDC1119 (user): turn the 0.5x lens's own distortion correction off for a wider view.
+                    compactToggle(
+                        title: "Ultra Wide Distortion Correction",
+                        symbol: "camera.metering.unknown",
+                        isOn: stampBinding(\.ultraWideDistortionCorrectionEnabled)
+                    )
+                    .accessibilityIdentifier("shotguide.camera.ultraWide.distortionCorrection")
+                    .disabled(isRecording)
                 }
                 // STAMP1101 (user): film date-back stamp, each line on its own switch.
                 panelSection("Photo Stamp", enabled: mode.isPhotoMode,

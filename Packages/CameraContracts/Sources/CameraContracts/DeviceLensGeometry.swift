@@ -279,6 +279,12 @@ public struct DeviceLensDefaults: Codable, Equatable, Sendable {
     public static let deviceSource = "device"
     /// UserDefaults key (a JSON string).
     public static let defaultsKey = "camera.multiPhoto.deviceLensDefaults"
+    /// UWGDC1119: the ultra-wide's focal length differs with its own geometric correction (iPhone 11 Pro,
+    /// 11/19: the live wide/ultra-wide ratio is about 1.94 with it on and 2.00 with it off), so the kept
+    /// reading is stored per state; one state's value is never used for the other.
+    public static func defaultsKey(ultraWideCorrectionEnabled: Bool) -> String {
+        ultraWideCorrectionEnabled ? defaultsKey : defaultsKey + ".uncorrected"
+    }
     /// Launch / defaults switch: YES lets the device's centre offset move the merge. Off until the
     /// offset's sign is confirmed on a phone.
     public static let centreOffsetSwitchKey = "camera.multiPhoto.deviceCentreOffset"

@@ -1240,6 +1240,13 @@ public actor DualAspectCaptureRuntime {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         device.activeFormat = candidate
+        UltraWideGeometricCorrection.applyWhileLocked(device)
+        if UltraWideGeometricCorrection.containsUltraWide(device) {
+            var fields = UltraWideGeometricCorrection.diagnosticFields(for: device)
+            fields["device"] = device.localizedName
+            fields["pane"] = pane.rawValue
+            recordDiagnostic("ultrawide_geometric_correction", fields)
+        }
         let duration = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(appliedFrameRate.rounded()))))
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration
@@ -1349,6 +1356,7 @@ public actor DualAspectCaptureRuntime {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         device.activeFormat = format
+        UltraWideGeometricCorrection.applyWhileLocked(device)
         device.activeVideoMinFrameDuration = minimumDuration
         device.activeVideoMaxFrameDuration = maximumDuration
     }

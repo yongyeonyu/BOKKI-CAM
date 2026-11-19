@@ -975,6 +975,8 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
         }
     }
     var levelEnabled: Bool
+    /// UWGDC1119: the 0.5x ultra-wide sensor's own geometric distortion correction. On is the system default.
+    var ultraWideDistortionCorrectionEnabled: Bool = true
     var videoResolution: CaptureVideoResolution
     var frameRate: Double
     var timeLapseIntervalSeconds: Double

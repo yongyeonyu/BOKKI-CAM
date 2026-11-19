@@ -191,6 +191,7 @@ public final class MultiCameraCaptureGraphRuntime {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         device.activeFormat = snapshot.activeFormat
+        UltraWideGeometricCorrection.applyWhileLocked(device)
         device.automaticallyAdjustsVideoHDREnabled = false
         if snapshot.activeFormat.isVideoHDRSupported,
            device.isVideoHDREnabled != snapshot.videoHDREnabled {
@@ -236,6 +237,7 @@ public final class MultiCameraCaptureGraphRuntime {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         device.activeFormat = format
+        UltraWideGeometricCorrection.applyWhileLocked(device)
         // Capability preflight changes formats repeatedly. HDR state must not
         // be toggled during that probe because some MultiCam formats expose an
         // immutable HDR state and AVFoundation raises an Objective-C exception.
@@ -671,18 +673,23 @@ public final class MultiCameraCaptureGraphRuntime {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         device.activeFormat = preferred
+        UltraWideGeometricCorrection.applyWhileLocked(device)
         if preferred.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }) {
             let duration = CMTime(seconds: 1 / 30, preferredTimescale: 60_000)
             device.activeVideoMinFrameDuration = duration
             device.activeVideoMaxFrameDuration = duration
         }
         let dimensions = CMVideoFormatDescriptionGetDimensions(preferred.formatDescription)
-        recordDiagnostic("multicam_format_selected", [
+        var selectedFields = [
             "device": Self.deviceSummary(device),
             "width": String(dimensions.width),
             "height": String(dimensions.height),
             "target_fps": "30"
-        ])
+        ]
+        if UltraWideGeometricCorrection.containsUltraWide(device) {
+            selectedFields.merge(UltraWideGeometricCorrection.diagnosticFields(for: device)) { first, _ in first }
+        }
+        recordDiagnostic("multicam_format_selected", selectedFields)
     }
 
     private static func positionName(_ position: AVCaptureDevice.Position) -> String {

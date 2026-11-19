@@ -312,6 +312,10 @@ extension CameraCaptureController {
             performanceTask = Task { @MainActor [weak self] in await self?.runDistortionProbe() }
             return
         }
+        if LaunchArguments.has(.uiTestPhotoResolutionProbe) {
+            performanceTask = Task { @MainActor [weak self] in await self?.runPhotoResolutionProbe() }
+            return
+        }
         if LaunchArguments.has(.uiTestRecipeBench) {
             performanceTask = Task { @MainActor [weak self] in
                 while self?.availableLUTs.isEmpty == true { try? await Task.sleep(for: .milliseconds(200)) }

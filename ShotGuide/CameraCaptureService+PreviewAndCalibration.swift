@@ -165,6 +165,7 @@ extension CameraCaptureService {
             if let format = saved.format, let device = currentVideoInput?.device, device.activeFormat != format,
                (try? device.lockForConfiguration()) != nil {
                 device.activeFormat = format
+                UltraWideGeometricCorrection.applyWhileLocked(device)
                 device.unlockForConfiguration()
             }
             if saved.zsl, photoOutput.isZeroShutterLagSupported { photoOutput.isZeroShutterLagEnabled = true }

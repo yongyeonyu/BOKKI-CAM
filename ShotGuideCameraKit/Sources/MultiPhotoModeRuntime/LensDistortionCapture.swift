@@ -2,6 +2,7 @@
 
 // DISTTABLE1112: reading the lens values the device reports (AVCameraCalibrationData).
 @preconcurrency import AVFoundation
+import CameraHardwareKit
 import CameraCore
 import Foundation
 
@@ -143,7 +144,7 @@ public final class LensDistortionProbeSession: NSObject, AVCapturePhotoCaptureDe
         self.finish = nil
         if let session, session.isRunning { session.stopRunning() }
         if correctionChanged, let device, (try? device.lockForConfiguration()) != nil {
-            device.isGeometricDistortionCorrectionEnabled = true
+            device.isGeometricDistortionCorrectionEnabled = UltraWideGeometricCorrection.isCorrectionEnabled
             device.unlockForConfiguration()
         }
         session = nil

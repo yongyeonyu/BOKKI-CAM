@@ -288,6 +288,7 @@ extension MultiPhotoCaptureService {
             if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = focusPoint }
             if device.isExposurePointOfInterestSupported { device.exposurePointOfInterest = exposurePoint }
         }
+        UltraWideGeometricCorrection.applyWhileLocked(device)
         let duration = CMTime(value: 1, timescale: timescale)
         device.activeVideoMinFrameDuration = duration
         device.activeVideoMaxFrameDuration = duration
@@ -370,6 +371,7 @@ extension MultiPhotoCaptureService {
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
         device.activeFormat = target
+        UltraWideGeometricCorrection.applyWhileLocked(device)
         CameraMacroFocusControl.applyToLockedDevice(device)
         let duration = CMTime(value: 1, timescale: 30)
         device.activeVideoMinFrameDuration = duration
