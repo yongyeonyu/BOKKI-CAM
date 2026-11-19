@@ -164,6 +164,7 @@ extension GuideEditorView {
                 && !camera.dualAspectLensCaptureEnabled)
                 || (camera.settings.mode == .multiPhoto
                     && !camera.multiPhotoCaptureEnabled)),
+            isPhotoIntervalRunning: camera.isPhotoIntervalRunning,
             recordingControlPhase: camera.recordingControlPhase,
             recordingRestartQueued: camera.recordingRestartQueued,
             isCaptureReady: camera.accessState == .ready,

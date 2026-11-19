@@ -73,6 +73,8 @@ struct CameraControlsView: View {
     let recentThumbnail: Image?
     let recentResult: CaptureResult?
     let isCaptureDisabled: Bool
+    /// INTERVAL1120: while interval photos run the shutter looks like a recording one: red ring and a stop square.
+    let isPhotoIntervalRunning: Bool
     let recordingControlPhase: RecordingControlPhase
     let recordingRestartQueued: Bool
     let isCaptureReady: Bool
@@ -205,6 +207,7 @@ struct CameraControlsView: View {
         recentThumbnail: Image? = nil,
         recentResult: CaptureResult? = nil,
         isCaptureDisabled: Bool = false,
+        isPhotoIntervalRunning: Bool = false,
         recordingControlPhase: RecordingControlPhase = .idle,
         recordingRestartQueued: Bool = false,
         isCaptureReady: Bool = false,
@@ -277,6 +280,7 @@ struct CameraControlsView: View {
         self.recentThumbnail = recentThumbnail
         self.recentResult = recentResult
         self.isCaptureDisabled = isCaptureDisabled
+        self.isPhotoIntervalRunning = isPhotoIntervalRunning
         self.recordingControlPhase = recordingControlPhase
         self.recordingRestartQueued = recordingRestartQueued
         self.isCaptureReady = isCaptureReady

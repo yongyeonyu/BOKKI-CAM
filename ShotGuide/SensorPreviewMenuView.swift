@@ -116,6 +116,7 @@ enum SensorPreviewMenuPage {
     case leveling
     case levelView
     case mirror
+    case distortionCorrection
 }
 
 struct SensorPreviewMenuView: View {
@@ -168,6 +169,10 @@ struct SensorPreviewMenuView: View {
     var mirrorOptions: [SensorPreviewMenuOption] = []
     var selectedMirrorID: String? = nil
     var onMirrorSelected: ((String) -> Void)? = nil
+    // UWGDC1120: the 0.5x ultra-wide's own geometric distortion correction (on by default). `nil` for every other
+    // sensor, which has no such switch. It is one setting for the app, shown here only on the ultra-wide's menu.
+    var distortionCorrection: Bool? = nil
+    var onDistortionCorrectionChanged: ((Bool) -> Void)? = nil
 
     @Binding var isPresented: Bool
     @Binding var page: SensorPreviewMenuPage
@@ -290,6 +295,15 @@ struct SensorPreviewMenuView: View {
                     categoryButton("Interval", value: interval == 0 ? "Off" : "\(Int(interval.rounded())) s",
                         identifier: "interval", page: .interval, enabled: true)
                 }
+                if let distortionCorrection {
+                    categoryButton(
+                        "Distortion Correction",
+                        value: distortionCorrection ? "On" : "Off",
+                        identifier: "distortionCorrection",
+                        page: .distortionCorrection,
+                        enabled: true
+                    )
+                }
                 if showsRotation {
                     categoryButton(
                         "Rotation",
@@ -374,6 +388,14 @@ struct SensorPreviewMenuView: View {
                 options: mirrorOptions,
                 selectedID: selectedMirrorID,
                 action: { onMirrorSelected?($0) }
+            )
+        case .distortionCorrection:
+            optionPage(
+                title: "Distortion Correction",
+                identifier: "distortionCorrection",
+                options: [.init(id: "on", title: "On"), .init(id: "off", title: "Off")],
+                selectedID: distortionCorrection == false ? "off" : "on",
+                action: { onDistortionCorrectionChanged?($0 == "on") }
             )
         case .captureFraming:
             optionPage(title: "Capture Orientation", identifier: "captureFraming",
@@ -544,10 +566,11 @@ struct SensorPreviewMenuView: View {
         case .root: 2 + (showsFrameRate ? 1 : 0) + (showsRotation ? 1 : 0)
             + (interval == nil ? 0 : 1) + (sourceFraming == nil ? 0 : 1) + (captureFraming == nil ? 0 : 1)
             + (aspectOptions.isEmpty ? 0 : 1) + (levelingOptions.isEmpty ? 0 : 1) + (levelViewOptions.isEmpty ? 0 : 1)
-            + (mirrorOptions.isEmpty ? 0 : 1)
+            + (mirrorOptions.isEmpty ? 0 : 1) + (distortionCorrection == nil ? 0 : 1)
         case .leveling: levelingOptions.count + 1
         case .levelView: levelViewOptions.count + 1
         case .mirror: mirrorOptions.count + 1
+        case .distortionCorrection: 3
         case .sensor: sensorOptions.count + 1
         case .aspect: aspectOptions.count + 1
         case .resolution:

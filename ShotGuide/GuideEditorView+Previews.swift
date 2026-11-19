@@ -878,6 +878,13 @@ extension GuideEditorView {
                 updated.mirrorFrontCamera = id == "on"
                 camera.applySettings(updated)
             },
+            distortionCorrection: sensors.first(where: { $0.id == selectedSensorID })?.kind == .ultraWide
+                && camera.settings.position == .back ? camera.settings.ultraWideDistortionCorrectionEnabled : nil,
+            onDistortionCorrectionChanged: { enabled in
+                var updated = camera.settings
+                updated.ultraWideDistortionCorrectionEnabled = enabled
+                camera.applySettings(updated)
+            },
             isPresented: Binding(
                 get: { presentedSensorMenuID == menuID },
                 set: { presentedSensorMenuID = $0 ? menuID : nil }

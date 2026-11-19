@@ -421,6 +421,7 @@ extension CameraControlsView {
                             width: CameraUIControlMetrics.modeItemWidth,
                             height: CameraUIControlMetrics.modeItemHeight
                         )
+                        .opacity(isPhotoIntervalRunning ? 0 : 1)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -441,7 +442,9 @@ extension CameraControlsView {
             onCapture()
         } label: {
             CameraCaptureVisual(
-                style: mode.usesVideoShutter || isRecording
+                style: isPhotoIntervalRunning
+                    ? .video(isRecording: true)
+                    : mode.usesVideoShutter || isRecording
                     ? .video(isRecording: recordingControlPhase == .starting
                         || (isRecording && recordingControlPhase != .finishing))
                     : .photo
@@ -474,6 +477,7 @@ extension CameraControlsView {
         .accessibilityLabel(
             recordingControlPhase == .starting ? "Cancel recording start"
                 : recordingControlPhase == .finishing ? "Restart recording"
+                : isPhotoIntervalRunning ? "Stop interval photos"
                 : (mode.usesVideoShutter || isRecording)
                 ? (isRecording ? cameraUIString("camera.recording.stop") : cameraUIString("camera.recording.start"))
                 : cameraUIString("camera.capture.photo")
