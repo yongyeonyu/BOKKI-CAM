@@ -1,5 +1,6 @@
 import XCTest
 import CameraCore
+import CameraQualityRender
 import CoreImage
 import Foundation
 import ImageIO
@@ -15,6 +16,69 @@ final class WideExtendedCompositionTests: XCTestCase {
     private let wideHeight = 180
     private let worldWidth = 480.0
     private let worldHeight = 360.0
+
+    // MERGEAUTO1119: an ultra-wide turned a little against the wide (lenses that are not parallel) is
+    // something shift and scale cannot take out; the automatic step finds the turn and lowers the seam error.
+    // MERGEAUTO1119 (local warp): the warp kernel moves each pixel's sample by the displacement picture.
+    func testDisplacementWarpSamplesAtThePositionPlusTheDisplacement() throws {
+        let width = 64, height = 48
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height { for x in 0..<width {
+            bytes[(y * width + x) * 4] = UInt8(x * 3)          // red ramps with x
+            bytes[(y * width + x) * 4 + 1] = UInt8(y * 4)      // green ramps with y
+            bytes[(y * width + x) * 4 + 2] = 0
+        } }
+        let source = CIImage(cgImage: try image(bytes: bytes, width: width, height: height))
+        // +5 pixels in x, +2 in y (working space, y up): red reads 5 columns to the right, green 2 rows up.
+        // A colour cannot hold 5; a float bitmap made without colour management can (as in `localWarp`).
+        let floats = (0..<(width * height)).flatMap { _ in [Float(5), Float(2), Float(0), Float(1)] }
+        let move = CIImage(
+            bitmapData: floats.withUnsafeBytes { Data($0) }, bytesPerRow: width * 16,
+            size: CGSize(width: width, height: height), format: .RGBAf, colorSpace: nil
+        )
+        let warped = try XCTUnwrap(CameraMetalImageKernels.displacementWarp(source, displacement: move, maximumDisplacement: 6))
+        let out = try pixels(warped)
+        func red(_ x: Int, _ y: Int) -> Int { Int(out.bytes[(y * width + x) * 4]) }
+        func green(_ x: Int, _ y: Int) -> Int { Int(out.bytes[(y * width + x) * 4 + 1]) }
+        XCTAssertEqual(red(20, 20), (20 + 5) * 3, accuracy: 2)
+        XCTAssertEqual(red(60, 20), 63 * 3, accuracy: 2)     // past the edge: the edge pixel repeats
+        // Image rows run top-down, working y runs up: +2 in y reads two rows UP in the bytes.
+        XCTAssertEqual(green(20, 20), (20 - 2) * 4, accuracy: 2)
+    }
+
+    func testTurnedUltraWideIsStraightenedByTheAutomaticStep() throws {
+        // Twice the size of the other tests' pair: the automatic step needs a footprint of 96 pixels or more.
+        let wide = CIImage(cgImage: try render(
+            width: 480, height: 360, originX: (worldWidth - 240) / 2, originY: (worldHeight - 180) / 2,
+            unitsPerPixel: 0.5
+        ))
+        let straight = CIImage(cgImage: try render(
+            width: 480, height: 360, originX: 0, originY: 0, unitsPerPixel: 1
+        ))
+        let centre = CGPoint(x: straight.extent.midX, y: straight.extent.midY)
+        let turn = CGAffineTransform(translationX: centre.x, y: centre.y)
+            .rotated(by: 1.2 * .pi / 180)
+            .translatedBy(x: -centre.x, y: -centre.y)
+        let turned = straight.clampedToExtent().transformed(by: turn).cropped(to: straight.extent)
+        let core = WideExtendedCompositionCore(context: context)
+        let off = try core.compose(
+            wide: wide, ultraWide: turned, zoomRatio: 2,
+            options: WideExtendedCompositionOptions(automaticAlignment: false)
+        )
+        XCTAssertNil(off.diagnostics.automaticAlignment)
+        let on = try core.compose(wide: wide, ultraWide: turned, zoomRatio: 2)
+        let fit = try XCTUnwrap(on.diagnostics.automaticAlignment)
+        XCTAssertEqual(on.diagnostics.automaticAlignmentApplied, true, fit.reason ?? "")
+        XCTAssertEqual(abs(fit.rotationDegrees), 1.2, accuracy: 0.25)
+        let before = try XCTUnwrap(on.diagnostics.seamErrorBefore)
+        let after = try XCTUnwrap(on.diagnostics.seamError)
+        XCTAssertLessThan(after, before * 0.7)
+        XCTAssertEqual(on.diagnostics.fields["auto_model"], fit.model.rawValue)
+        // A pair that already lines up is left exactly as it was.
+        let aligned = try core.compose(wide: wide, ultraWide: straight, zoomRatio: 2)
+        XCTAssertEqual(aligned.diagnostics.automaticAlignmentApplied, false)
+        XCTAssertEqual(aligned.diagnostics.seamError, aligned.diagnostics.seamErrorBefore)
+    }
 
     func testCompositeHasCanvasSizeKeepsWidePixelsAndFillsSurroundFromUltraWide() throws {
         let wide = try makeWide()

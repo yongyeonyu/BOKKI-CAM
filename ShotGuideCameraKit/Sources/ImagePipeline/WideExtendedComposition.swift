@@ -25,6 +25,12 @@ public struct WideExtendedCompositionOptions: Equatable, Sendable {
     /// AUDIT1113 (B3): short side, in pixels, of the grid the brightness maps are worked out on; 0 = full
     /// resolution. Only used when the overlap is at least twice this size.
     public var gainMapShortSide: Int
+    /// MERGEAUTO1119: after the registration, the ultra-wide is fitted to the wide with a homography and a
+    /// k1 correction worked out from the two pictures (`LensPairAlignmentFitter`), when that lowers the
+    /// error along the seam.
+    public var automaticAlignment: Bool
+    /// Long side of the ultra-wide thumbnail the fit works on.
+    public var automaticAlignmentLongSide: Int
 
     public init(
         maximumOutputPixels: Int64 = WideExtendedCompositionPolicy.maximumOutputPixels,
@@ -33,7 +39,9 @@ public struct WideExtendedCompositionOptions: Equatable, Sendable {
         minimumConfidence: Double = 0.25,
         maximumShiftFraction: Double = 0.12,
         maximumScaleDeviation: Double = 0.04,
-        gainMapShortSide: Int = 192
+        gainMapShortSide: Int = 192,
+        automaticAlignment: Bool = true,
+        automaticAlignmentLongSide: Int = 1024
     ) {
         self.maximumOutputPixels = max(1, maximumOutputPixels)
         self.featherFraction = min(max(featherFraction, 0.01), 0.25)
@@ -42,6 +50,8 @@ public struct WideExtendedCompositionOptions: Equatable, Sendable {
         self.maximumShiftFraction = min(max(maximumShiftFraction, 0.01), 0.3)
         self.maximumScaleDeviation = min(max(maximumScaleDeviation, 0), 0.1)
         self.gainMapShortSide = max(0, gainMapShortSide)
+        self.automaticAlignment = automaticAlignment
+        self.automaticAlignmentLongSide = min(max(256, automaticAlignmentLongSide), 2048)
     }
 
     public static let `default` = WideExtendedCompositionOptions()
@@ -104,6 +114,19 @@ public struct WideExtendedCompositionDiagnostics: Codable, Equatable, Sendable {
     public var peakMemoryRaisedByMerge: Bool?
     /// Core Image render budget of the merge's own context; `nil` when the caller's context was used.
     public var renderBudgetMegabytes: Int?
+    /// MERGEAUTO1119: what the automatic step found; `model == .none` when it changed nothing (see `reason`).
+    /// `nil` when it did not run.
+    public var automaticAlignment: LensPairAlignment?
+    /// `true` when the fit was applied to the ultra-wide.
+    public var automaticAlignmentApplied: Bool?
+    /// Error along the inside of the wide's edge before and after the automatic step
+    /// (`LensPairAlignmentFitter.seamError`, lower is better). Equal when nothing was applied.
+    public var seamErrorBefore: Double?
+    public var seamError: Double?
+    /// MERGEAUTO1119 (local warp): largest move of the ultra-wide's pixels by the local warp, in pixels of
+    /// the ultra-wide picture; `nil` when there was none.
+    public var localWarpPixels: Double?
+    public var localWarpMatches: Int?
 
     /// AUDIT1113: fields that change from run to run; left out when two merges are compared.
     public static let performanceFieldKeys: Set<String> = [
@@ -155,6 +178,27 @@ public struct WideExtendedCompositionDiagnostics: Codable, Equatable, Sendable {
         if let peakMemoryMegabytes { result["peak_memory_mb"] = number(peakMemoryMegabytes, 0) }
         if let peakMemoryRaisedByMerge { result["peak_memory_raised"] = String(peakMemoryRaisedByMerge) }
         result["render_budget_mb"] = renderBudgetMegabytes.map(String.init) ?? "shared_context"
+        // MERGEAUTO1119
+        if let fit = automaticAlignment {
+            result["auto_model"] = automaticAlignmentApplied == true ? fit.model.rawValue : "none"
+            result["auto_fit"] = fit.model.rawValue
+            if let reason = fit.reason { result["auto_reason"] = reason }
+            result["auto_matches"] = "\(fit.usedMatches)"
+            result["auto_rejected"] = "\(fit.rejectedMatches)"
+            if fit.model != .none {
+                result["auto_rotation_deg"] = number(fit.rotationDegrees, 3)
+                result["auto_k1_delta"] = number(fit.k1Delta, 4)
+                result["auto_perspective"] = "\(number(fit.homography[6], 4)),\(number(fit.homography[7], 4))"
+                // Error of the matches in pixels of a 4032-pixel ultra-wide.
+                result["auto_rms_px"] = "\(number(fit.rmsResidualBefore * 4032, 2))>\(number(fit.rmsResidual * 4032, 2))"
+            }
+        }
+        if let localWarpPixels {
+            result["local_warp_px"] = number(localWarpPixels, 1)
+            result["local_warp_matches"] = String(localWarpMatches ?? 0)
+        }
+        if let seamErrorBefore { result["seam_error_before"] = number(seamErrorBefore, 5) }
+        if let seamError { result["seam_error"] = number(seamError, 5) }
         return result
     }
 
@@ -301,9 +345,16 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
     /// therefore at least 128 MB and at least one source picture as RGBA8 (48 MP: 185 MB).
     public static let minimumRenderMemoryTargetMegabytes = 128
 
-    public static func renderMemoryTargetMegabytes(largestSourcePixels: Int) -> Int {
+    /// MERGEBLK1119: the output canvas counts too. On the phone (iPhone 11 Pro, build 135, 12 MP sources, 42.6 MP
+    /// canvas = 162 MB as RGBA8) a 128 MB and a 160 MB budget rendered everything outside the wide black, with no
+    /// error; 192, 256, 512 and 2048 MB rendered it whole. The Mac renders it whole at 128 MB, so only the phone
+    /// shows it. The budget is therefore the canvas as RGBA8 plus half again.
+    public static let outputBudgetFactor = 1.5
+
+    public static func renderMemoryTargetMegabytes(largestSourcePixels: Int, outputPixels: Int = 0) -> Int {
         let sourceMegabytes = (Double(max(0, largestSourcePixels)) * 4 / 1_048_576).rounded(.up)
-        return max(minimumRenderMemoryTargetMegabytes, Int(sourceMegabytes))
+        let outputMegabytes = (Double(max(0, outputPixels)) * 4 / 1_048_576 * outputBudgetFactor).rounded(.up)
+        return max(minimumRenderMemoryTargetMegabytes, Int(sourceMegabytes), Int(outputMegabytes))
     }
 
     private let context: CIContext
@@ -410,6 +461,13 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             )
             distortion = input.isEmpty ? nil : input
         }
+        if distortion == nil, options.automaticAlignment {
+            // MERGEAUTO1119: the automatic step may add a k1 of its own and needs the picture's orientation.
+            distortion = WideExtendedDistortionInput(
+                wideOrientation: Self.exifOrientation(of: wideData),
+                ultraWideOrientation: Self.exifOrientation(of: ultraWideData)
+            )
+        }
         // DEVCAL1113: with `camera.multiPhoto.deviceCentreOffset` on, the phone's own centre offset is
         // the base and the user's offset is added to it; otherwise this is the user's adjustment alone.
         let placementAdjustment = calibration?.mergePlacementAdjustment ?? adjustment
@@ -431,7 +489,12 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         let worker: WideExtendedCompositionCore
         if ownsContext {
             let largest = Int(max(wide.extent.width * wide.extent.height, ultraWide.extent.width * ultraWide.extent.height))
-            let budget = Self.renderMemoryTargetMegabytes(largestSourcePixels: largest)
+            let canvasPixels = WideExtendedCompositionPolicy.canvas(
+                wide: MultiPhotoDimensions(width: Int(wide.extent.width), height: Int(wide.extent.height)),
+                zoomRatio: WideExtendedCompositionPolicy.zoomRatio(calibration: calibration),
+                maximumPixels: options.maximumOutputPixels
+            ).map { Int($0.dimensions.pixelCount) } ?? 0
+            let budget = Self.renderMemoryTargetMegabytes(largestSourcePixels: largest, outputPixels: canvasPixels)
             worker = WideExtendedCompositionCore(
                 context: Self.makeContext(usesSoftwareRenderer: usesSoftwareRenderer, memoryTargetMegabytes: budget),
                 ownsContext: false, usesSoftwareRenderer: usesSoftwareRenderer, budget: budget
@@ -449,7 +512,8 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
                 zoomRatio: WideExtendedCompositionPolicy.zoomRatio(calibration: calibration),
                 options: options,
                 distortion: distortion,
-                nominalOffset: nominalOffset
+                nominalOffset: nominalOffset,
+                manuallyAdjusted: adjustment != .identity
             )
         }
         guard let composite = composed else { throw WideExtendedCompositionError.renderFailed }
@@ -600,10 +664,12 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         zoomRatio: Double,
         options: WideExtendedCompositionOptions = .default,
         distortion: WideExtendedDistortionInput? = nil,
-        nominalOffset: WideExtendedNominalOffset = .zero
+        nominalOffset: WideExtendedNominalOffset = .zero,
+        manuallyAdjusted: Bool = false
     ) throws -> WideExtendedComposite {
         var wideSource = normalized(wide)
         var ultraSource = normalized(ultraWide)
+        let ultraOriginal = ultraSource
         // DISTTABLE1112: straighten each lens that has table values, before anything is measured.
         // The picture keeps its size; `valid` is the part that still holds real pixels.
         var wideValid: CGRect?
@@ -692,6 +758,42 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             width: CGFloat(canvas.dimensions.width),
             height: CGFloat(canvas.dimensions.height)
         )
+        // MERGEAUTO1119: what shift and scale cannot take out (a turn or tilt between the lenses, the
+        // perspective of a near plane, leftover distortion) is fitted from the two pictures and taken out of
+        // the ultra-wide, so everything below works on a picture the registration is right for.
+        var automatic: AutomaticAlignmentOutcome?
+        var localWarpPixels: Double?
+        var localWarpMatches: Int?
+        if options.automaticAlignment {
+            var outcome = automaticAlignment(
+                wide: wideSource, ultraWide: ultraSource, ratio: ratio,
+                registration: registration.confidence >= options.minimumConfidence ? registration : unmatched,
+                limits: manuallyAdjusted ? .afterManualAdjustment : .default,
+                longSide: CGFloat(options.automaticAlignmentLongSide)
+            )
+            if outcome.accepted, let warped = aligned(
+                ultraOriginal: ultraOriginal, corrected: ultraSource, valid: ultraValid,
+                alignment: outcome.alignment, distortion: distortion, applied: appliedUltraWide
+            ) {
+                ultraSource = warped.image
+                ultraValid = warped.valid
+                if let entry = warped.entry { appliedUltraWide = entry }
+                if let field = outcome.field {
+                    if let warp = localWarp(ultra: ultraSource, valid: ultraValid, field: field) {
+                        ultraSource = warp.image
+                        ultraValid = warp.valid
+                        localWarpPixels = warp.pixels
+                        localWarpMatches = field.usedMatches
+                    } else {
+                        outcome.field = nil
+                    }
+                }
+            } else if outcome.accepted {
+                outcome.accepted = false
+                outcome.seamAfter = outcome.seamBefore
+            }
+            automatic = outcome
+        }
         var usedRegistration = registration.confidence >= options.minimumConfidence
         var placement = ultraWidePlacement(
             ultraSize: ultraSize, wideRect: wideRect, ratio: ratio,
@@ -769,6 +871,14 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
         )
         diagnostics.measuredOffsetX = registration.offsetX
         diagnostics.measuredOffsetY = registration.offsetY
+        if let automatic {
+            diagnostics.automaticAlignment = automatic.alignment
+            diagnostics.automaticAlignmentApplied = automatic.accepted
+            diagnostics.seamErrorBefore = automatic.seamBefore
+            diagnostics.seamError = automatic.seamAfter
+            diagnostics.localWarpPixels = localWarpPixels
+            diagnostics.localWarpMatches = localWarpMatches
+        }
         if appliedWide != nil || appliedUltraWide != nil {
             func coefficients(_ entry: ResolvedLensDistortion?) -> [Double]? {
                 entry.map { [$0.kernelCoefficients.0, $0.kernelCoefficients.1, $0.kernelCoefficients.2] }
@@ -783,6 +893,227 @@ public final class WideExtendedCompositionCore: @unchecked Sendable {
             colorSpace: outputColorSpace(for: wide),
             diagnostics: diagnostics
         )
+    }
+
+    // MARK: Automatic alignment (MERGEAUTO1119)
+
+    struct AutomaticAlignmentOutcome {
+        var alignment: LensPairAlignment
+        var accepted: Bool
+        var seamBefore: Double?
+        var seamAfter: Double?
+        /// What shift, scale, turn and k1 cannot take out; `nil` when there is none worth applying.
+        var field: LensPairResidualField?
+    }
+
+    /// A fit must lower the seam error at least this much to be applied.
+    static let automaticAlignmentMinimumSeamGain = 0.97
+
+    /// Matches the two pictures on a grid, fits the homography and k1 that are left after `registration`,
+    /// and says whether applying them lowers the error along the seam.
+    func automaticAlignment(
+        wide: CIImage,
+        ultraWide: CIImage,
+        ratio: Double,
+        registration: Registration,
+        limits: LensPairAlignmentLimits,
+        longSide: CGFloat
+    ) -> AutomaticAlignmentOutcome {
+        let ultraSize = ultraWide.extent.size
+        let factor = min(1, longSide / max(ultraSize.width, ultraSize.height))
+        let ultraWidth = max(8, Int((ultraSize.width * factor).rounded()))
+        let ultraHeight = max(8, Int((ultraSize.height * factor).rounded()))
+        // Footprint of the wide in the ultra-wide thumbnail, as the registration has it (row 0 at the top).
+        let footprintWidth = Double(ultraWidth) * registration.scale / ratio
+        let footprintHeight = Double(ultraHeight) * registration.scale / ratio
+        let footprint = LensPairFootprint(
+            originX: Double(ultraWidth) * (0.5 + registration.offsetX) - footprintWidth / 2,
+            originY: Double(ultraHeight) * (0.5 - registration.offsetY) - footprintHeight / 2,
+            width: footprintWidth, height: footprintHeight
+        )
+        let wideWidth = Int(footprintWidth.rounded()), wideHeight = Int(footprintHeight.rounded())
+        guard wideWidth >= 96, wideHeight >= 96,
+              let wideRaster = raster(wide, width: wideWidth, height: wideHeight),
+              let ultraRaster = raster(ultraWide, width: ultraWidth, height: ultraHeight) else {
+            return AutomaticAlignmentOutcome(alignment: .none("too_small"), accepted: false)
+        }
+        let wideGray = LensPairGrayImage(width: wideWidth, height: wideHeight, pixels: wideRaster.luminance)
+        let ultraGray = LensPairGrayImage(width: ultraWidth, height: ultraHeight, pixels: ultraRaster.luminance)
+        let scale = Double(max(ultraWidth, ultraHeight)) / 1024
+        let matches = LensPairMatcher.matches(
+            wide: wideGray, ultraWide: ultraGray, footprint: footprint,
+            options: LensPairMatcher.Options(
+                grid: 5, patch: max(16, Int((32 * scale).rounded())), search: max(4, Int((12 * scale).rounded())),
+                seamRings: 2
+            )
+        )
+        let fit = LensPairAlignmentFitter.fit(matches: matches, limits: limits)
+        let before = LensPairAlignmentFitter.seamError(
+            wide: wideGray, ultraWide: ultraGray, footprint: footprint, alignment: nil
+        )
+        guard fit.model != .none else {
+            return AutomaticAlignmentOutcome(alignment: fit, accepted: false, seamBefore: before, seamAfter: before)
+        }
+        let after = LensPairAlignmentFitter.seamError(
+            wide: wideGray, ultraWide: ultraGray, footprint: footprint, alignment: fit
+        )
+        guard let before, let after, after <= before * Self.automaticAlignmentMinimumSeamGain else {
+            return AutomaticAlignmentOutcome(
+                alignment: LensPairAlignment(
+                    model: fit.model, homography: fit.homography, k1Delta: fit.k1Delta,
+                    rmsResidualBefore: fit.rmsResidualBefore, rmsResidual: fit.rmsResidual,
+                    usedMatches: fit.usedMatches, rejectedMatches: fit.rejectedMatches,
+                    reason: [fit.reason, "seam_not_better"].compactMap { $0 }.joined(separator: ";")
+                ),
+                accepted: false, seamBefore: before, seamAfter: before
+            )
+        }
+        var outcome = AutomaticAlignmentOutcome(alignment: fit, accepted: true, seamBefore: before, seamAfter: after)
+        // The rest is parallax: a smooth local move, kept only if it lowers the seam error again.
+        if let field = LensPairResidualField.fit(matches: matches, alignment: fit),
+           let withField = LensPairAlignmentFitter.seamError(
+               wide: wideGray, ultraWide: ultraGray, footprint: footprint, alignment: fit, field: field
+           ), withField <= after * Self.automaticAlignmentMinimumSeamGain {
+            outcome.field = field
+            outcome.seamAfter = withField
+        }
+        return outcome
+    }
+
+    /// MERGEAUTO1119 (local warp): the ultra-wide sampled at `p + field(p)`. The field is a float picture
+    /// the size of the grid, stretched over the ultra-wide with linear sampling (red/green = x/y moves in
+    /// working-space pixels, y up) and read by `CameraMetalImageKernels.displacementWarp`.
+    private func localWarp(
+        ultra: CIImage, valid: CGRect?, field: LensPairResidualField
+    ) -> (image: CIImage, valid: CGRect?, pixels: Double)? {
+        let extent = ultra.extent
+        let longSide = Double(max(extent.width, extent.height))
+        let pixels = field.maximumDisplacement * longSide
+        guard pixels.isFinite, pixels > 0.25 else { return nil }
+        let width = field.columns, height = field.rows
+        let rowBytes = width * 4 * MemoryLayout<Float>.size
+        var data = Data(count: rowBytes * height)
+        data.withUnsafeMutableBytes { raw in
+            let buffer = raw.bindMemory(to: Float.self)
+            for index in 0..<(width * height) {
+                buffer[index * 4] = Float(field.values[index * 2] * longSide)
+                buffer[index * 4 + 1] = Float(-field.values[index * 2 + 1] * longSide)   // working space is y up
+                buffer[index * 4 + 2] = 0
+                buffer[index * 4 + 3] = 1
+            }
+        }
+        // Grid point (column, row) sits at the long-side position (minX + ..., minY + ...), y down.
+        func workingX(_ value: Double) -> Double { Double(extent.minX) + Double(extent.width) / 2 + value * longSide }
+        func workingY(_ value: Double) -> Double { Double(extent.minY) + Double(extent.height) / 2 - value * longSide }
+        let stepX = (workingX(field.maxX) - workingX(field.minX)) / Double(width - 1)
+        let stepY = (workingY(field.minY) - workingY(field.maxY)) / Double(height - 1)
+        let bottom = workingY(field.maxY)
+        let map = CIImage(
+            bitmapData: data, bytesPerRow: rowBytes, size: CGSize(width: width, height: height),
+            format: .RGBAf, colorSpace: nil
+        )
+        .samplingLinear()
+        .transformed(by: CGAffineTransform(scaleX: CGFloat(stepX), y: CGFloat(stepY)))
+        .transformed(by: CGAffineTransform(
+            translationX: CGFloat(workingX(field.minX) - 0.5 * stepX), y: CGFloat(bottom - 0.5 * stepY)
+        ))
+        .clampedToExtent()
+        .cropped(to: extent)
+        guard let warped = CameraMetalImageKernels.displacementWarp(
+            ultra, displacement: map, maximumDisplacement: CGFloat(pixels) + 1
+        ) else { return nil }
+        // Its edge pixels now come from up to `pixels` away: the real picture ends that much sooner.
+        let inset = pixels.rounded(.up) + 1
+        let base = valid ?? extent
+        let inner = base.insetBy(dx: CGFloat(inset), dy: CGFloat(inset))
+        return (warped, inner.width >= 16 && inner.height >= 16 ? inner : valid, pixels)
+    }
+
+    /// The ultra-wide with `alignment` taken out: its k1 change is added to the distortion already applied
+    /// (one radial pass from the picture as captured), then the picture is moved by the inverse homography.
+    /// `nil` when the change cannot be applied; the merge then goes on as it was.
+    private func aligned(
+        ultraOriginal: CIImage,
+        corrected: CIImage,
+        valid: CGRect?,
+        alignment: LensPairAlignment,
+        distortion: WideExtendedDistortionInput?,
+        applied: ResolvedLensDistortion?
+    ) -> (image: CIImage, valid: CGRect, entry: ResolvedLensDistortion?)? {
+        var image = corrected
+        var validRect = valid ?? corrected.extent
+        var entry: ResolvedLensDistortion?
+        if abs(alignment.k1Delta) > LensDistortionGeometry.negligibleCoefficient {
+            let leveling = distortion?.ultraWideLeveling
+            let photoWidth = leveling?.sourceWidth ?? Int(ultraOriginal.extent.width)
+            let photoHeight = leveling?.sourceHeight ?? Int(ultraOriginal.extent.height)
+            let referenceWidth = applied?.referenceWidth ?? max(photoWidth, photoHeight)
+            let referenceHeight = applied?.referenceHeight ?? min(photoWidth, photoHeight)
+            guard referenceWidth > 1, referenceHeight > 1 else { return nil }
+            let kernel = applied?.kernelCoefficients ?? (0, 0, 0)
+            let coefficients = [kernel.0 + alignment.k1Delta, kernel.1, kernel.2]
+            let diagonal = (Double(referenceWidth) * Double(referenceWidth)
+                + Double(referenceHeight) * Double(referenceHeight)).squareRoot()
+            guard LensDistortionGeometry.isMonotonic(
+                coefficients: coefficients,
+                maximumRadius: diagonal / Double(max(referenceWidth, referenceHeight))
+            ) else { return nil }
+            let combined = ResolvedLensDistortion(
+                role: .backUltraWide,
+                source: applied?.source ?? .measured,
+                version: applied?.version ?? LensDistortionTable.currentVersion,
+                coefficients: coefficients,
+                centerX: applied?.centerX ?? 0.5,
+                centerY: applied?.centerY ?? 0.5,
+                referenceWidth: referenceWidth,
+                referenceHeight: referenceHeight,
+                fitResidualPixels: applied?.fitResidualPixels
+            )
+            guard let result = undistorted(
+                ultraOriginal, combined, orientation: distortion?.ultraWideOrientation ?? 1, leveling: leveling
+            ) else { return nil }
+            image = result.image
+            validRect = result.valid
+            entry = combined
+        }
+        guard alignment.homography != LensPairAlignment.identityHomography else {
+            return (image, validRect, entry)
+        }
+        // U'(q) = V(H q): every point x of V goes to H⁻¹ x. Long-side units about the centre, y down.
+        guard let inverse = LensPairAlignmentFitter.inverse(alignment.homography) else { return nil }
+        let extent = image.extent
+        let longSide = Double(max(extent.width, extent.height))
+        func moved(_ point: CGPoint) -> CGPoint {
+            let x = (Double(point.x - extent.minX) - Double(extent.width) / 2) / longSide
+            let y = (Double(extent.height) / 2 - Double(point.y - extent.minY)) / longSide
+            let target = LensPairAlignmentFitter.predicted(x, y, homography: inverse, k1: 0)
+            let movedX: Double = target.x * longSide + Double(extent.width) / 2
+            let movedY: Double = Double(extent.height) / 2 - target.y * longSide
+            return CGPoint(x: extent.minX + CGFloat(movedX), y: extent.minY + CGFloat(movedY))
+        }
+        let corners = [
+            CGPoint(x: extent.minX, y: extent.maxY), CGPoint(x: extent.maxX, y: extent.maxY),
+            CGPoint(x: extent.maxX, y: extent.minY), CGPoint(x: extent.minX, y: extent.minY)
+        ].map(moved)
+        guard corners.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
+        let warped = image.applyingFilter("CIPerspectiveTransform", parameters: [
+            "inputTopLeft": CIVector(cgPoint: corners[0]),
+            "inputTopRight": CIVector(cgPoint: corners[1]),
+            "inputBottomRight": CIVector(cgPoint: corners[2]),
+            "inputBottomLeft": CIVector(cgPoint: corners[3])
+        ])
+        // What still holds real pixels: the moved corners of the valid part, taken inwards.
+        let validCorners = [
+            CGPoint(x: validRect.minX, y: validRect.maxY), CGPoint(x: validRect.maxX, y: validRect.maxY),
+            CGPoint(x: validRect.maxX, y: validRect.minY), CGPoint(x: validRect.minX, y: validRect.minY)
+        ].map(moved)
+        let minX = max(validCorners[0].x, validCorners[3].x).rounded(.up) + 1
+        let maxX = min(validCorners[1].x, validCorners[2].x).rounded(.down) - 1
+        let minY = max(validCorners[2].y, validCorners[3].y).rounded(.up) + 1
+        let maxY = min(validCorners[0].y, validCorners[1].y).rounded(.down) - 1
+        let inner = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY).intersection(extent)
+        guard !inner.isNull, inner.width >= 16, inner.height >= 16 else { return nil }
+        return (warped.cropped(to: extent), inner, entry)
     }
 
     // MARK: Geometry

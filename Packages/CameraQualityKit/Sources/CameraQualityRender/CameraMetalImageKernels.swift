@@ -33,6 +33,27 @@ public enum CameraMetalImageKernels {
         )
     }
 
+    /// MERGEAUTO1119: local warp. Each output pixel bilinearly samples `image` at its own position plus the
+    /// displacement the same pixel holds in `displacement` (red = x, green = y, in working-space pixels,
+    /// y up). `displacement` has the extent of `image` and should be a float picture made without colour
+    /// management. Samples outside `image.extent` repeat the nearest edge pixel. `maximumDisplacement`
+    /// (pixels) bounds how far a sample can come from, for the region of interest.
+    public static func displacementWarp(
+        _ image: CIImage,
+        displacement: CIImage,
+        maximumDisplacement: CGFloat
+    ) -> CIImage? {
+        let extent = image.extent
+        guard !extent.isEmpty, !extent.isInfinite, maximumDisplacement >= 0 else { return nil }
+        return apply(
+            .displacementWarp,
+            extent: extent,
+            inputs: [image, displacement],
+            parameters0: CIVector(x: maximumDisplacement, y: 0, z: 0, w: 0),
+            inputExtent: extent
+        )
+    }
+
     /// Luma-edge-aware 3x3 average blended with the centre by `strength`.
     /// `image` should be clamped (it is sampled one pixel outside `extent`).
     public static func edgeAwareSpatial(
@@ -155,6 +176,7 @@ public enum CameraMetalImageKernels {
 
 enum CameraMetalImageFunction: String, CaseIterable, Sendable {
     case radialUndistort
+    case displacementWarp
     case edgeAwareSpatial
     case confidenceTemporal
     case portraitMaskEndpoints
@@ -290,6 +312,14 @@ final class CameraMetalProcessorKernel: CIImageProcessorKernel {
                 coefficients: (Double(parameters1.x), Double(parameters1.y), Double(parameters1.z)),
                 inputExtent: inputExtent
             )
+        case .displacementWarp:
+            // Input 0 is read up to `maximumDisplacement` away (plus bilinear support); input 1 under the pixel.
+            guard input == 0 else { return outputRect }
+            let reach = CGFloat((arguments?[parameters0Key] as? CIVector)?.x ?? 0) + 2
+            let wanted = outputRect.insetBy(dx: -reach, dy: -reach).integral
+            guard let inputExtent = (arguments?[inputExtentKey] as? CIVector)?.cgRectValue else { return wanted }
+            let bounded = wanted.intersection(inputExtent)
+            return bounded.isNull ? CGRect(x: inputExtent.minX, y: inputExtent.minY, width: 1, height: 1) : bounded
         case .confidenceTemporal, .portraitMaskEndpoints, .portraitBackgroundNormalize:
             return outputRect
         }
@@ -505,6 +535,20 @@ enum CameraMetalImageKernelSource {
             + coefficients.z * radiusFourth * radiusSquared;
         float2 source = center + normalized * radius * factor;
         destination.write(bilinearEdge(image, texelPosition(g, g.inputRegion0, source)), gid);
+    }
+
+    // MERGEAUTO1119: sample the picture at p + d(p), d read from the second texture (same pixel grid).
+    kernel void displacementWarp(
+        texture2d<float, access::read> image [[texture(0)]],
+        texture2d<float, access::read> displacement [[texture(1)]],
+        texture2d<float, access::write> destination [[texture(8)]],
+        constant Geometry& g [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]]
+    ) {
+        if (gid.x >= destination.get_width() || gid.y >= destination.get_height()) { return; }
+        float2 p = outputPosition(g, gid);
+        float2 d = readEdgeAt(g, displacement, g.inputRegion1, p).xy;
+        destination.write(bilinearEdge(image, texelPosition(g, g.inputRegion0, p + d)), gid);
     }
 
     kernel void edgeAwareSpatial(

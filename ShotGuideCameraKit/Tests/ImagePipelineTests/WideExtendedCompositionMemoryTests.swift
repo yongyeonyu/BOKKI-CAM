@@ -12,6 +12,20 @@ import UniformTypeIdentifiers
 // Run one case per process (`--filter …/testBenchmark42MP`) so the lifetime peak belongs to that case.
 final class WideExtendedCompositionMemoryTests: XCTestCase {
 
+    // MERGEBLK1119: on the phone a budget under the canvas as RGBA8 left everything outside the wide black.
+    func testRenderBudgetCoversTheOutputCanvas() {
+        // iPhone 11 Pro, 12 MP sources, 5651x7534 canvas: 162 MB as RGBA8; 128 and 160 MB came out black.
+        let canvas = 5651 * 7534
+        let budget = WideExtendedCompositionCore.renderMemoryTargetMegabytes(
+            largestSourcePixels: 4032 * 3024, outputPixels: canvas
+        )
+        XCTAssertGreaterThanOrEqual(budget, 192)
+        XCTAssertGreaterThanOrEqual(Double(budget), Double(canvas) * 4 / 1_048_576)
+        // Without an output size it is what it was.
+        XCTAssertEqual(WideExtendedCompositionCore.renderMemoryTargetMegabytes(largestSourcePixels: 4032 * 3024), 128)
+        XCTAssertEqual(WideExtendedCompositionCore.renderMemoryTargetMegabytes(largestSourcePixels: 8064 * 6048), 187)
+    }
+
     // MARK: Benchmark (opt-in)
 
     /// iPhone 11 Pro: 12 MP wide + 12 MP ultra-wide, measured ratio 1.93 (ZOOMMEAS1113).
