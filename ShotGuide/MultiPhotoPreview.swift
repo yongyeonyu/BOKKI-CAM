@@ -525,6 +525,20 @@ struct MultiPhotoPreview: View {
     /// MERGEPV1113: the ultra-wide feed at full size with the wide feed on top of it, where the wide
     /// sits in the merged photo. MERGEADJ1113: the place and size start at the sensor centre and the
     /// device's ratio and follow the user's adjustment; the measured shift of a take is not known here.
+    /// MERGEPREV1119: where the wide sits on the ultra-wide, for the preview's automatic alignment.
+    private func mergeFootprint(
+        content: CGRect, wideRect: CGRect, zoomRatio: Double
+    ) -> MultiPhotoPreviewSurfaceCoordinator.MergeFootprint? {
+        guard content.width > 1, content.height > 1, wideRect.width > 1, wideRect.height > 1, zoomRatio > 0 else { return nil }
+        return .init(
+            offsetX: Double((wideRect.midX - content.midX) / content.width),
+            offsetY: Double(-(wideRect.midY - content.midY) / content.height),
+            scale: Double(wideRect.width / content.width) * zoomRatio,
+            zoomRatio: zoomRatio,
+            manuallyAdjusted: mergePlacementAdjustment != .identity
+        )
+    }
+
     private func mergePreview(zoomRatio: Double) -> some View {
         let ultraWide = MultiCameraRole.backUltraWide
         let wide = MultiCameraRole.backWide
@@ -704,12 +718,16 @@ struct MultiPhotoPreview: View {
             .onChange(of: drawViewport, initial: true) { _, newViewport in
                 surfaces.setMergeDrawViewport(newViewport)
             }
+            .onChange(of: mergeFootprint(content: content, wideRect: wideRect, zoomRatio: zoomRatio), initial: true) { _, footprint in
+                surfaces.setMergeFootprint(footprint)
+            }
             .onChange(of: viewport, initial: true) { oldViewport, newViewport in
                 guard isMergeAdjusting, !(oldViewport == newViewport && newViewport.isIdentity) else { return }
                 scheduleMergeZoomLog(newViewport)
             }
             .onDisappear {
                 surfaces.setMergeDrawViewport(nil)
+                surfaces.setMergeFootprint(nil)
                 mergeZoomLogTask?.cancel()
             }
         }

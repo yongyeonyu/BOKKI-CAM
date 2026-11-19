@@ -127,6 +127,22 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
         var wideRect: CGRect?
     }
     private var mergeDrawViewport: MergeDrawViewport?
+    /// MERGEPREV1119: where the wide sits in the ultra-wide picture, as the preview lays it out; `nil` outside
+    /// the merge preview. The alignment is measured from the live feeds for this footprint.
+    struct MergeFootprint: Equatable {
+        /// Centre of the wide from the ultra-wide's centre: fraction of its width (x right), of its height (y up).
+        var offsetX: Double
+        var offsetY: Double
+        /// Footprint width as a fraction of the ultra-wide's width times the zoom ratio.
+        var scale: Double
+        var zoomRatio: Double
+        var manuallyAdjusted: Bool
+    }
+    private var mergeFootprint: MergeFootprint?
+    private var mergeAlignment: LensPairAlignment?
+    private var mergeAlignmentMisses = 0
+    private var mergeAlignmentTask: Task<Void, Never>?
+    private lazy var mergeAlignmentCore = WideExtendedCompositionCore(context: imageContext)
 
     override init() {
         // HWPATH-H3: shared device, realtime context and texture cache; own command queue.
@@ -194,6 +210,8 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
         stateLock.withLock {
             guard mergeUltraWideDistortion != effective else { return }
             mergeUltraWideDistortion = effective
+            mergeAlignment = nil
+            mergeAlignmentMisses = 0
             guard var slot = slots[.backUltraWide], slot.front != nil else { return }
             slot.needsDraw = true
             slots[.backUltraWide] = slot
@@ -208,6 +226,102 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             guard var slot = slots[.backUltraWide], slot.front != nil else { return }
             slot.needsDraw = true
             slots[.backUltraWide] = slot
+        }
+    }
+
+    /// MERGEPREV1119: the alignment is measured every couple of seconds while a footprint is set, and starts
+    /// over when the footprint or the straightening changes (the picture it was measured on is gone).
+    func setMergeFootprint(_ footprint: MergeFootprint?) {
+        stateLock.withLock {
+            guard mergeFootprint != footprint else { return }
+            mergeFootprint = footprint
+            mergeAlignment = nil
+            mergeAlignmentMisses = 0
+            if var slot = slots[.backUltraWide], slot.front != nil {
+                slot.needsDraw = true
+                slots[.backUltraWide] = slot
+            }
+            mergeAlignmentTask?.cancel()
+            mergeAlignmentTask = nil
+            guard footprint != nil else { return }
+            mergeAlignmentTask = Task.detached(priority: .utility) { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                while !Task.isCancelled {
+                    self?.measureMergeAlignment()
+                    try? await Task.sleep(for: .seconds(2))
+                }
+            }
+        }
+    }
+
+    /// The feed as the merge preview shows it before the look: colour, straightening, turn. No look, so the
+    /// two feeds are compared as they are.
+    private static func mergeComparisonImage(_ frame: SurfaceFrame, distortion: ResolvedLensDistortion?) -> CIImage {
+        let colorPlan = CameraPreviewDisplayColorPlan.resolve(
+            profile: frame.colorProfile, usesVideoColorProfile: false,
+            supportsExtendedDynamicRangeContent: false
+        )
+        var image = CameraPreviewDisplayColorPlan.previewImage(
+            from: frame.pixelBuffer, profile: frame.colorProfile, toneMapHDRInput: colorPlan.toneMapHDRInput
+        )
+        if let distortion, !image.extent.isInfinite,
+           let corrected = LensDistortionImageCorrection.undistorted(
+               image, distortion, exifOrientation: image.extent.width >= image.extent.height ? 1 : 6
+           ) {
+            image = corrected.image
+        }
+        return orientedImage(image, transform: frame.orientationResolution.previewTransform)
+    }
+
+    private func measureMergeAlignment() {
+        let state: (MergeFootprint, ResolvedLensDistortion?, SurfaceFrame, SurfaceFrame)? = stateLock.withLock {
+            guard let footprint = mergeFootprint,
+                  let ultra = slots[.backUltraWide]?.front, let wide = slots[.backWide]?.front else { return nil }
+            return (footprint, mergeUltraWideDistortion, ultra, wide)
+        }
+        guard let (footprint, distortion, ultraFrame, wideFrame) = state else { return }
+        let found = mergeAlignmentCore.measurePreviewAlignment(
+            wide: Self.mergeComparisonImage(wideFrame, distortion: nil),
+            ultraWide: Self.mergeComparisonImage(ultraFrame, distortion: distortion),
+            zoomRatio: footprint.zoomRatio,
+            centreOffsetX: footprint.offsetX, centreOffsetY: footprint.offsetY,
+            footprintScale: footprint.scale, manuallyAdjusted: footprint.manuallyAdjusted
+        )
+        CameraDiagnostics.shared.record("merge_preview_alignment", fields: [
+            "applied": found == nil ? "false" : "true",
+            "model": found?.model.rawValue ?? "none",
+            "k1_delta": String(format: "%.4f", found?.k1Delta ?? 0),
+            "rotation_deg": String(format: "%.3f", found?.rotationDegrees ?? 0),
+            "matches": String(found?.usedMatches ?? 0),
+            "footprint_scale": String(format: "%.4f", footprint.scale),
+            "manual": String(footprint.manuallyAdjusted)
+        ])
+        stateLock.withLock {
+            // The footprint moved while this was measured: the result belongs to a picture that is gone.
+            guard mergeFootprint == footprint else { return }
+            let previous = mergeAlignment
+            if let found {
+                mergeAlignmentMisses = 0
+                // Half way to the new value, so a different scene does not make the picture jump.
+                mergeAlignment = previous.map { Self.blended($0, found) } ?? found
+            } else {
+                mergeAlignmentMisses += 1
+                // One failed measurement is noise (a hand moved); three in a row is a scene with nothing to match.
+                if mergeAlignmentMisses >= 3 { mergeAlignment = nil }
+            }
+            guard mergeAlignment != previous, var slot = slots[.backUltraWide], slot.front != nil else { return }
+            slot.needsDraw = true
+            slots[.backUltraWide] = slot
+        }
+    }
+
+    private static func blended(_ old: LensPairAlignment, _ new: LensPairAlignment) -> LensPairAlignment {
+        zip(old.homography, new.homography).map { ($0 + $1) / 2 }.withUnsafeBufferPointer { values in
+            LensPairAlignment(
+                model: new.model, homography: Array(values), k1Delta: (old.k1Delta + new.k1Delta) / 2,
+                rmsResidualBefore: new.rmsResidualBefore, rmsResidual: new.rmsResidual,
+                usedMatches: new.usedMatches, rejectedMatches: new.rejectedMatches, reason: new.reason
+            )
         }
     }
 
@@ -227,6 +341,10 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
         preparedLUTCubeData = nil
         mergeUltraWideDistortion = nil
         mergeDrawViewport = nil
+        mergeFootprint = nil
+        mergeAlignment = nil
+        mergeAlignmentTask?.cancel()
+        mergeAlignmentTask = nil
         stateLock.unlock()
         availableRoles.removeAll(keepingCapacity: false)
         sourceAspectRatios.removeAll(keepingCapacity: false)
@@ -658,7 +776,7 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
         let renderState: (
             frame: SurfaceFrame, lutItem: CameraLUTItem?, lutCube: CameraPreparedLUTCube?, lutIntensity: Double,
             targetAspectRatio: CGFloat?, distortion: ResolvedLensDistortion?,
-            viewport: MergeDrawViewport?, wideFrame: SurfaceFrame?
+            viewport: MergeDrawViewport?, wideFrame: SurfaceFrame?, alignment: LensPairAlignment?
         )? = stateLock.withLock {
             guard let metalView = views[ObjectIdentifier(view)],
                   let frame = slots[metalView.role]?.front else { return nil }
@@ -667,7 +785,8 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             return (
                 frame, lutItem, preparedLUTCubeData, lutIntensity, metalView.targetAspectRatio,
                 isUltraWide ? mergeUltraWideDistortion : nil,
-                viewport, viewport?.wideRect == nil ? nil : slots[.backWide]?.front
+                viewport, viewport?.wideRect == nil ? nil : slots[.backWide]?.front,
+                isUltraWide ? mergeAlignment : nil
             )
         }
         guard let renderState else { return }
@@ -688,7 +807,9 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             return
         }
         /// One feed as it is shown: colour, straightening (ultra-wide in the merge preview only), turn, look.
-        func displayImage(_ frame: SurfaceFrame, distortion: ResolvedLensDistortion?) -> CIImage {
+        func displayImage(
+            _ frame: SurfaceFrame, distortion: ResolvedLensDistortion?, alignment: LensPairAlignment? = nil
+        ) -> CIImage {
             let colorPlan = CameraPreviewDisplayColorPlan.resolve(
                 profile: frame.colorProfile, usesVideoColorProfile: false,
                 supportsExtendedDynamicRangeContent: false
@@ -701,19 +822,31 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             // MERGEADJ1113: the merge preview shows the ultra-wide as the merge will straighten it, with the
             // same kernel and placement. The feed is the sensor picture unturned (a buffer that arrives
             // already turned a quarter is told apart by its shape), and its video crop is taken to be centred.
-            if let distortion, !textureImage.extent.isInfinite,
+            // MERGEPREV1119: the automatic alignment's k1 change goes on top of the straightening, as in the saved photo.
+            var straightening = distortion
+            if let alignment, !textureImage.extent.isInfinite {
+                straightening = WideExtendedCompositionCore.distortion(
+                    adding: alignment, to: distortion,
+                    pictureWidth: Int(textureImage.extent.width), pictureHeight: Int(textureImage.extent.height)
+                ) ?? distortion
+            }
+            if let straightening, !textureImage.extent.isInfinite,
                let corrected = LensDistortionImageCorrection.undistorted(
-                   textureImage, distortion,
+                   textureImage, straightening,
                    exifOrientation: textureImage.extent.width >= textureImage.extent.height ? 1 : 6
                ) {
                 textureImage = corrected.image
             }
             // Core Image imports the pixel buffer in canonical image coordinates;
             // only the immutable role-specific display transform remains.
-            let oriented = Self.orientedImage(
+            var oriented = Self.orientedImage(
                 textureImage,
                 transform: frame.orientationResolution.previewTransform
             )
+            if let alignment,
+               let warped = WideExtendedCompositionCore.homographyWarped(oriented, homography: alignment.homography) {
+                oriented = warped
+            }
             return renderState.lutItem.flatMap { item in
                 guard !item.isIdentity, renderState.lutIntensity > 0 else { return oriented }
                 return CameraLUTRenderer.filteredImage(
@@ -754,7 +887,7 @@ final class MultiPhotoPreviewSurfaceCoordinator: NSObject, ObservableObject,
             layout = CGRect(x: -region.minX * width, y: -(1 - region.maxY) * height, width: width, height: height)
         }
         var picture = fitted(
-            displayImage(frame, distortion: renderState.distortion),
+            displayImage(frame, distortion: renderState.distortion, alignment: renderState.alignment),
             in: cameraPreviewWidthFitRect(aspectRatio: renderState.targetAspectRatio, in: layout)
         )
         if let unit = renderState.viewport?.wideRect, let wideFrame = renderState.wideFrame {
