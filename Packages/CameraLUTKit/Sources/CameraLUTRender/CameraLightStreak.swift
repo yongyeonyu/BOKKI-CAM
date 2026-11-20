@@ -26,15 +26,36 @@ public struct CameraLightTrailPlan: Equatable, Sendable {
     /// LIGHTTUNE1114: a pixel's light is divided by 1 + this x the light around it, so a ceiling light or a bright
     /// wall throws a trail that fades like a small lamp's instead of a solid white bar (Glow). 0 divides by 1.
     public var surroundEase: Double
+    /// LIGHT2_1120: 0 = the trail keeps the light's own colour, 1 = it is painted in `hue`. 0 draws exactly as before.
+    public var tint: Double
+    /// LIGHT2_1120: colour the trail is painted in when `tint` > 0, 0…1 round the colour wheel (0 = blue).
+    public var hue: Double
 
     public init(anglesDegrees: [Double], length: Double, threshold: Double, gain: Double,
-                surroundCut: Double = 0, surroundEase: Double = 0) {
+                surroundCut: Double = 0, surroundEase: Double = 0, tint: Double = 0, hue: Double = 0) {
         self.anglesDegrees = anglesDegrees
         self.length = length
         self.threshold = threshold
         self.gain = gain
         self.surroundCut = surroundCut
         self.surroundEase = surroundEase
+        self.tint = tint
+        self.hue = hue
+    }
+
+    /// The colour of a `hue` (0…1, 0 = blue, once round the wheel) at full saturation, its brightest channel 1.
+    public static func tintColor(hue: Double) -> (r: Double, g: Double, b: Double) {
+        let unit = hue.isFinite ? hue - hue.rounded(.down) : 0
+        let h = ((240 + unit * 360).truncatingRemainder(dividingBy: 360)) / 60
+        let x = 1 - abs(h.truncatingRemainder(dividingBy: 2) - 1)
+        switch Int(h) {
+        case 0: return (1, x, 0)
+        case 1: return (x, 1, 0)
+        case 2: return (0, 1, x)
+        case 3: return (0, x, 1)
+        case 4: return (x, 0, 1)
+        default: return (1, 0, x)
+        }
     }
 
     public static let endLevel = 0.05
@@ -65,14 +86,33 @@ public struct CameraLightStreak: Equatable, Sendable, Codable {
     public var length: Double
     /// Brightness of the trails, 0…1.
     public var intensity: Double
+    /// LIGHT2_1120: 0 = the trail keeps the light's own colour, 1 = it is painted in `hue`. Missing in stored values = 0.
+    public var tint: Double
+    /// LIGHT2_1120: colour of the paint, 0…1 round the colour wheel (0 = blue, the anamorphic streak). Missing = 0.
+    public var hue: Double
 
     public static let maximumLength = 1.5
+    public static let ranges: [String: ClosedRange<Double>] = [
+        "angleDegrees": 0...360, "length": 0...maximumLength, "intensity": 0...1, "tint": 0...1, "hue": 0...1
+    ]
     public static let `default` = CameraLightStreak(angleDegrees: 0, length: 0.5, intensity: 0.6)
 
-    public init(angleDegrees: Double, length: Double, intensity: Double) {
+    public init(angleDegrees: Double, length: Double, intensity: Double, tint: Double = 0, hue: Double = 0) {
         self.angleDegrees = angleDegrees
         self.length = length
         self.intensity = intensity
+        self.tint = tint
+        self.hue = hue
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Self.default
+        angleDegrees = try c.decodeIfPresent(Double.self, forKey: .angleDegrees) ?? d.angleDegrees
+        length = try c.decodeIfPresent(Double.self, forKey: .length) ?? d.length
+        intensity = try c.decodeIfPresent(Double.self, forKey: .intensity) ?? d.intensity
+        tint = try c.decodeIfPresent(Double.self, forKey: .tint) ?? 0
+        hue = try c.decodeIfPresent(Double.self, forKey: .hue) ?? 0
     }
 
     /// Values brought into range: the angle wrapped to 0..<360, the others held to their limits.
@@ -81,7 +121,9 @@ public struct CameraLightStreak: Equatable, Sendable, Codable {
         if angle < 0 { angle += 360 }
         return CameraLightStreak(angleDegrees: angle.isFinite ? angle : 0,
                                  length: length.isFinite ? min(max(length, 0), Self.maximumLength) : 0,
-                                 intensity: intensity.isFinite ? min(max(intensity, 0), 1) : 0)
+                                 intensity: intensity.isFinite ? min(max(intensity, 0), 1) : 0,
+                                 tint: tint.isFinite ? min(max(tint, 0), 1) : 0,
+                                 hue: hue.isFinite ? min(max(hue, 0), 1) : 0)
     }
 
     public var isEmpty: Bool { normalized.length <= 0.001 || normalized.intensity <= 0.001 }
@@ -159,7 +201,7 @@ public struct CameraLightStreak: Equatable, Sendable, Codable {
         guard let plan = trailPlan else { return image }
         return Self.render(image, canvas: canvas, anglesDegrees: plan.anglesDegrees, length: plan.length,
                            threshold: plan.threshold, gain: plan.gain, surroundCut: plan.surroundCut,
-                           surroundEase: plan.surroundEase)
+                           surroundEase: plan.surroundEase, tint: plan.tint, hue: plan.hue)
     }
 
     /// What is drawn, as numbers; nil when nothing is. The video renderer draws from the same plan.
@@ -171,13 +213,14 @@ public struct CameraLightStreak: Equatable, Sendable, Codable {
         // flooding the picture.
         return CameraLightTrailPlan(anglesDegrees: [value.angleDegrees], length: value.length, threshold: 0.55,
                                     gain: value.intensity * 2.4 * sqrt(max(value.length, 0.02) / 0.4),
-                                    surroundEase: 16)
+                                    surroundEase: 16, tint: value.tint, hue: value.hue)
     }
 
     /// Trails of `length` (fraction of the short side) from lights above `threshold`, one set per angle, laid over
     /// the picture. `gain` is for a light 1.2 % of the short side wide. Shared with `CameraStarlight`.
     static func render(_ image: CIImage, canvas: CGRect, anglesDegrees: [Double], length: Double,
-                       threshold: Double, gain: Double, surroundCut: Double = 0, surroundEase: Double = 0) -> CIImage {
+                       threshold: Double, gain: Double, surroundCut: Double = 0, surroundEase: Double = 0,
+                       tint: Double = 0, hue: Double = 0) -> CIImage {
         guard !anglesDegrees.isEmpty, !canvas.isInfinite, !canvas.isNull, canvas.width > 1, canvas.height > 1,
               let lightsKernel, let passKernel, let layKernel else { return image }
         let short = Double(min(canvas.width, canvas.height))
@@ -227,6 +270,24 @@ public struct CameraLightStreak: Equatable, Sendable, Codable {
             .applyingGaussianBlur(sigma: max(1, short * scale * 0.0025))
             .transformed(by: toWorking.inverted())
             .cropped(to: canvas)
+        if tint > 0.0001, let tintKernel {
+            let paint = CameraLightTrailPlan.tintColor(hue: hue)
+            return tintKernel.apply(extent: canvas, arguments: [picture, full, gain / thickness, min(tint, 1),
+                                                                CIVector(x: paint.r, y: paint.g, z: paint.b)]) ?? image
+        }
         return layKernel.apply(extent: canvas, arguments: [picture, full, gain / thickness]) ?? image
     }
+
+    // As `layKernel`, with the trail's colour moved towards `paint` (same brightness, by the brightest channel).
+    private static let tintKernel = try? CIColorKernel(source: """
+    kernel vec4 bokkiStreakLayTint(__sample s, __sample t, float gain, float tint, vec3 paint) {
+      vec3 light = max(t.rgb, 0.0) * gain;
+      float m = max(light.r, max(light.g, light.b));
+      light = light / (1.0 + m);
+      float k = m / (1.0 + m);
+      light = mix(light, paint * k, tint);
+      vec3 base = clamp(s.rgb, 0.0, 1.0);
+      return vec4(1.0 - (1.0 - base) * (1.0 - light), s.a);
+    }
+    """)
 }
