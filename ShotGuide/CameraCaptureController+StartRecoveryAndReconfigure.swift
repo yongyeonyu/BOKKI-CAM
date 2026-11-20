@@ -1204,7 +1204,7 @@ extension CameraCaptureController {
                 "mode": (requestedSettings ?? settings).mode.rawValue, "source": source,
                 "reason": "storage_low", "free_bytes": String(freeBytes ?? -1), "audit": "STORAGE1114"
             ])
-            publishDiagnosticsStatus(RecordingStoragePolicy.refuseStartNotice, seconds: RecordingStoragePolicy.noticeSeconds)   // STORAGE1114: 5 s
+            lastError = RecordingStoragePolicy.refuseStartNotice   // an alert with OK (owner decision 11/14)
             rejectCapture(for: (requestedSettings ?? settings).mode, reason: "storage_low")
             if requestedSettings != nil { isQuickTake = false }
             return

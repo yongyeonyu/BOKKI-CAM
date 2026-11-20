@@ -44,10 +44,6 @@ final class RemainFixesTests: XCTestCase {
         XCTAssertTrue(RecordingStoragePolicy.photoBytes < RecordingStoragePolicy.startBytes)
     }
 
-    func testREMAIN1120StorageNoticeStaysFiveSeconds() {
-        XCTAssertEqual(RecordingStoragePolicy.noticeSeconds, 5.0)
-    }
-
     func testREMAIN1120A5B2QuickTakeAlwaysRestoresThePhotoGraph() {
         XCTAssertTrue(QuickTakePreviewRestorePolicy.restores(requested: false, isQuickTake: true))
         XCTAssertTrue(QuickTakePreviewRestorePolicy.restores(requested: true, isQuickTake: false))

@@ -793,7 +793,7 @@ extension CameraCaptureController {
             CameraDiagnostics.shared.record("photo_rejected_storage_low", fields: [
                 "mode": settings.mode.rawValue, "free_bytes": String(photoFreeBytes ?? -1), "audit": "REMAIN1120"
             ])
-            publishDiagnosticsStatus(RecordingStoragePolicy.refusePhotoNotice, seconds: RecordingStoragePolicy.noticeSeconds)
+            lastError = RecordingStoragePolicy.refusePhotoNotice   // same alert with OK as the recording notices
             rejectCapture(for: settings.mode, reason: "storage_low")
             return
         }
