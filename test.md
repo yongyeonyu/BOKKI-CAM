@@ -274,6 +274,15 @@ Multi Photo·Merge
 - 구현: `ShotGuide/PurchaseStore.swift`(상품 `com.taption.shotguide.unlock` 비소모성, 체험 시작일·시계 하한은 Keychain), `PaywallView.swift`, 설정 About 시트의 Purchase 섹션(상태·가격·Restore Purchases·환불 안내), `ShotGuideApp` 게이트, 로컬 `ShotGuide/Products.storekit`(9.99, 스킴 연결). 순수 로직 `Packages/CameraContracts/.../AccessPolicy.swift`(+테스트 5건 통과).
 - 대기: 상품 ID·가격 확정과 App Store Connect 등록(참고 앱 Encoder의 $9.99 평생 해제를 따랐음), 실기기에서 `-ShotGuideAccess notStarted|trial|expired|unlocked`(Debug)로 화면 확인, Sandbox/StoreKit로 구매·복원·환불 확인, 체험 만료 시 녹화 중이던 촬영 처리, 잠금화면 캡처 확장(ShotGuideCaptureExtension)·Controls 위젯은 아직 잠기지 않음.
 
+### 2-7. REMAIN1120 (11/20 코드 완료, iPhone 11 Pro만 확인함 [18 미확인])
+- 확인함(iPhone 11 Pro): 단위 테스트 ShotGuideTests 915 통과 후 실패 4건(옛 버블 범위 값 2, 시작 인자가 덮어쓴 구매 테스트 2)을 고쳐 해당 클래스 292/0. 첫 화면 `notStarted|trial|expired|unlocked` 4상태 화면(스크린샷 `/Volumes/BOKKICamWork/tmp/REMAIN1120/shots`는 임시). 만료 화면에서 가격은 이 빌드에 StoreKit 상품이 없어 "Unlock"만 보임.
+- 기기 미확인(코드·정책 단위 테스트만): PAY1120 만료 중 녹화 유지와 잠금화면 카메라·Controls 위젯 차단(확장이 `appContext`를 읽는지, 정지 직후 250 ms 안 재시작 틈, 사진·Multi Photo·인터벌은 보호 없음, 시계를 돌리면 잠금화면이 열릴 수 있음). 구매·복원·환불 Sandbox 확인.
+- 기기 미확인(PAIDQA1120 11/20 수정): A4(복사 실패 알림·다음 실행 복구), A5, A6(사진 셔터 용량 검사, 200 MB는 추정값), B2, B3(중단 표시), B4·E7(인터벌 성공 횟수·연속 3회 실패 종료·카운트다운 정지), C5, C6, D5, 백그라운드 GPU 검사(호출부가 false를 받을 때 Core Image 대체 여부 미확인), E8, PostHog reason 1 제외(`multi_photo_service_...` 이벤트의 `reason` 키 이름은 확인 안 함).
+- 결정 기록: 용량 부족 안내 두 가지(녹화 시작 거부·용량으로 멈춤)를 확인 알림에서 위 5초 알림띠로 옮김(11/14 결정이 알림이었다면 되돌림). G5-15는 HDR만 바꾸면 고른 포맷 유지, 없으면 가장 가까운 포맷(알림 문구 없음). WRITERCOLOR1112 테스트는 더 이상 사진 앱에 저장하지 않음(이미 저장된 빨간 테스트 영상은 사용자가 사진 앱에서 직접 삭제). WIDEBIG1112는 Merge 숨김으로 해결. HZFULL1117은 현재 동작 유지.
+- LIGHT1120: CameraLUTKit에 빛샘·햇살·렌즈 플레어·보케·프리즘·먼지·날짜 도장·글로우·안개·글리터와 Trails·Stars `tint`·`hue`(8973e51). 앱 영상 Metal 경로도 `tint`·`hue`를 그리도록 함(기기 영상 육안 미확인, 이 앱은 새 필드를 아직 노출하지 않음). 실제 사진 튜닝·48MP 실측 없음.
+- UWGDC1120: 0.5x 초광각 보정 켬/끔을 센서 메뉴로 옮김, INTERVAL1120: 인터벌 셔터 빨강+정지 네모(둘 다 사용자 확인). iPhone 11 GDC 켬/끔 4장 프로브는 이번 실행에서 "done"으로 끝났으나 네 변형의 화각 값이 모두 105.2로 같아 켬/끔 차이가 값으로 보이지 않음(11/20 이전 실행에서는 켬 106.3·끔 107.8, 그때는 "Cannot Record") — 원인 미확인.
+- 크롭 음영: 11/20 iPhone 11에서 9:16·4:3 촬영은 돌렸으나 저장본과 음영 박스를 비교하지 않음(native-capture 파일 크기만 확인). 가로 나머지·Horizon·영상 미확인.
+
 ### 2-5. 다른 기종 필요(보유 기기 없음)
 
 - [ ] QAREL1114 TWOLENS1114: 실제 2렌즈 기종에서 Multi Photo·Merge 확인(기기 없음, 11 Pro에서 `-ShotGuideUITestHideTelephoto`로만 확인). 두 칸 배치에서 광각 칸이 납작하게 잘림. Merge·합성 레이아웃 메뉴가 2렌즈에서 맞는지.
@@ -519,12 +528,7 @@ LUT 이름(LUTNOCN1031)
 - [ ] PRINT1111·NIGHT1111: 이름 Naples·Tromso는 사용자 확인 전.
 
 촬영·화면 동작
-- [ ] CODEREV1107 G5-15: 1080p30을 고른 뒤 HDR을 켜면 해상도·fps가 최대로 바뀜(의도 여부 사용자 확인).
-- [ ] HZFULL1117: Leveling Full의 16:9에서 해상도 손실(1080p → 940×528)을 받아들일지.
-- [ ] WIDEBIG1112: Merge를 켜면 그 촬영의 기존 3렌즈 합성 대신 이 합성본이 만들어짐(합성 자리 1개): 둘 다 필요한지 사용자 결정.
 - [ ] GRIDHIER1111: 맨 위 `Off`와 `Turn built-in grid off` 합치기는 제안만 했습니다.
-- [ ] STORAGE1114: 용량 부족 안내가 2초 알림뿐인 점, 더 오래 보일지 결정.
-- [ ] WRITERCOLOR1112: 단위 테스트 `testRESOPT1002TwoSensorLUTAndPiPBenchmark`의 테스트 영상(빨간 화면)이 사진 앱에 저장됨, 지울지 사용자 결정.
 - [ ] 호라이즌 비동기화 H5, 세그먼트 교체 H10 (ver/S2-HWPATH.md:16-17,70,78)
 - [ ] dualCapture 선두 검정 처리안 (test.md:1179)
 - [ ] 런타임 오류 복구가 Photo/후면 전환·Horizon 해제·멀티캠 미지원 폴백을 설정에 영구 저장함: 세션 한정으로 바꿀지. serious부터 안정화 단계를 낮추는 것이 CRITFL1005와 맞는지 (docs/review-2026-11-01/EDGE1101.md:92,234,236)
