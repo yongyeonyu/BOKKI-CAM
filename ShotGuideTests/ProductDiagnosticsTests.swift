@@ -102,6 +102,7 @@ final class ProductDiagnosticsTests: XCTestCase {
                                           userInfo: [NSLocalizedDescriptionKey: "IMG_0001.MOV failed"]),
                            event: "posthog1116_test_save", fields: ["codec": "hevc", "filename": "IMG_0001.MOV"])
         diagnostics.record("posthog1116_session_start_timeout", fields: ["resolution": "4k"])
+        ProductDiagnostics.drainForTests()
         // Other parts of the app may record at the same time; look only at this test's events.
         let mine = sink.logs.filter { $0.1.hasPrefix("posthog1116") }
         XCTAssertEqual(mine.map(\.1), ["posthog1116_test_save", "posthog1116_session_start_timeout"])
@@ -113,5 +114,26 @@ final class ProductDiagnosticsTests: XCTestCase {
         XCTAssertNil(errorLog["error_description"])
         XCTAssertNotNil(errorLog["device_model"])
         XCTAssertFalse(errorLog.values.contains { $0.contains("IMG_0001") })
+    }
+
+    // E8: reports are handled off the calling thread but still arrive in order; a background interruption
+    // (reason 1) is not sent, other reasons are.
+    func testReportsArriveInOrderAndBackgroundInterruptionIsNotSent() {
+        let sink = RecordingSink()
+        ProductDiagnostics.startForTests(sink: sink)
+        ProductDiagnostics.report(event: "e8_first_timeout", fields: [:], isError: false)
+        ProductDiagnostics.report(event: "capture_session_interrupted", fields: ["reason": "1"], isError: false)
+        ProductDiagnostics.report(event: "multi_photo_service_capture_session_interrupted",
+                                  fields: ["reason": "1"], isError: false)
+        ProductDiagnostics.report(event: "capture_session_interrupted", fields: ["reason": "2"], isError: false)
+        ProductDiagnostics.report(event: "multi_photo_service_capture_session_interrupted",
+                                  fields: ["reason": "3"], isError: false)
+        ProductDiagnostics.report(event: "e8_last_failed", fields: [:], isError: false)
+        ProductDiagnostics.drainForTests()
+        let mine = sink.logs.filter { $0.1.hasPrefix("e8_") || $0.1.contains("capture_session_interrupted") }
+        XCTAssertEqual(mine.map(\.1), ["e8_first_timeout", "capture_session_interrupted",
+                                       "multi_photo_service_capture_session_interrupted", "e8_last_failed"])
+        XCTAssertEqual(mine[1].2["reason"], "2")
+        XCTAssertEqual(mine[2].2["reason"], "3")
     }
 }

@@ -17,6 +17,17 @@ public enum AccessState: Equatable, Sendable {
         case .unknown, .notStarted, .expired: false
         }
     }
+
+    /// The moment the Lock Screen capture extension must stop opening its camera: nothing for a state that does not allow use,
+    /// the trial's end for a trial, never for an unlock. The extension has no keychain or StoreKit state of its own, so the
+    /// app hands it this date through the camera intent's app context (see `ShotGuideCameraContext.accessAllowedUntil`).
+    public var lockScreenDeadline: Date? {
+        switch self {
+        case .unlocked: .distantFuture
+        case .trial(let end): end
+        case .unknown, .notStarted, .expired: nil
+        }
+    }
 }
 
 public enum AccessPolicy {
@@ -29,6 +40,16 @@ public enum AccessPolicy {
         guard let start = trialStartedAt else { return .notStarted }
         let end = start.addingTimeInterval(trialLength)
         return max(now, start) < end ? .trial(endsAt: end) : .expired
+    }
+}
+
+extension AccessPolicy {
+    /// Whether the camera screen may stay up. A take that is running when the trial ends (or a purchase is refunded) is never
+    /// cut: it is saved to its end and only then does the lock appear, so only the next start is blocked.
+    /// `.unknown` is the launch state before the App Store has answered and never holds anything.
+    public static func keepsCameraOpen(_ access: AccessState, captureRunning: Bool) -> Bool {
+        if access.allowsUse { return true }
+        return access != .unknown && captureRunning
     }
 }
 

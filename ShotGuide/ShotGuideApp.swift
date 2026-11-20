@@ -108,7 +108,7 @@ struct ShotGuideApp: App {
             Group {
                 if purchases.access == .unknown {
                     Color.black.ignoresSafeArea()
-                } else if !purchases.allowsUse {
+                } else if !purchases.keepsCameraOpen {
                     PaywallView(store: purchases)
                 } else if presentsCamera, let guideEditor {
                     guideEditor
@@ -121,7 +121,7 @@ struct ShotGuideApp: App {
             .task { await purchases.load() }
             // The camera is built only while use is allowed, so a locked app never starts a session; when the trial
             // ends it is released and the purchase screen takes its place.
-            .onChange(of: purchases.allowsUse, initial: true) { _, allowed in
+            .onChange(of: purchases.keepsCameraOpen, initial: true) { _, allowed in
                 if allowed {
                     if scenePhase == .active {
                         if guideEditor == nil { guideEditor = GuideEditorView() }
@@ -137,7 +137,7 @@ struct ShotGuideApp: App {
                     CaptureIdleScheduler.cancelCurrentWork()
                     CaptureIdleScheduler.resumePriorityWhenActive()
                     BackgroundCompositionCoordinator.resumeForegroundOnlyWork()
-                    if purchases.allowsUse {
+                    if purchases.keepsCameraOpen {
                         if guideEditor == nil { guideEditor = GuideEditorView() }
                         presentsCamera = true
                     }

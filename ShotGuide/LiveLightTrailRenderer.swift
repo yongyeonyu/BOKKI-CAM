@@ -32,6 +32,8 @@ final class LiveLightTrailRenderer: @unchecked Sendable {
         var surroundCut: Float = 0
         var footprint: Float = 1
         var surroundEase: Float = 0
+        /// LIGHT2_1120: rgb = the colour a tinted trail is painted in, w = tint (0 draws the plain trail).
+        var paint = SIMD4<Float>.zero
     }
 
     /// Compiled once per process; a take should not pay for pipeline creation.
@@ -250,12 +252,17 @@ final class LiveLightTrailRenderer: @unchecked Sendable {
         u.threshold = Float(plan.threshold)
         u.surroundCut = Float(plan.surroundCut)
         u.surroundEase = Float(plan.surroundEase)
+        if plan.tint > 0.0001 {
+            let colour = CameraLightTrailPlan.tintColor(hue: plan.hue)
+            u.paint = SIMD4(Float(colour.r), Float(colour.g), Float(colour.b), Float(min(plan.tint, 1)))
+        }
         u.sourceTexel = SIMD2(1 / Float(frame.width), 1 / Float(frame.height))
         u.footprint = Float(frame.width) / Float(textures.width)
         return u
     }
 
     func render(source: CVPixelBuffer, destination: CVPixelBuffer) -> Bool {
+        guard GPUForegroundGate.allowsGPUWait else { return false }
         guard CVPixelBufferGetPixelFormatType(source) == CVPixelBufferGetPixelFormatType(destination),
               CVPixelBufferGetWidth(source) == CVPixelBufferGetWidth(destination),
               CVPixelBufferGetHeight(source) == CVPixelBufferGetHeight(destination),

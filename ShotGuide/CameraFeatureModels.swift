@@ -1641,8 +1641,29 @@ enum CaptureError: Error, LocalizedError, Sendable {
         case .cancelled: return "Capture cancelled."
         case .sessionStartTimedOut: return "The camera stopped responding and was restarted."
         case .endedBySystem(let savesToPhotos):
-            return savesToPhotos ? "Recording was ended by the system. The video is saved to Photos."
+            return savesToPhotos ? CaptureError.systemEndedSavingNotice
                 : "Recording was ended by the system. The video is kept in the app."
         }
     }
+
+    /// REMAIN1120 A4: shown when the alert appears, before the copy into Photos has run, so it must not claim it is done.
+    static let systemEndedSavingNotice = "Recording was ended by the system. The video is being saved to Photos."
+    /// REMAIN1120 A4: the copy into Photos failed (for example nearly full storage); the movie is kept for recovery.
+    static let systemEndedCopyFailedNotice = "The video could not be saved to Photos. It is kept in the app and saved when storage allows."
+}
+
+/// REMAIN1120 A5/B2: a Quick Take records 1080p video behind the Photo screen, so every way it ends must put the
+/// Photo graph back, and a failed restore after a saved take is not a failed recording.
+enum QuickTakePreviewRestorePolicy {
+    static let restoreFailedNotice = "Video saved. The camera is restarting."
+
+    static func restores(requested: Bool, isQuickTake: Bool) -> Bool { requested || isQuickTake }
+}
+
+/// REMAIN1120 B3: while the running camera is interrupted the preview is frozen, so the shutter is held and the
+/// existing top notice says why. A take in progress keeps its stop button.
+enum CaptureInterruptionPolicy {
+    static let notice = "Camera interrupted. It resumes automatically."
+
+    static func disablesShutter(isInterrupted: Bool, isRecording: Bool) -> Bool { isInterrupted && !isRecording }
 }

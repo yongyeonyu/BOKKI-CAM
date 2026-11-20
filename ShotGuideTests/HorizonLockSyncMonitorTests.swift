@@ -94,3 +94,46 @@ final class HorizonLockSyncMonitorTests: XCTestCase {
         XCTAssertNil(monitor.baseOffsetSeconds)
     }
 }
+
+/// REMAIN1120: interval tally (B4/E7), pool failure gate (D5), background GPU gate.
+final class RemainingFixesPolicyTests: XCTestCase {
+    func testIntervalTallyCountsSavesNotAttempts() {
+        var tally = PhotoIntervalTally()
+        XCTAssertFalse(tally.record(saved: true))
+        XCTAssertFalse(tally.record(saved: false))
+        XCTAssertFalse(tally.record(saved: true))
+        XCTAssertEqual(tally.savedShots, 2)
+    }
+
+    func testIntervalTallyEndsAfterRepeatedFailuresInARow() {
+        var tally = PhotoIntervalTally()
+        XCTAssertFalse(tally.record(saved: false))
+        XCTAssertFalse(tally.record(saved: false))
+        XCTAssertFalse(tally.record(saved: true), "a save resets the run")
+        XCTAssertFalse(tally.record(saved: false))
+        XCTAssertFalse(tally.record(saved: false))
+        XCTAssertTrue(tally.record(saved: false))
+        XCTAssertEqual(tally.savedShots, 1)
+    }
+
+    func testPoolFailureGateStopsRetryingAndLogsOnce() {
+        var gate = PixelBufferPoolFailureGate()
+        var logged = 0
+        for _ in 0..<PixelBufferPoolFailureGate.attemptLimit {
+            XCTAssertFalse(gate.isBlocked("a"))
+            if gate.recordFailure("a") { logged += 1 }
+        }
+        XCTAssertEqual(logged, 1)
+        XCTAssertTrue(gate.isBlocked("a"))
+        XCTAssertFalse(gate.isBlocked("b"), "another format starts over")
+        gate.recordSuccess()
+        XCTAssertFalse(gate.isBlocked("a"))
+    }
+
+    func testBackgroundGateBlocksGPUWait() {
+        GPUForegroundGate.setForeground(false)
+        XCTAssertFalse(GPUForegroundGate.allowsGPUWait)
+        GPUForegroundGate.setForeground(true)
+        XCTAssertTrue(GPUForegroundGate.allowsGPUWait)
+    }
+}

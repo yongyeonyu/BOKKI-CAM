@@ -157,6 +157,7 @@ extension GuideEditorView {
             recentResult: camera.recentResult,
             // The shutter stays live during interval photos so it can stop them.
             isCaptureDisabled: !camera.isPhotoIntervalRunning && (camera.accessState != .ready
+                || CaptureInterruptionPolicy.disablesShutter(isInterrupted: camera.isSessionInterrupted, isRecording: camera.isRecording)
                 || camera.activeCaptureGraph == .none
                 || (camera.isBusy && !camera.acceptsRecordingControl)
                 || camera.isModeTransitioning

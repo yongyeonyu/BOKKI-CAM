@@ -77,6 +77,21 @@ struct PhotoIntervalLoopState {
     fileprivate var task: Task<Void, Never>?
     /// True while the loop itself presses the shutter, so that press is not taken as "stop".
     fileprivate var bypass = false
+    /// B4/E7: shots that were saved, and failures in a row; a failed shot does not count as a shot.
+    fileprivate var tally = PhotoIntervalTally()
+}
+
+/// B4/E7: counts saved interval shots (not attempts) and ends the loop after repeated failures.
+struct PhotoIntervalTally: Equatable {
+    static let failureLimit = 3
+    private(set) var savedShots = 0
+    private(set) var consecutiveFailures = 0
+    /// Returns true when this failure reaches the limit and the loop must end.
+    mutating func record(saved: Bool) -> Bool {
+        if saved { savedShots += 1; consecutiveFailures = 0; return false }
+        consecutiveFailures += 1
+        return consecutiveFailures >= Self.failureLimit
+    }
 }
 
 extension CameraCaptureController {
@@ -677,29 +692,39 @@ extension CameraCaptureController {
         let seconds = settings.photoIntervalSeconds
         guard seconds > 0, photoIntervalLoop.task == nil else { return }
         isPhotoIntervalRunning = true
+        photoIntervalLoop.tally = PhotoIntervalTally()
         publishDiagnosticsStatus("Interval photos every \(Int(seconds.rounded())) s. Press the shutter to stop.")
         CameraDiagnostics.shared.record("photo_interval_started", fields: [
             "interval_seconds": String(seconds), "source": source
         ])
         photoIntervalLoop.task = Task { [weak self] in
-            var shots = 0
             while !Task.isCancelled {
                 guard let self else { return }
                 if settings.mode != .photo || settings.photoIntervalSeconds <= 0 {
-                    finishPhotoInterval(shots: shots, reason: "settings_changed")
+                    finishPhotoInterval(shots: photoIntervalLoop.tally.savedShots, reason: "settings_changed")
                     return
                 }
                 if accessState == .ready, !isBusy, !isModeTransitioning {
                     photoIntervalLoop.bypass = true
                     capture(source: "photo_interval")
                     photoIntervalLoop.bypass = false
-                    shots += 1
                 }
                 let wait = max(1, settings.photoIntervalSeconds)
                 try? await Task.sleep(for: .seconds(wait))
             }
-            await self?.finishPhotoInterval(shots: shots, reason: "stopped")
+            if let self { finishPhotoInterval(shots: photoIntervalLoop.tally.savedShots, reason: "stopped") }
         }
+    }
+
+    /// B4/E7: a still finished (saved or failed) while the interval runs. Counts saves only; repeated
+    /// failures end the loop.
+    fileprivate func notePhotoIntervalOutcome(saved: Bool) {
+        guard isPhotoIntervalRunning, photoIntervalLoop.task != nil else { return }
+        guard photoIntervalLoop.tally.record(saved: saved) else { return }
+        let shots = photoIntervalLoop.tally.savedShots
+        photoIntervalLoop.task?.cancel()
+        finishPhotoInterval(shots: shots, reason: "repeated_failures")
+        publishDiagnosticsStatus("Interval photos stopped after repeated failures · \(shots) shots")
     }
 
     func stopPhotoInterval(reason: String) {
@@ -707,6 +732,13 @@ extension CameraCaptureController {
         photoIntervalLoop.task?.cancel()
         photoIntervalLoop.task = nil
         isPhotoIntervalRunning = false
+        // B4/E7: a shot that is only counting down is cancelled; one already exposed finishes by itself.
+        if countdown != nil, isBusy {
+            invalidateCaptureTask(resetBusy: true)
+            countdown = nil
+            captureOrientationState = nil
+            updateVideoRotation()
+        }
         CameraDiagnostics.shared.record("photo_interval_stopped", fields: ["reason": reason])
         publishDiagnosticsStatus("Interval photos stopped")
     }
@@ -753,6 +785,16 @@ extension CameraCaptureController {
     func capturePhoto(isMediaServicesResetRetry: Bool = false) {
         guard accessState == .ready, !isBusy, !isModeTransitioning else {
             rejectCapture(for: settings.mode, reason: "photo_gate_not_ready")
+            return
+        }
+        // REMAIN1120 A6: a full phone gets the low-storage notice instead of a raw write error.
+        let photoFreeBytes = recordingFreeBytes()
+        guard RecordingStoragePolicy.allowsPhoto(freeBytes: photoFreeBytes) else {
+            CameraDiagnostics.shared.record("photo_rejected_storage_low", fields: [
+                "mode": settings.mode.rawValue, "free_bytes": String(photoFreeBytes ?? -1), "audit": "REMAIN1120"
+            ])
+            publishDiagnosticsStatus(RecordingStoragePolicy.refusePhotoNotice, seconds: RecordingStoragePolicy.noticeSeconds)
+            rejectCapture(for: settings.mode, reason: "storage_low")
             return
         }
         recentVideoThumbnailTask?.cancel()
@@ -1031,6 +1073,7 @@ extension CameraCaptureController {
                     if result.savedToPhotos { publishDiagnosticsStatus("Photo saved") }
                 }
                 recordQualitySampleIfEnabled()
+                notePhotoIntervalOutcome(saved: true)
                 // PHSAVE1025: `saved` is the decisive field. When it is true the
                 // Photos commit ran *inside* the shutter window; when it is
                 // false the asset was staged only and committed later.
@@ -1063,11 +1106,13 @@ extension CameraCaptureController {
                     retryPhotoAfterMediaServicesReset()
                 } else {
                     publishDiagnosticsStatus("The camera restarted. The photo was not saved.")
+                    notePhotoIntervalOutcome(saved: false)
                 }
             } catch {
                 guard ownsResult() else { return }
                 setCaptureReliabilityFailure(for: settings.mode)
                 publishError(error)
+                notePhotoIntervalOutcome(saved: false)
             }
         })
     }

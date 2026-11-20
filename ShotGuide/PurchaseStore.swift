@@ -20,13 +20,21 @@ final class PurchaseStore {
     private(set) var busy = false
     var message: String?
 
+    /// New captures start only while this is true.
     var allowsUse: Bool { access.allowsUse }
+    /// A take was running when use ended (trial over, purchase refunded): the camera stays up until it is saved.
+    private(set) var holdingForCapture = false
+    /// The camera screen stays built while use is allowed or a running take is finishing; the lock replaces it after that.
+    var keepsCameraOpen: Bool { access.allowsUse || holdingForCapture }
 
     private var trialStartedAt: Date?
     private var unlocked = false
     private var didReadEntitlements = false
     private var updatesTask: Task<Void, Never>?
     private var expiryTask: Task<Void, Never>?
+    private var holdTask: Task<Void, Never>?
+    private var publishedDeadline: Date??
+    private let captureRunning: @MainActor () -> Bool
     private let trialStore: KeychainDateStore
     private let floor: TimeFloor
     private let clock: () -> Date
@@ -37,13 +45,17 @@ final class PurchaseStore {
 
     init(clock: @escaping () -> Date = Date.init,
          trialStore: KeychainDateStore = KeychainDateStore(account: "trialStart"),
-         floorStore: KeychainDateStore = KeychainDateStore(account: "clockFloor")) {
+         floorStore: KeychainDateStore = KeychainDateStore(account: "clockFloor"),
+         captureRunning: @escaping @MainActor () -> Bool = { CameraProcessingActivity.shared.isRecording },
+         honorsLaunchArguments: Bool = true) {
         self.clock = clock
+        self.captureRunning = captureRunning
         self.trialStore = trialStore
         self.floor = TimeFloor(load: { floorStore.load() }, save: { floorStore.save($0) })
         trialStartedAt = trialStore.load()
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
-        let arguments = ProcessInfo.processInfo.arguments
+        // Unit tests of the real clock logic pass false: the device test script itself runs with `-ShotGuideAccess unlocked`.
+        let arguments = honorsLaunchArguments ? ProcessInfo.processInfo.arguments : []
         if let index = arguments.firstIndex(of: "-ShotGuideAccess"), arguments.indices.contains(index + 1) {
             switch arguments[index + 1] {
             case "notStarted": forced = .notStarted
@@ -101,6 +113,20 @@ final class PurchaseStore {
         // at someone who already owns the unlock.
         if next == .notStarted || next == .expired, !didReadEntitlements { next = .unknown }
         if next != access { access = next }
+        // PAY1120: use ended while a take is running. Never lose the take: keep the camera up (isRecording stays true
+        // through finalizing and saving) and lock only when it is over. A new start is already refused (`allowsUse`).
+        let hold = !next.allowsUse && AccessPolicy.keepsCameraOpen(next, captureRunning: captureRunning())
+        if hold != holdingForCapture { holdingForCapture = hold }
+        holdTask?.cancel()
+        holdTask = nil
+        if hold {
+            holdTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                self?.recompute()
+            }
+        }
+        publishLockScreenAccess(next)
         expiryTask?.cancel()
         expiryTask = nil
         if case .trial(let end) = next {
@@ -110,6 +136,18 @@ final class PurchaseStore {
                 self?.recompute()
             }
         }
+    }
+
+    /// The Lock Screen capture extension (and the Controls button that opens it) cannot read this app's keychain or StoreKit
+    /// state and no app group is set up, so the app hands it the date until which capture is allowed through the camera
+    /// intent's app context. A trial ends by itself at its date; a refund or an expiry the extension has not heard of is
+    /// corrected the next time the app opens. `.unknown` publishes nothing (the previous value stays).
+    private func publishLockScreenAccess(_ state: AccessState) {
+        guard state != .unknown else { return }
+        let deadline = state.lockScreenDeadline
+        if let published = publishedDeadline, published == deadline { return }
+        publishedDeadline = .some(deadline)
+        Task { await ShotGuideCameraCaptureIntent.publishAccess(allowedUntil: deadline) }
     }
 
     private func listenForUpdates() {

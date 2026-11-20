@@ -19,6 +19,7 @@ struct LightTrailUniforms {
     float surroundCut; // how much of the light around a pixel is taken off it
     float footprint;   // source pixels under one working pixel, per axis
     float surroundEase; // the pixel's light is divided by 1 + this x the light around it
+    float4 paint;      // LIGHT2_1120: rgb = the colour a tinted trail is painted in (brightest channel 1), w = tint 0...1
 };
 
 struct LightTrailVaryings {
@@ -97,14 +98,24 @@ fragment float4 lightTrailFragmentPass(
     return float4(sum, 1.0);
 }
 
+// The compressed trail, then its colour moved towards the paint by the tint with the brightness (the brightest channel)
+// kept: the same formula as the photo's bokkiStreakLayTint. With no tint it is the plain trail, as before.
+static float3 lightTrailShaded(float3 light, constant LightTrailUniforms& u) {
+    float m = max(light.r, max(light.g, light.b));
+    float3 plain = light / (1.0 + m);
+    if (u.paint.w > 0.0001) {
+        plain = mix(plain, u.paint.rgb * (m / (1.0 + m)), u.paint.w);
+    }
+    return plain * u.peak;
+}
+
 // The frame with its trails. The trail is compressed by its brightest channel (x / (1 + x)), so a wide sign's trail
 // still fades along its length and keeps its colour, and is laid on as a screen, which never passes white.
 static float3 lightTrailLaid(float2 uv, constant LightTrailUniforms& u, texture2d<float, access::sample> luma,
                              texture2d<float, access::sample> chroma, texture2d<float, access::sample> trail) {
     float3 base = lightTrailRGB(luma.sample(lightTrailClamp, uv).r, chroma.sample(lightTrailClamp, uv).rg, u);
     float3 light = max(trail.sample(lightTrailClamp, uv).rgb, 0.0) * u.gain;
-    float m = max(light.r, max(light.g, light.b));
-    light = light / (1.0 + m) * u.peak;
+    light = lightTrailShaded(light, u);
     return 1.0 - (1.0 - base) * (1.0 - light);
 }
 
@@ -157,6 +168,5 @@ fragment float4 lightTrailFragmentDisplay(
     texture2d<float, access::sample> trail [[texture(0)]]
 ) {
     float3 light = max(trail.sample(lightTrailClamp, in.position.xy / u.targetSize).rgb, 0.0) * u.gain;
-    float m = max(light.r, max(light.g, light.b));
-    return float4(light / (1.0 + m) * u.peak, 1.0);
+    return float4(lightTrailShaded(light, u), 1.0);
 }

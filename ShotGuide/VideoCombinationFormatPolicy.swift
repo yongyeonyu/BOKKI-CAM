@@ -48,6 +48,22 @@ enum VideoCombinationFormatPolicy {
             || previous.hdrEnabled != updated.hdrEnabled)
     }
 
+    /// CODEREV1107 G5-15: the offered option closest to a chosen format: the nearest raster by pixel
+    /// count, then the nearest frame rate. Prefers the chosen aspect ratio.
+    static func nearestOption(
+        to resolution: CaptureVideoResolution, frameRate: Double, aspect: CameraAspectRatio,
+        in options: [DualCaptureVideoOption]
+    ) -> DualCaptureVideoOption? {
+        let native = options.filter { isNativeAspect(width: $0.width, height: $0.height, aspect: aspect) }
+        let pool = native.isEmpty ? options : native
+        let target = Int64(resolution.width) * Int64(resolution.height)
+        return pool.min {
+            let l = abs(Int64($0.width) * Int64($0.height) - target), r = abs(Int64($1.width) * Int64($1.height) - target)
+            if l != r { return l < r }
+            return abs($0.frameRate - frameRate) < abs($1.frameRate - frameRate)
+        }
+    }
+
     static func options(settings: ShotGuideCaptureSettings, capability: CaptureCapability) -> [DualCaptureVideoOption] {
         guard let deviceID = settings.lensID ?? capability.activeVideoDeviceID else { return [] }
         return collectOptions(settings: settings, formats: capability.formats, deviceID: deviceID)

@@ -139,4 +139,13 @@ final class DualCaptureStoragePolicyTests: XCTestCase {
         )?.to, .normal)
         XCTAssertEqual(controller.adaptationAction, .keepProfile)
     }
+
+    /// C6: quality-reducing states never rotate to a smaller segment profile (no re-encode merge).
+    func testQualityReducingStatesDoNotReplaceSegments() {
+        XCTAssertTrue(DualCaptureStoragePressureState.normal.replacesSegmentProfile)
+        XCTAssertTrue(DualCaptureStoragePressureState.bandwidthWarning.replacesSegmentProfile)
+        XCTAssertFalse(DualCaptureStoragePressureState.bitrateReduce.replacesSegmentProfile)
+        XCTAssertFalse(DualCaptureStoragePressureState.resolutionFPSReduce.replacesSegmentProfile)
+        XCTAssertFalse(DualCaptureStoragePressureState.emergencyDrop.replacesSegmentProfile)
+    }
 }

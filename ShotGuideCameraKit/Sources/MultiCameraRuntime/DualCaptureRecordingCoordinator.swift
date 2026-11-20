@@ -1914,6 +1914,12 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private func scheduleSegmentAdaptationLocked(
         for state: DualCaptureStoragePressureState
     ) {
+        // C6: no segment replacement (and no re-encode) for quality-reducing states.
+        guard state.replacesSegmentProfile else {
+            pendingSegmentState = nil
+            pendingSegmentSides.removeAll()
+            return
+        }
         let frontTarget = baseFrontSegmentProfile.map {
             DualCaptureSegmentProfilePlanner.profile(for: state, base: $0)
         }

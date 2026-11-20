@@ -2517,13 +2517,11 @@ final class CameraProcessingTests: XCTestCase {
         }
         XCTAssertNil(MediaTimelineSelection.latestIndex(sampleCount: times.count, at: .nan, timestamp: { times[$0] }))
     }
-    // RESOPT1002: Identical fixture and end-to-end save path before/after changes.
+    // RESOPT1002: Identical fixture before/after changes. WRITERCOLOR1112: this test writes to a temporary
+    // folder only and never saves to the Photos library (it used to leave a red test video there), so it
+    // runs the PiP + LUT export directly instead of the deferred queue's Photos save.
     func testRESOPT1002TwoSensorLUTAndPiPBenchmark() async throws {
-        let authorization = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        try XCTSkipUnless(authorization == .authorized || authorization == .limited, "Requires Photos access")
-        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                  appropriateFor: nil, create: true)
-        let root = support.appendingPathComponent("ShotGuide/RESOPT1002-\(UUID().uuidString)")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("RESOPT1002-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let sources = [root.appendingPathComponent("back.mov"), root.appendingPathComponent("front.mov")]
@@ -2536,24 +2534,20 @@ final class CameraProcessingTests: XCTestCase {
         let originalBytes = try sources.map { try Data(contentsOf: $0) }
         let items = try await CameraLUTLibrary().load()
         let lut = try XCTUnwrap(items.first { $0.id == "shotguide-maldives_vivid" })
+        let configuration = MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: .back,
+            pipRect: MultiCamPreviewNormalizedRect(x: 0.1, y: 0.1, width: 0.35, height: 0.35), pipMask: .circle)
         for iteration in 0..<4 {
-            let directory = root.appendingPathComponent("take-\(iteration)")
-            let job = DeferredCaptureJob(directory: directory, originalVideoURLs: sources, lutCube: lut.cube,
-                completesCompositionInForeground: true,
-                pipConfiguration: MultiCamPreviewConfiguration(mode: .pictureInPicture, mainPane: .back,
-                    pipRect: MultiCamPreviewNormalizedRect(x: 0.1, y: 0.1, width: 0.35, height: 0.35), pipMask: .circle))
-            try await DeferredCaptureProcessing.shared.enqueue(job)
             var row = CameraPerformanceProbe.environment()
             let began = ProcessInfo.processInfo.systemUptime
-            let result = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
+            let output = try await DualCapturePiPVideoProcessor(usesSoftwareRenderer: false).process(
+                frontURL: sources[1], backURL: sources[0], configuration: configuration,
+                finalMixAudioURL: nil, metadataSnapshot: nil, look: lut, lookIntensity: 1)
+            defer { try? FileManager.default.removeItem(at: output) }
             row["iteration"] = String(iteration)
             row["elapsed_ms"] = String((ProcessInfo.processInfo.systemUptime - began) * 1000)
             row["end_thermal"] = String(ProcessInfo.processInfo.thermalState.rawValue)
             row["end_peak_rss_bytes"] = CameraPerformanceProbe.environment()["peak_rss_bytes"]
-            XCTAssertEqual(result.urls.count, 1)
-            XCTAssertEqual(result.photoLibraryIdentifiers.count, 1)
-            XCTAssertEqual(PHAsset.fetchAssets(withLocalIdentifiers: result.photoLibraryIdentifiers, options: nil).count, 1)
-            let asset = AVURLAsset(url: try XCTUnwrap(result.urls.first))
+            let asset = AVURLAsset(url: output)
             let tracks = try await asset.loadTracks(withMediaType: .video)
             let duration = try await asset.load(.duration)
             XCTAssertEqual(tracks.count, 1)

@@ -39,4 +39,28 @@ final class AccessPolicyTests: XCTestCase {
         XCTAssertEqual(floor.advance(start), later, "a rolled-back clock still reads the later time")
         XCTAssertEqual(AccessPolicy.resolve(trialStartedAt: start, unlocked: false, now: floor.advance(start)), .expired)
     }
+
+    func testRunningTakeKeepsTheCameraOpenAfterExpiryButNotTheNextStart() {
+        XCTAssertTrue(AccessPolicy.keepsCameraOpen(.expired, captureRunning: true), "the take in progress is saved to its end")
+        XCTAssertTrue(AccessPolicy.keepsCameraOpen(.notStarted, captureRunning: true), "a refund or revoke mid-take is the same")
+        XCTAssertFalse(AccessPolicy.keepsCameraOpen(.expired, captureRunning: false), "once the take has ended the lock shows")
+        XCTAssertFalse(AccessPolicy.keepsCameraOpen(.notStarted, captureRunning: false))
+        XCTAssertFalse(AccessPolicy.keepsCameraOpen(.unknown, captureRunning: true), "launch state never holds a camera")
+        XCTAssertTrue(AccessPolicy.keepsCameraOpen(.unlocked, captureRunning: false))
+        XCTAssertTrue(AccessPolicy.keepsCameraOpen(.trial(endsAt: start), captureRunning: false))
+        // The take that crosses the trial's end: the same moment is expired for a new start and held for the running one.
+        let end = start.addingTimeInterval(7 * day)
+        let after = AccessPolicy.resolve(trialStartedAt: start, unlocked: false, now: end.addingTimeInterval(30))
+        XCTAssertFalse(after.allowsUse)
+        XCTAssertTrue(AccessPolicy.keepsCameraOpen(after, captureRunning: true))
+    }
+
+    func testLockScreenDeadline() {
+        let end = start.addingTimeInterval(7 * day)
+        XCTAssertEqual(AccessState.trial(endsAt: end).lockScreenDeadline, end)
+        XCTAssertEqual(AccessState.unlocked.lockScreenDeadline, .distantFuture)
+        XCTAssertNil(AccessState.notStarted.lockScreenDeadline)
+        XCTAssertNil(AccessState.expired.lockScreenDeadline)
+        XCTAssertNil(AccessState.unknown.lockScreenDeadline)
+    }
 }

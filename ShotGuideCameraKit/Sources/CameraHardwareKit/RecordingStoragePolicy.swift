@@ -26,6 +26,18 @@ public enum RecordingStoragePolicy {
     public static let refuseStartNotice = "Not enough storage to record. Free up space and try again."
     public static let stoppedNotice = "Storage is almost full. Recording stopped and saved."
 
+    /// REMAIN1120 A6: room for one still (a ProRAW file is about 75 MB) plus its staging copy and the Photos copy.
+    public static let photoBytes: Int64 = 200_000_000
+    public static let refusePhotoNotice = "Not enough storage to take a photo. Free up space and try again."
+    /// How long the low-storage notice stays on screen (STORAGE1114 decision: 5 s, was 2 s).
+    public static let noticeSeconds = 5.0
+
+    /// A photo is not taken when the reading says there is not room for it. An unreadable reading never blocks.
+    public static func allowsPhoto(freeBytes: Int64?) -> Bool {
+        guard let freeBytes, freeBytes > 0 else { return true }
+        return freeBytes >= photoBytes
+    }
+
     public static func decision(freeBytes: Int64?, isRecording: Bool) -> Decision {
         guard let freeBytes, freeBytes > 0 else { return .proceed }
         if isRecording { return freeBytes < stopBytes ? .stopAndSave : .proceed }

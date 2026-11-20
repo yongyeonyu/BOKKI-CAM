@@ -1304,6 +1304,7 @@ extension CameraCaptureController {
 
     func suspendForBackground() {
         captureEngineV2Stop()  // ENGV2HOOK01
+        isSessionInterrupted = false   // REMAIN1120 B3: the camera restarts from scratch on return
         stopPhotoInterval(reason: "background")
         // OMNMX1015A: iCloud itself owns the transfer; optional progress polling
         // must not keep running after the camera leaves the foreground.

@@ -10,6 +10,8 @@ import DeviceHealthKit
 import CoreVideo
 import Foundation
 import Metal
+import UIKit
+import os
 import MetalPerformanceShaders
 import simd
 
@@ -565,6 +567,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     /// LUTFACE1102: the correction scales with `faceColors`; nil corrects at full weight.
     func render(source: CVPixelBuffer, destination: CVPixelBuffer, placement: Placement = Placement(), faces: [CGRect],
                 faceColors: CameraLUTFaceColors? = nil) -> Bool {
+        guard GPUForegroundGate.allowsGPUWait else { return false }
         guard CVPixelBufferGetPixelFormatType(source) == CVPixelBufferGetPixelFormatType(destination),
               let plan = Self.plan(for: CVPixelBufferGetPixelFormatType(source)),
               let matrix = Self.matrixCoefficients(of: source) else { return false }
@@ -905,6 +908,7 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
     private var unlit = 0
     private var pool: CVPixelBufferPool?
     private var poolSignature: String?
+    private var poolFailureGate = PixelBufferPoolFailureGate()
     private var format: CMVideoFormatDescription?
 
     private let hud: LiveHUDFrameRenderer?
@@ -1024,11 +1028,19 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
         if poolSignature != signature {
             pool = nil
             var created: CVPixelBufferPool?
+            // D5: a pool that cannot be made is retried a few times, not on every frame.
+            if poolFailureGate.isBlocked(signature) { return nil }
             guard CVPixelBufferPoolCreate(
                 kCFAllocatorDefault, [kCVPixelBufferPoolMinimumBufferCountKey as String: hud == nil ? 4 : 6] as CFDictionary,
                 [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat, kCVPixelBufferWidthKey as String: width,
                  kCVPixelBufferHeightKey as String: height, kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary,
-                &created) == kCVReturnSuccess else { return nil }
+                &created) == kCVReturnSuccess else {
+                if poolFailureGate.recordFailure(signature) {
+                    CameraDiagnostics.shared.record("live_lut_pool_creation_gave_up", fields: ["signature": signature])
+                }
+                return nil
+            }
+            poolFailureGate.recordSuccess()
             pool = created
             poolSignature = signature
             format = nil
@@ -1120,6 +1132,7 @@ final class LiveHUDFrameRenderer: @unchecked Sendable {
 
     /// Draws the overlay over `buffer` in place, only inside the overlay's own extent.
     func blend(onto buffer: CVPixelBuffer, presentationTime: CMTime) -> Bool {
+        guard GPUForegroundGate.allowsGPUWait else { return false }
         let frame = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
         guard let overlay = overlay(frame: frame, presentationTime: presentationTime) else { return false }
         let area = overlay.extent.intersection(CGRect(origin: .zero, size: frame)).integral
@@ -1136,4 +1149,54 @@ final class LiveHUDFrameRenderer: @unchecked Sendable {
             return false
         }
     }
+}
+
+
+/// D5: bounds the retries of a source-format pixel buffer pool that cannot be created, so a failing
+/// format is not tried again on every frame. Remembers one signature; a different one starts over.
+struct PixelBufferPoolFailureGate: Equatable {
+    static let attemptLimit = 3
+    private var signature: String?
+    private var failures = 0
+
+    func isBlocked(_ signature: String) -> Bool {
+        self.signature == signature && failures >= Self.attemptLimit
+    }
+
+    /// Returns true exactly once, when this failure reaches the limit (the caller logs then).
+    mutating func recordFailure(_ signature: String) -> Bool {
+        if self.signature != signature { self.signature = signature; failures = 0 }
+        failures += 1
+        return failures == Self.attemptLimit
+    }
+
+    mutating func recordSuccess() { signature = nil; failures = 0 }
+}
+
+
+/// D open item: the GPU `waitUntilCompleted` paths must not run once the app is in the background (iOS
+/// rejects the work and the wait only stalls the capture queue). A frame that arrives then is dropped.
+/// Thread-safe flag fed by the app lifecycle notifications; true until the app has entered the background.
+enum GPUForegroundGate {
+    private static let foreground = OSAllocatedUnfairLock(initialState: true)
+    private static let observers: [NSObjectProtocol] = {
+        let center = NotificationCenter.default
+        return [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { _ in
+                foreground.withLock { $0 = false }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in
+                foreground.withLock { $0 = true }
+            }
+        ]
+    }()
+
+    /// False once the app is in the background; the caller returns without committing GPU work.
+    static var allowsGPUWait: Bool {
+        _ = observers
+        return foreground.withLock { $0 }
+    }
+
+    /// For tests.
+    static func setForeground(_ value: Bool) { _ = observers; foreground.withLock { $0 = value } }
 }

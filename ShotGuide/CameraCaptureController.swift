@@ -176,6 +176,8 @@ final class CameraCaptureController {
     }
     var isRecordingPaused = false
     var isQuickTake = false
+    /// REMAIN1120 B3: the running camera session was interrupted (a call, another app) and has not resumed.
+    var isSessionInterrupted = false
     var recordingDuration: TimeInterval = 0
     /// UXOPT03: 표시 시간은 틱 누적이 아니라 시계에서 계산한다.
     /// 타이머 주기는 표시 갱신 주기일 뿐이며, 틱이 유실되어도 값이 뒤처지지 않는다.

@@ -239,11 +239,11 @@ extension CameraCaptureController {
 
     /// NOTICE1030: every short user-facing status (hot device, AirPods, saved, failed, background
     /// work) uses this one top-centre pill: it shows for 2 seconds, then fades out.
-    func publishDiagnosticsStatus(_ message: String) {
+    func publishDiagnosticsStatus(_ message: String, seconds: Double = 2) {
         diagnosticsExportStatus = message
         let token = userNotices.nextStatusToken()
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(seconds))
             guard let self, userNotices.isCurrentStatusToken(token) else { return }
             diagnosticsExportStatus = nil
         }
@@ -261,11 +261,13 @@ extension CameraCaptureController {
     }
 
     func updateSystemCameraContext() {
-        let context = ShotGuideCameraContext(
-            cameraPosition: settings.position.rawValue,
-            mode: settings.mode.rawValue
-        )
+        let position = settings.position.rawValue
+        let mode = settings.mode.rawValue
         Task {
+            // PAY1120: keep the access date the purchase store published; only position and mode change here.
+            var context = (try? await ShotGuideCameraCaptureIntent.appContext) ?? .default
+            context.cameraPosition = position
+            context.mode = mode
             try? await ShotGuideCameraCaptureIntent.updateAppContext(context)
         }
     }
@@ -302,6 +304,9 @@ extension CameraCaptureController {
                         session: notification.object as? AVCaptureSession
                     )
                     guard let self, isCurrent, self.isLifecycleActive else { return }
+                    // REMAIN1120 B3: say so and hold the shutter while the camera is stopped.
+                    self.isSessionInterrupted = true
+                    self.publishDiagnosticsStatus(CaptureInterruptionPolicy.notice, seconds: 3600)
                     if self.isRecording {
                         CameraDiagnostics.shared.record("recording_interruption_finalize_requested", fields: [
                             "mode": self.settings.mode.rawValue,
@@ -334,6 +339,10 @@ extension CameraCaptureController {
                         session: notification.object as? AVCaptureSession
                     )
                     self.stopStrayCaptureSession(notification.object, trigger: "interruption_ended")
+                    if self.isSessionInterrupted, self.isCurrentSession(notification.object) {
+                        self.isSessionInterrupted = false
+                        if self.diagnosticsExportStatus == CaptureInterruptionPolicy.notice { self.diagnosticsExportStatus = nil }
+                    }
                     guard self.isLifecycleActive else { return }
                     if self.recordingFinalizeTask != nil {
                         self.interruptionRecoveryPending = true

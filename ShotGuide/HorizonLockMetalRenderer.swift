@@ -108,6 +108,7 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         translationX: Double = 0,
         translationY: Double = 0
     ) -> Bool {
+        guard GPUForegroundGate.allowsGPUWait else { return false }
         guard let sourceTextures = textures(from: source) else {
             lastFallbackReason = .unsupportedSourceFormat
             return false

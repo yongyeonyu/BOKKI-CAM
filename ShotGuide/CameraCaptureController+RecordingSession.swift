@@ -115,10 +115,13 @@ extension CameraCaptureController {
 
     @discardableResult
     func stopRecording(
-        restorePreviewSettings: Bool = false,
+        restorePreviewSettings requestedRestore: Bool = false,
         deferPhotoLibrarySave: Bool = false
     ) -> Task<Void, Never> {
         if let recordingFinalizeTask { return recordingFinalizeTask }
+        // REMAIN1120 B2: a Quick Take ended by the system (storage, thermal, writer, interruption) calls this
+        // without the flag; the 1080p video graph must still give way to the Photo graph.
+        let restorePreviewSettings = QuickTakePreviewRestorePolicy.restores(requested: requestedRestore, isQuickTake: isQuickTake)
         let stopRequestedAt = Self.currentHostTimeSeconds
         CameraDiagnostics.shared.record("recording_stop_requested", fields: ["mode": settings.mode.rawValue])
         // RECFAIL1116: Quick Take records Video while the screen stays in Photo; the take is a Video take.
@@ -234,6 +237,8 @@ extension CameraCaptureController {
             var canDeleteStaging = true
             var backendRecordingStopped = false
             var retryPendingOutputsAfterFinalization = false
+            var previewRestoreStarted = false
+            var restartPreview = false
             do {
                 var result: CaptureResult
                 if recordingUsesScreenCapture {
@@ -255,11 +260,42 @@ extension CameraCaptureController {
                 try await stopRecordingStageAirPodsAudio(stopContext, &canDeleteStaging, &result)
                 try await stopRecordingStageCleanupStaging(stopContext, &soakFields, &stagingFiles, &stagingDirectories, &canDeleteStaging, &result)
                 try await stopRecordingStagePublishResult(stopContext, &result)
+                previewRestoreStarted = true
                 try await stopRecordingStageRestorePreview(stopContext)
+            } catch where previewRestoreStarted {
+                // REMAIN1120 A5: the take is already saved and published. Only the preview restore failed, so
+                // this is not "recording failed": say the video is saved and bring the Photo graph back.
+                CameraDiagnostics.shared.record(error: error, event: "quick_take_preview_restore_failed", fields: [
+                    "mode": recordingMode.rawValue, "audit": "REMAIN1120"
+                ])
+                hasActiveCaptureSession = false
+                activeCaptureGraph = .none
+                activeCaptureSignature = nil
+                preparingCaptureGraph = nil
+                if isLifecycleActive { publishDiagnosticsStatus(QuickTakePreviewRestorePolicy.restoreFailedNotice, seconds: 3) }
+                soakFields["preview_restore_failed"] = "true"
+                restartPreview = true
             } catch {
                 await stopRecordingStageHandleFailure(stopContext, error, &soakFields, &stagingFiles, &stagingDirectories, &backendRecordingStopped, &soakReason, &soakResult)
+                // REMAIN1120 B2: the take ended on the error path (for example `endedBySystem`) with the video graph still
+                // running behind the Photo screen: return to the Photo graph now, not at the next shutter.
+                if stopContext.restorePreviewSettings, isLifecycleActive, hasActiveCaptureSession {
+                    do { try await stopRecordingStageRestorePreview(stopContext) } catch {
+                        CameraDiagnostics.shared.record(error: error, event: "quick_take_preview_restore_failed", fields: [
+                            "mode": recordingMode.rawValue, "audit": "REMAIN1120", "path": "after_failure"
+                        ])
+                        hasActiveCaptureSession = false
+                        activeCaptureGraph = .none
+                        activeCaptureSignature = nil
+                        preparingCaptureGraph = nil
+                        restartPreview = true
+                    }
+                }
             }
             await stopRecordingStageComplete(stopContext, &soakFields, &retryPendingOutputsAfterFinalization, &soakReason, &soakResult)
+            if restartPreview {
+                if isLifecycleActive, !hasActiveCaptureSession { resumePreview() }
+            }
         }
         recordingFinalizeTask = task
         return task
@@ -334,7 +370,7 @@ extension CameraCaptureController {
             "mode": settings.mode.rawValue, "free_bytes": String(freeBytes ?? -1),
             "elapsed_seconds": String(format: "%.1f", recordingDuration), "audit": "STORAGE1114"
         ])
-        lastError = RecordingStoragePolicy.stoppedNotice   // an alert with OK (owner decision 11/14)
+        publishDiagnosticsStatus(RecordingStoragePolicy.stoppedNotice, seconds: RecordingStoragePolicy.noticeSeconds)   // STORAGE1114: 5 s
         _ = stopRecording()
     }
 

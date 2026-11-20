@@ -676,8 +676,14 @@ extension CameraCaptureController {
                 // keeps the chosen resolution and frame rate when the new lens records them.
                 let lensOnlyChange = settings.mode == updated.mode && settings.position == updated.position
                     && settings.horizonLockMode == updated.horizonLockMode
-                    && settings.hdrEnabled == updated.hdrEnabled
-                guard selectMaximumCombinationFormat(&resolved, keepingValidSelection: lensOnlyChange) else { return }
+                // CODEREV1107 G5-15: turning HDR on or off keeps the chosen format when the HDR (or SDR)
+                // formats still offer it, otherwise the nearest offered one.
+                let hdrOnlyChange = settings.mode == updated.mode && settings.position == updated.position
+                    && settings.lensID == updated.lensID && settings.horizonLockMode == updated.horizonLockMode
+                    && settings.hdrEnabled != updated.hdrEnabled
+                guard selectMaximumCombinationFormat(
+                    &resolved, keepingValidSelection: lensOnlyChange || hdrOnlyChange,
+                    nearestWhenInvalid: hdrOnlyChange) else { return }
                 if !resolved.horizonLockMode.isEnabled { horizonUnlockedVideoFormat = nil }
             } else if settings.mode == .video, updated.mode == .video,
                       settings.horizonLockMode.isEnabled, !updated.horizonLockMode.isEnabled {
@@ -776,7 +782,8 @@ extension CameraCaptureController {
     }
 
     func selectMaximumCombinationFormat(
-        _ candidate: inout ShotGuideCaptureSettings, keepingValidSelection: Bool = false
+        _ candidate: inout ShotGuideCaptureSettings, keepingValidSelection: Bool = false,
+        nearestWhenInvalid: Bool = false
     ) -> Bool {
         var options = VideoCombinationFormatPolicy.options(settings: candidate, capability: capability)
         if keepingValidSelection, !candidate.videoResolution.isAutomatic, options.contains(where: {
@@ -794,6 +801,13 @@ extension CameraCaptureController {
            let physicalID = VideoCombinationFormatPolicy.selectedPhysicalSensorID(settings: candidate, capability: capability) {
             candidate.lensID = physicalID
             options = VideoCombinationFormatPolicy.options(settings: candidate, capability: capability)
+        }
+        if keepingValidSelection, nearestWhenInvalid, !candidate.videoResolution.isAutomatic,
+           let nearest = VideoCombinationFormatPolicy.nearestOption(
+            to: candidate.videoResolution, frameRate: candidate.frameRate, aspect: candidate.aspectRatio, in: options) {
+            candidate.videoResolution = nearest.resolution
+            candidate.frameRate = nearest.frameRate
+            return true
         }
         // UIFMT1020D: the default is the largest raster that already has the chosen aspect ratio (no
         // post-record crop), then the highest frame rate that raster supports.

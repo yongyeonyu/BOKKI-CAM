@@ -46,6 +46,16 @@ public enum DualCaptureStoragePressureState: String, Codable, Equatable, Sendabl
     case resolutionFPSReduce
     case emergencyDrop
 
+    /// C6 (PAIDQA1120): quality-reducing states no longer rotate to a smaller segment profile. The
+    /// reduction was an 8-bit BGRA corner crop and the merge re-encoded the whole take; under critical
+    /// pressure the take ends within seconds instead.
+    public var replacesSegmentProfile: Bool {
+        switch self {
+        case .normal, .bandwidthWarning: return true
+        case .bitrateReduce, .resolutionFPSReduce, .emergencyDrop: return false
+        }
+    }
+
     public var adaptationAction: DualCaptureStorageAdaptationAction {
         switch self {
         case .normal: return .keepProfile

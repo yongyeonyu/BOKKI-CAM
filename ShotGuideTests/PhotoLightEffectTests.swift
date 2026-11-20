@@ -239,6 +239,39 @@ final class PhotoLightEffectTests: XCTestCase {
         XCTAssertLessThan(try luminance(seen, at: CGPoint(x: lamp.x + 60, y: lamp.y)), 0.01)
     }
 
+    /// LIGHT2_1120: the video trail takes the plan's tint like the photo does: same brightness, colour moved to the hue
+    /// (hue 0 = blue); with tint 0 the frame is what it was before the field existed.
+    func testVideoRendererTintPaintsTheTrailAndZeroTintIsUnchanged() throws {
+        let size = CGSize(width: 1920, height: 1080)
+        let canvas = CGRect(origin: .zero, size: size)
+        let lamp = CGPoint(x: 600, y: 540)
+        let input = try makeVideoBuffer(size), plain = try makeVideoBuffer(size), zero = try makeVideoBuffer(size)
+        let tinted = try makeVideoBuffer(size)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.itur_709))
+        // A warm lamp, so an untinted trail is red-heavy and a blue tint is plainly different.
+        let scene = CIImage(color: CIColor(red: 1, green: 0.8, blue: 0.4))
+            .cropped(to: CGRect(x: lamp.x - 8, y: lamp.y - 8, width: 16, height: 16))
+            .composited(over: CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: canvas))
+        CameraGPUResources.context(.realtime).render(scene, to: input, bounds: canvas, colorSpace: space)
+        let spot = CGPoint(x: lamp.x + 150, y: lamp.y)
+
+        func draw(_ streak: CameraLightStreak, into buffer: CVPixelBuffer) throws -> CIImage {
+            let renderer = try XCTUnwrap(LiveLightTrailRenderer(effect: .glow(streak), displayRotationDegrees: 0))
+            XCTAssertTrue(renderer.render(source: input, destination: buffer))
+            return CIImage(cvPixelBuffer: buffer)
+        }
+        let base = try draw(CameraLightStreak(angleDegrees: 0, length: 0.5, intensity: 1), into: plain)
+        let off = try draw(CameraLightStreak(angleDegrees: 0, length: 0.5, intensity: 1, tint: 0, hue: 0.7), into: zero)
+        let blue = try draw(CameraLightStreak(angleDegrees: 0, length: 0.5, intensity: 1, tint: 1, hue: 0), into: tinted)
+
+        let a = try rgb(base, at: spot), b = try rgb(off, at: spot), c = try rgb(blue, at: spot)
+        XCTAssertGreaterThan(max(a.0, a.1, a.2), 0.03, "there is a trail to colour")
+        XCTAssertEqual(a.0, b.0, accuracy: 0.0005); XCTAssertEqual(a.1, b.1, accuracy: 0.0005); XCTAssertEqual(a.2, b.2, accuracy: 0.0005)
+        XCTAssertGreaterThan(a.0, a.2, "the plain trail keeps the warm lamp's colour")
+        XCTAssertGreaterThan(c.2, c.0 + 0.02, "full blue tint paints the trail blue")
+        XCTAssertGreaterThan(try luminance(blue, at: lamp), 0.8, "the lamp itself stays")
+    }
+
     /// Time the video renderer takes per frame, printed for the device it runs on.
     func testVideoRendererCostIsReported() throws {
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.itur_709))
@@ -335,6 +368,15 @@ final class PhotoLightEffectTests: XCTestCase {
                        bounds: CGRect(x: point.x.rounded(.down), y: point.y.rounded(.down), width: 1, height: 1),
                        format: .RGBAf, colorSpace: space)
         return Double(max(pixel[0], max(pixel[1], pixel[2])))
+    }
+
+    private func rgb(_ image: CIImage, at point: CGPoint) throws -> (Double, Double, Double) {
+        var pixel = [Float](repeating: 0, count: 4)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.linearSRGB))
+        context.render(image, toBitmap: &pixel, rowBytes: 16,
+                       bounds: CGRect(x: point.x.rounded(.down), y: point.y.rounded(.down), width: 1, height: 1),
+                       format: .RGBAf, colorSpace: space)
+        return (Double(pixel[0]), Double(pixel[1]), Double(pixel[2]))
     }
 
     private func readManifest(_ takeID: String) throws -> [String: Any] {

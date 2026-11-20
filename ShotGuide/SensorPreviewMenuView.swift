@@ -65,7 +65,7 @@ struct SensorIntervalEditor: View {
                     Text("1 s"); Spacer(); Text("60 s")
                 }
                 .font(.caption).foregroundStyle(.secondary)
-                Text("Frames are joined into a silent 30 fps clip.")
+                Text("One photo is taken every interval. Press the shutter again to stop.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

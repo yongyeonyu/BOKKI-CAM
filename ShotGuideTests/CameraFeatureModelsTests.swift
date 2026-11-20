@@ -4234,7 +4234,7 @@ final class CameraFeatureModelsTests: XCTestCase {
             let angle = degrees * Double.pi / 180
             let roll = PhotoLevelBubbleProjection.offset(gravity: gravity,
                 orientation: orientation, contentRotationDegrees: degrees)
-            let expected = x / sin(15 * Double.pi / 180)
+            let expected = x / sin(22.5 * Double.pi / 180)  // LEVELWIDE1120: full scale is 22.5°
             XCTAssertEqual(Double(roll.x) * cos(angle) + Double(roll.y) * sin(angle), expected, accuracy: 1e-8)
             XCTAssertEqual(-Double(roll.x) * sin(angle) + Double(roll.y) * cos(angle), 0, accuracy: 1e-8)
             var pitched = gravity
@@ -7815,5 +7815,23 @@ final class RecordingMicrophoneSettingsTests: XCTestCase {
         XCTAssertFalse(plan.silentBecauseMicrophoneUnavailable)
         XCTAssertNil(plan.startNotice)
         XCTAssertEqual(stored.applyingRecordingAudioPlan(plan), stored)
+    }
+
+    // CODEREV1107 G5-15: turning HDR on keeps 1080p30 when HDR offers it, else the nearest offered format.
+    func testG515HDRKeepsChosenFormatOrFallsToNearest() {
+        func option(_ w: Int, _ h: Int, _ fps: Double) -> DualCaptureVideoOption {
+            DualCaptureVideoOption(resolution: CaptureVideoResolution(width: w, height: h), frameRate: fps, width: w, height: h)
+        }
+        let chosen = CaptureVideoResolution(width: 1920, height: 1080)
+        let hdrOptions = [option(3840, 2160, 60), option(1920, 1080, 30), option(1920, 1080, 60)]
+        let kept = VideoCombinationFormatPolicy.nearestOption(to: chosen, frameRate: 30, aspect: .sixteenByNine, in: hdrOptions)
+        XCTAssertEqual(kept, option(1920, 1080, 30))
+        let limited = [option(3840, 2160, 60), option(1920, 1080, 60)]
+        XCTAssertEqual(VideoCombinationFormatPolicy.nearestOption(to: chosen, frameRate: 30, aspect: .sixteenByNine, in: limited),
+                       option(1920, 1080, 60))
+        let only4K = [option(3840, 2160, 24), option(3840, 2160, 60)]
+        XCTAssertEqual(VideoCombinationFormatPolicy.nearestOption(to: chosen, frameRate: 30, aspect: .sixteenByNine, in: only4K),
+                       option(3840, 2160, 24))
+        XCTAssertNil(VideoCombinationFormatPolicy.nearestOption(to: chosen, frameRate: 30, aspect: .sixteenByNine, in: []))
     }
 }

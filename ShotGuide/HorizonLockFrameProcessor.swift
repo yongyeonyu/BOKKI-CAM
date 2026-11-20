@@ -126,6 +126,7 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     private var lastRotationRateAvailable = false
     private var pixelBufferPool: CVPixelBufferPool?
     private var poolSignature: String?
+    private var poolFailureGate = PixelBufferPoolFailureGate()
     private var formatDescription: CMVideoFormatDescription?
     private var formatDescriptionSignature: String?
     private var started = false
@@ -1184,6 +1185,12 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
     ) -> CVPixelBuffer? {
         let signature = "\(width)x\(height):\(pixelFormat)"
         if poolSignature != signature {
+            // D5: a source format whose pool could not be made goes straight to BGRA after a few tries.
+            if poolFailureGate.isBlocked(signature) {
+                return pixelFormat != kCVPixelFormatType_32BGRA
+                    ? makePixelBuffer(width: width, height: height, pixelFormat: kCVPixelFormatType_32BGRA)
+                    : nil
+            }
             // Four buffers keep the capture queue fed while the previous frame
             // is still in flight through Core Image and the writer.
             let minimumCount = 4
@@ -1199,6 +1206,13 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
                 ] as CFDictionary,
                 &pool
             )
+            if status != kCVReturnSuccess || pool == nil {
+                if poolFailureGate.recordFailure(signature) {
+                    CameraDiagnostics.shared.record("horizon_pool_creation_gave_up", fields: ["signature": signature])
+                }
+            } else {
+                poolFailureGate.recordSuccess()
+            }
             if (status != kCVReturnSuccess || pool == nil),
                pixelFormat != kCVPixelFormatType_32BGRA {
                 // Keep the frame rather than losing it when a device cannot

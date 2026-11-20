@@ -37,6 +37,9 @@ enum ProductDiagnostics {
     private static let limiter = ProductDiagnosticsRateLimiter()
     nonisolated(unsafe) private static var started = false
     private static let crashReporter = ProductDiagnosticsCrashReporter()
+    /// E8: redaction and the SDK's file writes run here, never on the caller (the video data queue
+    /// included). Serial, so events reach the sink in the order they were reported.
+    private static let workQueue = DispatchQueue(label: "bokki.product-diagnostics", qos: .utility)
 
     /// Starts the SDK once, from the app's `init`. Does nothing without a project token or under XCTest.
     static func start(bundle: Bundle = .main, processInfo: ProcessInfo = .processInfo) {
@@ -53,7 +56,8 @@ enum ProductDiagnostics {
     /// Sends what is queued now (the SDK also sends on background, every 30 s and at 20 records).
     static func flush() {
         guard started else { return }
-        sink.flush()
+        let sink = sink
+        workQueue.async { sink.flush() }
     }
 
     #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
@@ -125,11 +129,28 @@ enum ProductDiagnostics {
 
     /// Called by `CameraDiagnostics.record` for every event; sends the problem ones.
     static func report(event: String, fields: [String: String], isError: Bool) {
+        // Cheap checks stay on the caller so the 2 s / 20 limits count at report time, in call order.
         guard started, let level = level(forEvent: event, isError: isError),
+              !isBackgroundInterruption(event: event, fields: fields),
               limiter.admit(event, now: ProcessInfo.processInfo.systemUptime) else { return }
-        var attributes = ProductDiagnosticsRedactor.sanitizedAttributes(fields)
-        attributes["event"] = event
-        sink.log(level, event, attributes: attributes)
+        let sink = sink
+        workQueue.async {
+            var attributes = ProductDiagnosticsRedactor.sanitizedAttributes(fields)
+            attributes["event"] = event
+            sink.log(level, event, attributes: attributes)
+        }
+    }
+
+    /// The session was interrupted because the app went to the background (reason 1,
+    /// `AVCaptureSession.InterruptionReason.videoDeviceNotAvailableInBackground`): expected, not a problem.
+    static func isBackgroundInterruption(event: String, fields: [String: String]) -> Bool {
+        (event == "capture_session_interrupted" || event == "multi_photo_service_capture_session_interrupted")
+            && fields["reason"] == "1"
+    }
+
+    /// Tests only: returns after every report, flush and crash queued so far has reached the sink.
+    static func drainForTests() {
+        workQueue.sync {}
     }
 
     #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
@@ -148,8 +169,11 @@ enum ProductDiagnostics {
 
     fileprivate static func reportCrash(_ attributes: [String: String]) {
         guard started else { return }
-        sink.log(.fatal, "crash", attributes: ProductDiagnosticsRedactor.sanitizedAttributes(attributes))
-        sink.flush()
+        let sink = sink
+        workQueue.async {
+            sink.log(.fatal, "crash", attributes: ProductDiagnosticsRedactor.sanitizedAttributes(attributes))
+            sink.flush()
+        }
     }
 }
 

@@ -452,10 +452,6 @@ extension MultiPhotoCaptureService {
                         continuation.resume(with: result)
                     }
                     self.captureOperation.setActivePhaseCoordinator(coordinator, id: coordinatorID, submissionGate: submissionGate)
-                    // AUDIT1113 (A4): the deadline keeps the photos that arrived; silent lenses are reported.
-                    self.queue.asyncAfter(deadline: .now() + 15) {
-                        coordinator.timeOut()
-                    }
                     // MPFAST1005: prepare the whole group before submitting any
                     // shutter request. No diagnostic callback belongs between
                     // two capturePhoto calls in a simultaneous phase.
@@ -582,6 +578,14 @@ extension MultiPhotoCaptureService {
                         }
                         coordinator.cancel(with: CancellationError())
                         return
+                    }
+                    // AUDIT1113 (A4): the deadline keeps the photos that arrived; silent lenses are reported.
+                    // C5 (PAIDQA1120): a delegate that never answers is dropped when the deadline fires, so
+                    // it cannot make `activeDelegates` look busy until `stop()`.
+                    let delegateIDs = requests.map(\.delegateID)
+                    self.queue.asyncAfter(deadline: .now() + 15) {
+                        coordinator.timeOut()
+                        for id in delegateIDs { self.activeDelegates.removeValue(forKey: id) }
                     }
                     for (index, request) in requests.enumerated() {
                         self.emit("photo_request_begin", request.fields.merging([

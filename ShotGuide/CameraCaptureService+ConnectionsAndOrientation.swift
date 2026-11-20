@@ -1363,6 +1363,8 @@ extension CameraCaptureService {
                         } catch {
                             // The file stays in app storage; nothing is deleted on a failed save.
                             CameraDiagnostics.shared.record(error: error, event: "movie_finished_unsolicited_save_failed")
+                            // REMAIN1120 A4: the alert said the video is being saved; say it was not.
+                            CameraUserNotice.post(CaptureError.systemEndedCopyFailedNotice)
                         }
                     }
                 }

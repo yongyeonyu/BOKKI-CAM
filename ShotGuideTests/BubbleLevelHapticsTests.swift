@@ -22,7 +22,7 @@ final class BubbleLevelHapticsTests: XCTestCase {
         let playback = PlaybackSpy()
         let driver = BubbleLevelHapticDriver(playback: playback)
         await expectAction(driver, x: 0, y: 0, at: 10, enabled: true, expected: .centered(duration: 0.5))
-        await expectAction(driver, x: 0.05, y: 0, at: 11, enabled: true, expected: nil)
+        await expectAction(driver, x: 0.03, y: 0, at: 11, enabled: true, expected: nil)
         driver.pause(at: 12)
         await expectAction(driver, x: 0, y: 0, at: 13, enabled: true, expected: nil)
         XCTAssertEqual(playback.actions, [.centered(duration: 0.5)])
