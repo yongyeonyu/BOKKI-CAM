@@ -28,6 +28,9 @@ struct CreatorTeleprompterReader: View {
     @State private var glyphWipes: [Int: GlyphWipe] = [:]
     @State private var voiceFollower = CreatorVoiceFollower()
     @State private var voiceAligner: TeleprompterVoiceAligner?
+    @State private var voiceLead = TeleprompterVoiceLead()
+    /// Source offset the reader last showed while following the voice (it only moves back on a re-read).
+    @State private var voiceShownOffset = 0
     /// After a manual move the recognizer's unfinished phrase still holds the words said at the old
     /// spot; results are ignored until that phrase is final so they cannot pull the reader back.
     @State private var voiceSkipsUntilFinal = false
@@ -261,6 +264,14 @@ struct CreatorTeleprompterReader: View {
             // Fetch the speech model for the iPhone's language before the first take, not during it.
             if followsVoice { await CreatorVoiceFollower.prepareModel() }
         }
+        .task(id: voiceFollowing) {
+            // VOICELEAD1120: recognition results come in bursts about a second apart; between them the
+            // line keeps moving at the speaker's measured pace (the lead caps how far).
+            while voiceFollowing, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                applyVoiceLead(reread: false)
+            }
+        }
         .onChange(of: voiceFollower.state) { _, state in
             // No model for this language: the take continues on the timed cadence from where it is.
             if state == .unavailable, isRecording, let plan, !voicePaused {
@@ -406,6 +417,8 @@ struct CreatorTeleprompterReader: View {
               passages.indices.contains(playback.index) else { voiceAligner = nil; return }
         aligner.reset(to: passages[playback.index].sourceRange.lowerBound)
         voiceAligner = aligner
+        voiceLead.reset(to: aligner.sourceOffset)
+        voiceShownOffset = aligner.sourceOffset
     }
 
     private func handleTranscript(_ text: String, isFinal: Bool) {
@@ -417,12 +430,25 @@ struct CreatorTeleprompterReader: View {
         }
         let moved = aligner.update(transcript: text, isFinal: isFinal)
         voiceAligner = aligner
-        guard let offset = moved, offset > 0 else { return }
+        // VOICELEAD1120: show where the speaker is now, not where recognition was a second ago. Every
+        // result and a 0.2 s tick re-evaluate the lead, so the line also moves between recognized words.
+        let reread = moved.map { voiceLead.observe(offset: $0, at: ProcessInfo.processInfo.systemUptime) } ?? false
+        applyVoiceLead(reread: reread)
+    }
+
+    private func applyVoiceLead(reread: Bool) {
+        guard voiceFollowing, voiceAligner != nil, let passages = plan?.passages, !passages.isEmpty else { return }
+        let shown = voiceLead.displayOffset(at: ProcessInfo.processInfo.systemUptime, in: passages)
+        guard shown > 0, reread || shown > voiceShownOffset else { return }
+        voiceShownOffset = shown
         let previousIndex = playback.index
         intervalStarted = nil
-        playback.restore(position: TeleprompterReadingPosition(sourceOffset: offset - 1, characterFraction: 1),
+        playback.restore(position: TeleprompterReadingPosition(sourceOffset: shown - 1, characterFraction: 1),
                          in: passages, playing: false)
-        if playback.index != previousIndex { recordAction("voice_line") }
+        if playback.index != previousIndex {
+            recordAction("voice_line", extra: ["recognized_offset": String(voiceLead.recognizedOffset),
+                                               "shown_offset": String(shown)])
+        }
     }
 
     private func moveToLine(by delta: Int, count: Int, startImmediately: Bool, action: String) {
@@ -439,13 +465,13 @@ struct CreatorTeleprompterReader: View {
         recordAction(action)
     }
 
-    private func recordAction(_ id: String) {
+    private func recordAction(_ id: String, extra: [String: String] = [:]) {
         CameraDiagnostics.shared.record("creator_prompter_action", fields: [
             "action": id, "passage_index": String(playback.index),
             "passage_count": String(plan?.passages.count ?? 0), "playing": String(playback.isPlaying),
             "scheduler_wakeups": String(schedulerMetrics.wakeups),
             "reader_elapsed_seconds": String(ProcessInfo.processInfo.systemUptime - schedulerMetrics.started)
-        ])
+        ].merging(extra) { _, new in new })
     }
 
     @ViewBuilder
