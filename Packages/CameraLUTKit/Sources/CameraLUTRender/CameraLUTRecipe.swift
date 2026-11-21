@@ -137,6 +137,13 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
     public var exposure: Double = 0
     /// The look is this formula alone: its cube file only names it, and is not applied.
     public var replacesCube = false
+    /// CURVE1120 (BOKKI Filter, user): a lightness curve drawn by hand. Up to `curvePoints` values added to OKLab lightness
+    /// at 1/8, 2/8 … 7/8 of the way from black to white (each within ±`curveLimit`); black and white stay put, and between
+    /// two points the move eases across. Empty or all zero is off. The live per-pixel shader (`shaderParameters`) does not
+    /// carry it: a look with a curve is drawn by the Core Image kernel or its table.
+    public var toneCurve: [Double] = []
+    public static let curvePoints = 7
+    public static let curveLimit = 0.5
 
     public init(bands: [Band] = [], baseChroma: Double = 1, tint: Double = 0, warmth: Double = 0,
                 shadowWarmth: Double = 0, highlightWarmth: Double = 0, contrast: Double = 0,
@@ -191,7 +198,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         case bands, baseChroma, tint, warmth, shadowWarmth, highlightWarmth, contrast, shadows, highlights, skinProtection, replacesCube
         case shadowTint, highlightTint, lightnessTwist, chromaTwist, attractors, attractorHue, attractorStrength, chromaDensity, lightnessFlip
         case hueSteps, hueStepOffset, hueStepMask, droppedChroma, stepSharpness, toneSteps, toneBias, toneStepStrength
-        case toneTowardMiddle, foldHue, foldWidth, foldOverlaps, exposure
+        case toneTowardMiddle, foldHue, foldWidth, foldOverlaps, exposure, toneCurve
     }
 
     public init(from decoder: Decoder) throws {
@@ -229,6 +236,26 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         foldWidth = try c.decodeIfPresent(Double.self, forKey: .foldWidth) ?? 0
         foldOverlaps = try c.decodeIfPresent(Bool.self, forKey: .foldOverlaps) ?? false
         exposure = try c.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+        toneCurve = try c.decodeIfPresent([Double].self, forKey: .toneCurve) ?? []
+    }
+
+    /// CURVE1120: the curve as the formula reads it: `curvePoints` finite values within ±`curveLimit`.
+    public var curveValues: [Double] {
+        (0..<Self.curvePoints).map { i in
+            guard i < toneCurve.count, toneCurve[i].isFinite else { return 0 }
+            return min(max(toneCurve[i], -Self.curveLimit), Self.curveLimit)
+        }
+    }
+
+    /// CURVE1120: what the curve adds to lightness `t` (0…1), before intensity. The eased steps between neighbouring points
+    /// add up to one, so the curve passes through every point.
+    public static func curveMove(_ t: Double, values: [Double]) -> Double {
+        var move = 0.0
+        for (i, value) in values.enumerated() where value != 0 {
+            let d = min(abs(t - Double(i + 1) / 8) * 8, 1)
+            move += value * (1 - d * d * (3 - 2 * d))
+        }
+        return move
     }
 
     /// LUTSTEP1111: the formula rounds or folds, which a table cannot hold; such a look runs on high-performance phones.
@@ -237,6 +264,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
     public var isIdentity: Bool {
         var plain = self
         plain.replacesCube = false
+        if plain.toneCurve.allSatisfy({ $0 == 0 }) { plain.toneCurve = [] }
         return plain == CameraLUTRecipe()
     }
 
@@ -612,6 +640,11 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         var toneMode = SIMD4<Double>.zero
         /// NIGHT1111: what linear light is multiplied by first.
         var gain = 1.0
+        /// CURVE1120: the curve's seven values at this intensity, in two vectors (the last place unused).
+        var curveLow = SIMD4<Double>.zero
+        var curveHigh = SIMD4<Double>.zero
+        var curved: Bool { curveLow != .zero || curveHigh != .zero }
+        var curveValues: [Double] { [curveLow.x, curveLow.y, curveLow.z, curveLow.w, curveHigh.x, curveHigh.y, curveHigh.z] }
         /// Whether the longer kernel is needed; a look without these terms does not pay for them.
         var shaped: Bool { turn != .zero || pull != .zero || flip != 0 }
         var stepped: Bool { steps.x >= 1 || tones.x >= 2 || fold.y > 0 }
@@ -620,6 +653,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
     func resolved(amount: Double) -> Resolved {
         let k = min(max(amount, 0), 1)
         func radians(_ degrees: Double) -> Double { degrees * .pi / 180 }
+        let curve = curveValues
         func hue(_ center: Double, _ full: Double, _ fade: Double) -> SIMD4<Double> {
             SIMD4(cos(radians(center)), sin(radians(center)), cos(radians(min(full, 179))),
                   cos(radians(min(max(fade, full + 0.5), 180))))
@@ -646,7 +680,9 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
                          min(max(stepSharpness, 0), 1), min(max(toneStepStrength, 0), 1) * k),
             fold: SIMD4(radians(foldHue), radians(min(max(foldWidth, 0), 180)), foldOverlaps ? 1 : 0, k),
             toneMode: SIMD4(toneTowardMiddle ? 1 : 0, 0, 0, 0),
-            gain: pow(2, exposure * k)
+            gain: pow(2, exposure * k),
+            curveLow: SIMD4(curve[0], curve[1], curve[2], curve[3]) * k,
+            curveHigh: SIMD4(curve[4], curve[5], curve[6], 0) * k
         )
     }
 
@@ -758,6 +794,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         let angle = (shift / n + turned) * (1 - keep)
         lightness += (move / n + r.tone.x * (t - 0.5) * 4 * t * (1 - t)
             + r.tone.y * (1 - t) * (1 - t) + r.tone.z * t * t) * (1 - keep)
+        if r.curved { lightness += Self.curveMove(t, values: r.curveValues) * (1 - keep) }
         lightness -= r.pull.w * chroma * (1 - keep)
         if r.flip > 0 {
             let soft = 0.02 * r.flip   // pure black must flip with its neighbours when the whole picture does
@@ -795,13 +832,13 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
 
     // MARK: Kernel
 
-    private struct KernelKey: Hashable { let bandCount: Int; let shaped: Bool; let stepped: Bool }
+    private struct KernelKey: Hashable { let bandCount: Int; let shaped: Bool; let stepped: Bool; let curved: Bool }
     nonisolated(unsafe) private static var kernels: [KernelKey: CIColorKernel] = [:]
 
     /// One kernel per band count, so a recipe pays only for the bands it uses. Core Image Kernel Language
     /// because a look also renders on the software contexts, which cannot run Metal kernels.
-    static func kernel(bandCount: Int, shaped: Bool = false, stepped: Bool = false) -> CIColorKernel? {
-        let key = KernelKey(bandCount: bandCount, shaped: shaped, stepped: stepped)
+    static func kernel(bandCount: Int, shaped: Bool = false, stepped: Bool = false, curved: Bool = false) -> CIColorKernel? {
+        let key = KernelKey(bandCount: bandCount, shaped: shaped, stepped: stepped, curved: curved)
         if let cached = lock.withLock({ kernels[key] }) { return cached }
         let arguments = (0..<bandCount).map { "vec4 h\($0), vec4 g\($0), vec4 c\($0)" }.joined(separator: ", ")
         let bandLines = (0..<bandCount).map { i in
@@ -864,9 +901,21 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
           float HF = hh + mv * fold.w;
           o = mix(o, vec2(cos(HF), sin(HF)) * length(o) * factor, (1.0 - keep) * max(on, foldOn));
         """
+        // CURVE1120: as `curveMove` in Swift.
+        let curving = """
+          float cv = 0.0, cd;
+          cd = min(abs(T - 0.125) * 8.0, 1.0); cv += curveLow.x * (1.0 - cd * cd * (3.0 - 2.0 * cd));
+          cd = min(abs(T - 0.25) * 8.0, 1.0); cv += curveLow.y * (1.0 - cd * cd * (3.0 - 2.0 * cd));
+          cd = min(abs(T - 0.375) * 8.0, 1.0); cv += curveLow.z * (1.0 - cd * cd * (3.0 - 2.0 * cd));
+          cd = min(abs(T - 0.5) * 8.0, 1.0); cv += curveLow.w * (1.0 - cd * cd * (3.0 - 2.0 * cd));
+          cd = min(abs(T - 0.625) * 8.0, 1.0); cv += curveHigh.x * (1.0 - cd * cd * (3.0 - 2.0 * cd));
+          cd = min(abs(T - 0.75) * 8.0, 1.0); cv += curveHigh.y * (1.0 - cd * cd * (3.0 - 2.0 * cd));
+          cd = min(abs(T - 0.875) * 8.0, 1.0); cv += curveHigh.z * (1.0 - cd * cd * (3.0 - 2.0 * cd));
+          L += cv * (1.0 - keep);
+        """
         let source = """
         float bokkiRoot(float x) { return sign(x) * pow(abs(x), 1.0 / 3.0); }
-        kernel vec4 bokkiRecipe(__sample s, vec4 base, vec4 tone, vec4 skin, float protection\(shaped ? ", vec4 turn, vec4 pull, float flip" : "")\(stepped ? ", vec4 steps, vec4 tones, vec4 fold, vec4 toneMode" : "")\(bandCount > 0 ? ", " + arguments : "")) {
+        kernel vec4 bokkiRecipe(__sample s, vec4 base, vec4 tone, vec4 skin, float protection\(shaped ? ", vec4 turn, vec4 pull, float flip" : "")\(stepped ? ", vec4 steps, vec4 tones, vec4 fold, vec4 toneMode" : "")\(curved ? ", vec4 curveLow, vec4 curveHigh" : "")\(bandCount > 0 ? ", " + arguments : "")) {
           float l = bokkiRoot(0.4122214708 * s.r + 0.5363325363 * s.g + 0.0514459929 * s.b);
           float m = bokkiRoot(0.2119034982 * s.r + 0.6806995451 * s.g + 0.1073969566 * s.b);
           float t = bokkiRoot(0.0883024619 * s.r + 0.2817188376 * s.g + 0.6299787005 * s.b);
@@ -888,6 +937,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
           angle *= 1.0 - keep;
           L += (acc.z / n + tone.x * (T - 0.5) * 4.0 * T * (1.0 - T)
             + tone.y * (1.0 - T) * (1.0 - T) + tone.z * T * T) * (1.0 - keep);
+        \(curved ? curving : "")
           float co = cos(angle), si = sin(angle);
         \(shaped ? lifting : "")
         \(stepped ? toneStepping : "")
@@ -912,7 +962,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
     public func apply(to image: CIImage, amount: Double) -> CIImage {
         guard amount > 0, !isIdentity else { return image }
         let r = resolved(amount: amount)
-        guard let kernel = Self.kernel(bandCount: r.bands.count, shaped: r.shaped, stepped: r.stepped) else {
+        guard let kernel = Self.kernel(bandCount: r.bands.count, shaped: r.shaped, stepped: r.stepped, curved: r.curved) else {
             return applyBaked(to: image, amount: amount)
         }
         func vector(_ v: SIMD4<Double>) -> CIVector { CIVector(x: v.x, y: v.y, z: v.z, w: v.w) }
@@ -923,6 +973,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         var arguments: [Any] = [exposed, vector(r.base), vector(r.tone), vector(r.skin), r.protection]
         if r.shaped { arguments += [vector(r.turn), vector(r.pull), r.flip] }
         if r.stepped { arguments += [vector(r.steps), vector(r.tones), vector(r.fold), vector(r.toneMode)] }
+        if r.curved { arguments += [vector(r.curveLow), vector(r.curveHigh)] }
         for band in r.bands { arguments += [vector(band.hue), vector(band.gate), vector(band.change)] }
         return kernel.apply(extent: image.extent, arguments: arguments) ?? applyBaked(to: image, amount: amount)
     }
@@ -952,7 +1003,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         CameraLUTStylize.warmUp()
         for recipe in Array(table.values) + recipes {
             let r = recipe.resolved(amount: 1)
-            _ = kernel(bandCount: r.bands.count, shaped: r.shaped, stepped: r.stepped)
+            _ = kernel(bandCount: r.bands.count, shaped: r.shaped, stepped: r.stepped, curved: r.curved)
         }
     }
 
@@ -961,6 +1012,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         for count in 0...maximumBands {
             _ = kernel(bandCount: count)
             _ = kernel(bandCount: count, shaped: true)
+            _ = kernel(bandCount: count, curved: true)
         }
     }
 

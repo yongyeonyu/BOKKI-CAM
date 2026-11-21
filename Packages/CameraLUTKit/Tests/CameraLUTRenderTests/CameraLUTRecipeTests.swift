@@ -71,7 +71,9 @@ final class CameraLUTRecipeTests: XCTestCase {
             CameraLUTRecipe(baseChroma: 1.3, lightnessFlip: 1),
             CameraLUTRecipe(bands: [.init(hue: 40, full: 20, fade: 40, chroma: 1.2, chromaCeiling: 0.08)], baseChroma: 0),
             CameraLUTRecipe(chromaDensity: 0.2, lightnessFlip: 0.4),
-            CameraLUTRecipe(baseChroma: 0.7, warmth: -0.02, contrast: 0.2, exposure: -1.5)   // NIGHT1111
+            CameraLUTRecipe(baseChroma: 0.7, warmth: -0.02, contrast: 0.2, exposure: -1.5),   // NIGHT1111
+            { var r = CameraLUTRecipe(contrast: 0.1, skinProtection: 0.5); r.toneCurve = [0.05, -0.04, 0.1, 0, -0.08, 0.06, -0.03]; return r }(),
+            { var r = CameraLUTRecipe(lightnessFlip: 0.3); r.toneCurve = [0, 0.2]; return r }()   // CURVE1120
         ] + ["athens_white", "edinburgh_black", "london_grey", "seville_tiles", "marseille_fold"].compactMap {
             CameraLUTRecipe.recipe(forIdentifier: "shotguide-" + $0)   // LUTSTEP1111: steps and folds
         }
@@ -474,6 +476,32 @@ final class CameraLUTRecipeTests: XCTestCase {
         for city in ["Hong Kong", "Macau", "Beijing", "Shanghai", "Shenzhen", "Guangzhou", "Chengdu"] {
             XCTAssertFalse(names.contains(city))
         }
+    }
+
+    // CURVE1120: the hand-drawn curve passes through its points, keeps black and white, and is off when it is all zero.
+    func testToneCurvePassesThroughItsPointsAndKeepsTheEnds() throws {
+        let values = [0.1, 0, -0.05, 0.2, 0, 0, -0.1]
+        for (i, value) in values.enumerated() {
+            XCTAssertEqual(CameraLUTRecipe.curveMove(Double(i + 1) / 8, values: values), value, accuracy: 1e-9)
+        }
+        XCTAssertEqual(CameraLUTRecipe.curveMove(0, values: values), 0)
+        XCTAssertEqual(CameraLUTRecipe.curveMove(1, values: values), 0)
+        // Between two points the move eases from one to the other.
+        let between = CameraLUTRecipe.curveMove(0.4375, values: values)
+        XCTAssertGreaterThan(between, -0.05)
+        XCTAssertLessThan(between, 0.2)
+        var recipe = CameraLUTRecipe()
+        recipe.toneCurve = [0, 0, 0]
+        XCTAssertTrue(recipe.isIdentity)
+        recipe.toneCurve = [0, 0, 0.2, 9, .nan]
+        XCTAssertFalse(recipe.isIdentity)
+        XCTAssertEqual(recipe.curveValues, [0, 0, 0.2, CameraLUTRecipe.curveLimit, 0, 0, 0])
+        let grey = SIMD3<Double>(0.18, 0.18, 0.18)
+        XCTAssertGreaterThan(recipe.evaluate(linear: grey).x, grey.x, "a raised middle brightens mid grey")
+        XCTAssertEqual(recipe.evaluate(linear: .zero).x, 0, accuracy: 1e-6, "black stays")
+        recipe.toneCurve = [0, 0.1, -0.2]
+        let data = try JSONEncoder().encode(recipe)
+        XCTAssertEqual(try JSONDecoder().decode(CameraLUTRecipe.self, from: data).toneCurve, [0, 0.1, -0.2])
     }
 
     func testRecipeRoundTripsThroughJSON() throws {
