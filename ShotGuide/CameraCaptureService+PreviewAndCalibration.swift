@@ -79,7 +79,11 @@ extension CameraCaptureService {
     func currentSensorContext() -> CameraLUTSensorContext? {
         guard let device = currentVideoInput?.device else { return nil }
         let gains = device.deviceWhiteBalanceGains
-        let cct: Double? = gains.redGain >= 1 && gains.blueGain >= 1 && gains.greenGain >= 1
+        // WBGAIN1121: the conversion raises an Objective-C exception (app abort on iPhone 18 Pro Max, 11/21)
+        // for any gain outside 1...maxWhiteBalanceGain, which a device between capture graphs can report.
+        let maxGain = device.maxWhiteBalanceGain
+        let gainsValid = [gains.redGain, gains.greenGain, gains.blueGain].allSatisfy { $0 >= 1 && $0 <= maxGain }
+        let cct: Double? = gainsValid
             ? Double(device.temperatureAndTintValues(for: gains).temperature) : nil
         let exposure = CMTimeGetSeconds(device.exposureDuration)
         return CameraLUTSensorContext(iso: Double(device.iso), exposureSeconds: exposure.isFinite ? exposure : nil,

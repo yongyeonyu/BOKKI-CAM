@@ -312,9 +312,15 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         writer.metadata = metadata
         // AUDIT1113: a killed time-lapse keeps every fragment written so far.
         RecordingMovieFragments.apply(to: writer, interval: fragmentInterval)
+        // PRORESINT1121: the writer input raises an Objective-C exception (a crash Swift cannot catch)
+        // for settings its codec does not take, so a rejected set becomes a failed take instead.
+        let settings = videoSettings(for: format)
+        guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
+            throw TimeLapseRecordingError.captureFailed("The time-lapse codec settings are not supported.")
+        }
         let input = AVAssetWriterInput(
             mediaType: .video,
-            outputSettings: videoSettings(for: format),
+            outputSettings: settings,
             sourceFormatHint: format
         )
         input.expectsMediaDataInRealTime = true
@@ -518,25 +524,29 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         return true
     }
 
-    private func videoSettings(for format: CMFormatDescription) -> [String: Any] {
+    func videoSettings(for format: CMFormatDescription) -> [String: Any] {
         let dimensions = CMVideoFormatDescriptionGetDimensions(format)
         let pixelsPerSecond = Double(dimensions.width) * Double(dimensions.height) * playbackFrameRate
         let bitsPerPixel = videoCodec == .hevc ? 0.11 : 0.18
         let bitRate = Int(min(max(5_000_000, pixelsPerSecond * bitsPerPixel), 140_000_000))
-        var compressionProperties: [String: Any] = [
-            AVVideoAverageBitRateKey: bitRate,
-            AVVideoExpectedSourceFrameRateKey: Int(playbackFrameRate.rounded()),
-            AVVideoAllowFrameReorderingKey: false
-        ]
-        if hdrEnabled, videoCodec == .hevc {
-            compressionProperties[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel
-        }
         var settings: [String: Any] = [
             AVVideoCodecKey: videoCodec,
             AVVideoWidthKey: Int(dimensions.width),
-            AVVideoHeightKey: Int(dimensions.height),
-            AVVideoCompressionPropertiesKey: compressionProperties
+            AVVideoHeightKey: Int(dimensions.height)
         ]
+        // PRORESINT1121: ProRes has a fixed bitrate and no frame reordering; passing those keys crashed
+        // the take on iPhone 18 Pro Max (Video + interval + ProRes, 11/21).
+        if videoCodec == .h264 || videoCodec == .hevc {
+            var compressionProperties: [String: Any] = [
+                AVVideoAverageBitRateKey: bitRate,
+                AVVideoExpectedSourceFrameRateKey: Int(playbackFrameRate.rounded()),
+                AVVideoAllowFrameReorderingKey: false
+            ]
+            if hdrEnabled, videoCodec == .hevc {
+                compressionProperties[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel
+            }
+            settings[AVVideoCompressionPropertiesKey] = compressionProperties
+        }
         if hdrEnabled {
             settings[AVVideoColorPropertiesKey] = [
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,

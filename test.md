@@ -282,6 +282,8 @@ Multi Photo·Merge
 - LIGHT1120: CameraLUTKit에 빛샘·햇살·렌즈 플레어·보케·프리즘·먼지·날짜 도장·글로우·안개·글리터와 Trails·Stars `tint`·`hue`(8973e51). 앱 영상 Metal 경로도 `tint`·`hue`를 그리도록 함(기기 영상 육안 미확인, 이 앱은 새 필드를 아직 노출하지 않음). 실제 사진 튜닝·48MP 실측 없음.
 - UWGDC1120: 0.5x 초광각 보정 켬/끔을 센서 메뉴로 옮김, INTERVAL1120: 인터벌 셔터 빨강+정지 네모(둘 다 사용자 확인). iPhone 11 GDC 켬/끔 4장 프로브는 이번 실행에서 "done"으로 끝났으나 네 변형의 화각 값이 모두 105.2로 같아 켬/끔 차이가 값으로 보이지 않음(11/20 이전 실행에서는 켬 106.3·끔 107.8, 그때는 "Cannot Record") — 원인 미확인.
 - 크롭 음영: 11/20 iPhone 11에서 9:16·4:3 촬영은 돌렸으나 저장본과 음영 박스를 비교하지 않음(native-capture 파일 크기만 확인). 가로 나머지·Horizon·영상 미확인.
+- PRORESINT1121(E U1, 11/21 iPhone 18 Pro Max 확인함): Video + 인터벌 + ProRes422를 돌리자 녹화 시작 1초 안에 앱이 죽었음(`TimeLapseRecordingCoordinator.startWriter`의 `AVAssetWriterInput` 초기화 예외, 크래시 로그 `ShotGuide-2026-11-21-001218.ips`). ProRes에는 비트레이트·재정렬 키를 넘기지 않고 `canApply`가 거부하면 촬영 실패로 처리하도록 고침(PRORESINT1121, ShotGuideCameraKit VideoModesTests 4/0). 수정 빌드로 같은 시험이 끝까지 돌아 `video_originals_saved`(원본 1개) 확인, 크래시 로그 새로 없음. 사진 앱에 시험 영상 1개가 남아 있음(직접 삭제). 같은 실행에서 `video_aspect_crop_export_source_quality_failed`(합성 인코더가 메인 카메라 코덱을 지원하지 않음) 경고가 남음 — 원인·영향 미확인.
+- WBGAIN1121: iPhone 18에서 앱 시작 중 `temperatureAndTintValues` 예외로 앱이 죽은 적이 있음(`ShotGuide-2026-11-21-001403.ips`, `currentSensorContext()`). 게인이 `1...maxWhiteBalanceGain` 안일 때만 변환하도록 고침. 재현 방법을 못 찾아 같은 실행을 반복했을 때 다시 죽지 않았다는 확인만 함(원인 상황 미재현).
 
 ### 2-5. 다른 기종 필요(보유 기기 없음)
 
@@ -420,21 +422,9 @@ Multi Photo·Merge
 - [ ] AUDIT1113: 타이머 촬영 시 Merge 배율이 카운트다운 전에 고정되어 그 사이 초점이 바뀌면 최대 1.5% 어긋남.
 - [ ] AUDIT1113: Merge 측정 배율이 `iPhone12,3`에만 묶여 있음(11 Pro Max는 화각 계산값. 기기가 값을 주면 그 값이 우선).
 
-### 3-9A. PAIDQA1120 남은 발견 (11/20 정적 리뷰, 기기 미확인. 상세·근거 줄은 세션 노트 `paidqa1120-A~E-*.md`)
+### 3-9A. PAIDQA1120 남은 발견 (11/20 정적 리뷰. A4~E8·PostHog 수정은 코드 완료라 2-7로 옮김. 상세·근거 줄은 세션 노트 `paidqa1120-A~E-*.md`)
 
-- [ ] A4: 시스템이 끝낸 테이크는 복사로 사진 앱에 넣는데, 용량이 거의 없으면 복사가 실패(로그만)하고 알림은 "saved to Photos"라고 함. 파일은 tmp에서 다음 실행을 기다림. `CameraPhotoLibraryImporter.swift`
-- [ ] A5: Quick Take에서 저장 등록은 성공했는데 미리보기 복원 오류가 나면 "녹화 실패" 알림. `CameraCaptureController+RecordingSession.swift`
-- [ ] A6: 사진 셔터에는 저장 공간 검사가 없음(녹화에는 있음). 가득 찬 폰에서 찍을 때마다 원시 쓰기 오류. `CameraPhotoLibraryImporter.swift`
-- [ ] B2: 자동으로 끝난 Quick Take(중단·발열·용량·writer 실패) 뒤 Photo 화면 뒤에 1080p 영상 그래프가 남아 다음 사진이 셔터 시점에 세션을 다시 만듦.
-- [ ] B3: 실행 중인 카메라가 중단(전화 등)돼도 화면에 표시가 없고 멈춘 미리보기 위에 셔터가 켜져 있음.
-- [ ] B4·E7 인터벌 사진: 장수 표시가 성공이 아니라 시도 횟수, 계속 실패해도 반복이 끝나지 않음, 정지해도 카운트다운 중인 한 장은 찍힘, Photo 메뉴 문구가 "30 fps 클립이 된다"고 함(`SensorPreviewMenuView.swift`).
-- [ ] C5: 응답 없는 사진 delegate가 Multi Photo를 모드 이탈 전까지 막음(15초 뒤 나머지 렌즈는 저장되지만 `activeDelegates`가 `stop()`에서만 비워져 이후 촬영이 7초 뒤 실패).
-- [ ] C6: Multi Camera critical 압박의 "해상도 축소"는 8비트 BGRA 모서리 자르기이고 세그먼트 병합이 테이크 전체를 다시 인코딩(3-3·3-8 기존 항목과 같은 원인). critical이면 2초 안에 테이크를 끝내므로 세그먼트 교체를 끄는 것이 가장 단순.
-- [ ] D5: Horizon·실시간 LUT 원본 포맷 풀 생성 실패를 매 프레임 재시도(G8-15 그대로).
-- [ ] D 미확인: GPU `waitUntilCompleted`에 앱 상태 검사가 없음(백그라운드 진입 직후 프레임), "Processed only" 테이크의 정지 후 그레이딩이 계속 실패할 때 원본이 저장되는지.
-- [ ] E8: `ProductDiagnostics.report`가 호출 스레드(영상 데이터 큐 포함)에서 가림 처리와 posthog-ios 파일 쓰기를 함(이벤트당 2초·20회 제한 안).
-- [ ] E U1 [18]: Video + 인터벌 + ProRes가 `AVAssetWriterInput`에 비트레이트·재정렬 키를 `canApply` 없이 넘김(ObjC 예외 가능). iPhone 18 Pro Max에서 한 번 실행.
-- [ ] PostHog 잡음: 백그라운드 진입마다 `capture_session_interrupted`(reason 1)·`multi_photo_service_capture_session_interrupted`가 warn으로 전송됨(11/19~20 로그의 대부분). reason 1은 보내지 않게 할지 검토.
+- [ ] D 미확인: "Processed only" 테이크의 정지 후 그레이딩이 계속 실패할 때 원본이 저장되는지(백그라운드 GPU 검사는 2-7에 있음).
 - [ ] Portrait·Cinematic·Creator 고유 경로, 사진 LUT·Light 효과, 연사(버튼에서 닿는 경로 없음)는 이번 리뷰에서 깊이 보지 못함.
 
 ### 3-10. 진단·로그

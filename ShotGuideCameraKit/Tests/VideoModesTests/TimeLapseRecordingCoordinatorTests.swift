@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 import XCTest
 @testable import VideoModes
-import VideoModeRuntime
+@testable import VideoModeRuntime
 
 final class TimeLapseRecordingCoordinatorTests: XCTestCase {
     func testFinishWithoutFramesRejectsTakeAndRemovesOutput() async {
@@ -52,6 +52,27 @@ final class TimeLapseRecordingCoordinatorTests: XCTestCase {
         }
         wait(for: [reported], timeout: 2)
         recorder.cancel()
+    }
+
+    // PRORESINT1121: ProRes with an interval crashed iPhone 18 Pro Max in AVAssetWriterInput's initializer
+    // (bitrate and reordering keys); every codec's settings must be accepted by the writer input.
+    func testEveryCodecProducesSettingsTheWriterInputAccepts() throws {
+        let format = try XCTUnwrap(CMSampleBufferGetFormatDescription(try makeSample(seconds: 0)))
+        for codec in [AVVideoCodecType.h264, .hevc, .proRes422] {
+            let recorder = TimeLapseRecordingCoordinator(
+                outputURL: FileManager.default.temporaryDirectory.appendingPathComponent("unused.mov"),
+                playbackFrameRate: 30, captureIntervalSeconds: 1, videoCodec: codec,
+                hdrEnabled: false, rotationAngle: 0, metadata: [])
+            let settings = recorder.videoSettings(for: format)
+            let writer = try AVAssetWriter(
+                outputURL: FileManager.default.temporaryDirectory.appendingPathComponent("codec-\(UUID().uuidString).mov"),
+                fileType: .mov)
+            XCTAssertTrue(writer.canApply(outputSettings: settings, forMediaType: .video),
+                          "\(codec.rawValue) settings were rejected")
+            _ = AVAssetWriterInput(mediaType: .video, outputSettings: settings, sourceFormatHint: format)
+            let hasCompression = settings[AVVideoCompressionPropertiesKey] != nil
+            XCTAssertEqual(hasCompression, codec != .proRes422, "\(codec.rawValue) compression keys")
+        }
     }
 
     private func makeSample(seconds: Double) throws -> CMSampleBuffer {
