@@ -973,6 +973,8 @@ extension CameraCaptureController {
             || previous.livePhotoEnabled != updated.livePhotoEnabled
             || previous.photoResolution != updated.photoResolution
             || previous.photoCodec != updated.photoCodec
+            // NATRAW1121: Natural turns off the output features that hide Bayer RAW.
+            || previous.wantsNaturalPhoto != updated.wantsNaturalPhoto
             || previous.videoCodec != updated.videoCodec
             || previous.stabilization != updated.stabilization
             || previous.shakeStabilizationStrength != updated.shakeStabilizationStrength

@@ -317,6 +317,7 @@ extension CameraCaptureService {
             || previousSettings.lensID != requested.lensID
             || previousSettings.photoResolution != requested.photoResolution
             || previousSettings.photoCodec != requested.photoCodec
+            || previousSettings.wantsNaturalPhoto != requested.wantsNaturalPhoto
             || previousSettings.livePhotoEnabled != requested.livePhotoEnabled
             || previousSettings.hdrEnabled != requested.hdrEnabled
             // TFIX1026A: the deferred-delivery switch can only change with the
@@ -588,7 +589,8 @@ extension CameraCaptureService {
            prioritization == .quality,
            FocusStackCapturePolicy.shouldExecute(
                mode: settings.mode,
-               usesRawPhotoCodec: settings.photoCodec == .raw,
+               // NATRAW1121: a Natural photo is one RAW frame; a focus stack is several processed ones.
+               usesRawPhotoCodec: settings.photoCodec == .raw || settings.wantsNaturalPhoto,
                livePhotoEnabled: settings.livePhotoEnabled,
                flashModeIsOff: settings.flashMode == .off,
                plan: focusPlan,
@@ -627,10 +629,22 @@ extension CameraCaptureService {
         let livePhotoURL = settings.livePhotoEnabled && photoOutput.isLivePhotoCaptureEnabled
             ? FileManager.default.temporaryDirectory.appendingPathComponent("ShotGuide-Live-\(UUID().uuidString).mov")
             : nil
+        // NATRAW1121: `.speed` is how a burst asks, and a burst stays on the standard pipeline.
+        let naturalPlan = naturalPhotoPlan(for: settings, isBurst: prioritization == .speed)
+        if settings.wantsNaturalPhoto, let fallback = naturalPlan.fallback {
+            CameraDiagnostics.shared.record("natural_photo_fallback", fields: [
+                "reason": fallback.rawValue,
+                "device_type": currentVideoInput?.device.deviceType.rawValue ?? "none",
+                "raw_formats": String(photoOutput.availableRawPhotoPixelFormatTypes.count)
+            ])
+            if let message = fallback.userMessage { CameraUserNotice.post(message) }
+        }
+        let naturalOriginal = NaturalOriginalBox()
         let photoSettings = try makePhotoSettings(
             for: settings,
-            livePhotoURL: livePhotoURL,
-            prioritization: prioritization
+            livePhotoURL: naturalPlan.isNatural ? nil : livePhotoURL,
+            prioritization: prioritization,
+            naturalBayerFormat: naturalPlan.pixelFormat
         )
         // SHUSIL1006: retain the actual native request, so a quiet Portrait
         // render is not mistaken for a different shutter policy or photo size.
@@ -672,6 +686,8 @@ extension CameraCaptureService {
                     capturedAt: capturedAt,
                     lensPosition: currentVideoInput?.device.lensPosition,
                     focusStackPlan: focusStackPlan,
+                    naturalDevelop: naturalPlan.isNatural ? .standard : nil,
+                    naturalOriginal: naturalOriginal,
                     onCaptured: onShutterReleased
                 ) { [weak self] result in
                     Task { await self?.completePhotoCapture(result, id: requestID) }
@@ -699,7 +715,13 @@ extension CameraCaptureService {
         }, onCancel: { [weak self] in
             Task { await self?.cancelPhotoCapture(id: requestID) }
         })
+        if naturalPlan.isNatural {
+            try await finishNaturalPhoto(result, original: naturalOriginal.data, settings: settings)
+        }
         var timedMetadata = result.metadata.merging(shutterReadback) { _, value in value }
+        if let fallback = naturalPlan.fallback, settings.wantsNaturalPhoto {
+            timedMetadata["naturalFallback"] = fallback.rawValue
+        }
         timedMetadata["photoNativeCaptureMilliseconds"] = String(
             (ProcessInfo.processInfo.systemUptime - nativeCaptureStarted) * 1_000
         )
@@ -727,6 +749,50 @@ extension CameraCaptureService {
         return result.replacing(
             metadata: timedMetadata
         )
+    }
+
+    /// NATRAW1121: a Natural shot that could not be developed keeps its DNG in Photos instead of
+    /// being lost; a developed one saves the DNG too when the user asked to keep it.
+    private func finishNaturalPhoto(
+        _ result: CaptureResult,
+        original: Data?,
+        settings: ShotGuideCaptureSettings
+    ) async throws {
+        let developed = result.metadata["naturalDeveloped"] == "true"
+        let savesToPhotos = settings.saveToPhotos || bakesPhotoEffects
+        var savedOriginal = false
+        if let original, savesToPhotos, !developed || settings.naturalKeepsDNG {
+            do {
+                savedOriginal = try await savePhotoToLibrary(
+                    original, pairedVideoURL: nil, isDeferredProxy: false, metadataSnapshot: nil)
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "natural_photo_dng_save_failed")
+            }
+        }
+        CameraDiagnostics.shared.record("natural_photo_finished", fields: [
+            "developed": String(developed),
+            "develop_ms": result.metadata["naturalDevelopMilliseconds"] ?? "",
+            "dng_bytes": String(original?.count ?? 0),
+            "output_bytes": String(result.data?.count ?? 0),
+            "keeps_dng": String(settings.naturalKeepsDNG),
+            "brightness_reference": result.metadata["naturalBrightnessReference"] ?? "",
+            "brightness_before": result.metadata["naturalBrightnessBefore"] ?? "",
+            "exposure_offset": result.metadata["naturalExposureOffset"] ?? "",
+            "boost": result.metadata["naturalBoost"] ?? "",
+            "dng_saved": String(savedOriginal),
+            "raw_dimensions": result.metadata["rawPhotoDimensions"] ?? "",
+            "output_dimensions": "\(result.metadata["photoResolvedWidth"] ?? "")x\(result.metadata["photoResolvedHeight"] ?? "")",
+            "sharpness": result.metadata["naturalSharpness"] ?? "unsupported",
+            "luminance_nr": result.metadata["naturalLuminanceNR"] ?? "unsupported",
+            "color_nr": result.metadata["naturalColorNR"] ?? "unsupported",
+            "local_tone_map": result.metadata["naturalLocalToneMap"] ?? "unsupported",
+            "lens_correction": result.metadata["naturalLensCorrection"] ?? "unsupported"
+        ])
+        guard developed else {
+            throw CaptureError.captureFailed(savedOriginal
+                ? "Natural processing failed. The RAW original was saved."
+                : "Natural processing failed.")
+        }
     }
 
     private func finalizedPhotoResult(

@@ -862,7 +862,9 @@ extension CameraCaptureService {
     /// switches rebuild the photo pipeline and can otherwise interrupt the
     /// live preview.
     private func configurePhotoQualityPipeline(for settings: ShotGuideCaptureSettings) {
-        let usesProcessedPhoto = settings.photoCodec != .raw
+        // NATRAW1121: a Natural photo is a RAW request, so zero shutter lag, responsive capture and
+        // deferred delivery (which can hide Bayer RAW) are off, as they are for RAW.
+        let usesProcessedPhoto = settings.photoCodec != .raw && !settings.wantsNaturalPhoto
         let policy = CameraQualityPolicy.decision(requested: .maximum)
         let plan = StillPhotoOutputQualityPlan.resolve(facts: .init(
             usesProcessedPhoto: usesProcessedPhoto,

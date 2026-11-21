@@ -130,6 +130,7 @@ enum LaunchFlag {
     case uiTestRecordingMicrophone
     case uiTestPhotoCodec
     case uiTestPhotoResolution
+    case uiTestNaturalPhoto
     case uiTestRecordingFrontResolution
     case uiTestRecordingLongRun
     case uiTestRecordingMode
@@ -267,9 +268,9 @@ enum LaunchFlag {
         case .uiTestPhysicalOrientation: "-ShotGuideUITestPhysicalOrientation"
         case .uiTestMultiCameraLayout: "-ShotGuideUITestMultiCameraLayout"
         case .uiTestMenuProbe: "-ShotGuideUITestMenuProbe"
-        // DISTTABLE1112: lens distortion values per rear lens → Documents/DISTTABLE1112/distortion.json.
         case .uiTestMenuSweep: "-ShotGuideUITestMenuSweep"
         case .uiTestMenuSweepScenarios: "-ShotGuideUITestMenuSweepScenarios"
+        // DISTTABLE1112: lens distortion values per rear lens → Documents/DISTTABLE1112/distortion.json.
         case .uiTestDistortionProbe: "-ShotGuideUITestDistortionProbe"
         // PHOTORES1119: largest photo per rear lens, multi-camera vs virtual camera → Documents/PHOTORES1119/resolution.json.
         case .uiTestPhotoResolutionProbe: "-ShotGuideUITestPhotoResolutionProbe"
@@ -305,6 +306,7 @@ enum LaunchFlag {
         case .uiTestRecordingMicrophone: "-ShotGuideUITestRecordingMicrophone"
         case .uiTestPhotoCodec: "-ShotGuideUITestPhotoCodec"
         case .uiTestPhotoResolution: "-ShotGuideUITestPhotoResolution"
+        case .uiTestNaturalPhoto: "-ShotGuideUITestNaturalPhoto"
         case .uiTestRecordingFrontResolution: "-ShotGuideUITestRecordingFrontResolution"
         case .uiTestRecordingLongRun: "-ShotGuideUITestRecordingLongRun"
         case .uiTestRecordingMode: "-ShotGuideUITestRecordingMode"

@@ -300,7 +300,10 @@ extension CameraCaptureService {
         let preferredFormat: AVCaptureDevice.Format?
         switch settings.singleCameraMode {
         case .photo, .multiPhoto:
-            preferredFormat = preferredPhotoFormat(for: device, requiresDepth: false, settings: settings)
+            // NATRAW1121: a hand-picked format can lack Bayer RAW (iPhone 11 Pro 1x offered none);
+            // the session's photo preset picks one that has it, as the calibration capture found.
+            preferredFormat = settings.wantsNaturalPhoto
+                ? nil : preferredPhotoFormat(for: device, requiresDepth: false, settings: settings)
         case .pano:
             preferredFormat = preferredPanoramaFormat(for: device)
         case .portrait:

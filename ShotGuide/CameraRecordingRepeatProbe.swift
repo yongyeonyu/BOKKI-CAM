@@ -1125,6 +1125,11 @@ final class CameraRecordingRepeatProbe {
         if let resolution = argument(.uiTestPhotoResolution).flatMap(CapturePhotoResolution.init(rawValue:)) {
             settings.photoResolution = resolution
         }
+        // NATRAW1121: `-ShotGuideUITestNaturalPhoto YES|DNG|NO` (DNG also keeps the Bayer original).
+        if let natural = argument(.uiTestNaturalPhoto) {
+            settings.naturalPhotoChoice = natural != "NO"
+            settings.naturalKeepsDNGChoice = natural == "DNG"
+        }
         camera.applySettings(settings)
         try await wait("photo_settings_ready") { self.ready && self.camera.settings.mode == self.mode }
         // PAIDQA1120: `-ShotGuideUITestUltraWideCorrectionToggle YES|NO` changes the 0.5x correction on the

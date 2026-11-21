@@ -293,6 +293,23 @@ extension CameraControlsView {
                 if mode == .photo {
                     Button("RAW") { onSelectSensorRAW() }
                         .disabled(!sensorRAWAvailable)
+                    // NATRAW1121 (user): one Bayer RAW frame developed by the app, saved as HEIC/JPG.
+                    Divider()
+                    Toggle("Natural", isOn: Binding(
+                        get: { settings.naturalPhotoChoice ?? false },
+                        set: { enabled in
+                            settings.naturalPhotoChoice = enabled
+                            // A Natural photo is a single RAW frame: it has no Live Photo movie.
+                            if enabled { settings.livePhotoEnabled = false }
+                            notifySettingsChanged()
+                        }
+                    ))
+                    .disabled(settings.photoCodec == .raw)
+                    Toggle("Keep DNG", isOn: Binding(
+                        get: { settings.naturalKeepsDNGChoice ?? false },
+                        set: { settings.naturalKeepsDNGChoice = $0; notifySettingsChanged() }
+                    ))
+                    .disabled(!settings.wantsNaturalPhoto)
                 }
             }
         }
@@ -600,6 +617,8 @@ extension CameraControlsView {
                     if settings.livePhotoEnabled, mode.isPhotoMode, settings.horizonLockMode.isEnabled {
                         settings.horizonLockMode = .off
                     }
+                    // NATRAW1121: a Live Photo is Apple's processed still, so Natural turns off with it.
+                    if settings.livePhotoEnabled { settings.naturalPhotoChoice = false }
                     notifySettingsChanged()
                 } label: {
                     Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
@@ -807,6 +826,9 @@ extension CameraControlsView {
                             reason: "Analysis controls are not available for this output") {
                     proControls
                 }
+                // RELQA1121: these two were inside Analysis, which is disabled for multi-camera sessions and
+                // Cinematic, so a screen light turned on with the front camera could not be turned off there.
+                displayWidgetControls
                 // Advanced Settings merged into this panel (button removed).
                 // Processing Quality and Color Style were the merged extras but
                 // are removed at the user's request (Color Style also crashed on
@@ -826,9 +848,6 @@ extension CameraControlsView {
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
         }
-                // RELQA1121: these two were inside Analysis, which is disabled for multi-camera sessions and
-                // Cinematic, so a screen light turned on with the front camera could not be turned off there.
-                displayWidgetControls
         .frame(height: maxHeight)
         // UIPOL1016A: scrolled rows must follow the rounded panel edge and fade out at the
         // bottom instead of leaving a cut-off sliver of the next row on the glass border.
@@ -1082,25 +1101,6 @@ extension CameraControlsView {
         .accessibilityElement(children: .contain)
     }
 
-    private var proControls: some View {
-        VStack(spacing: 10) {
-            VStack(spacing: 8) {
-                // UIMIN1018A: exposure mode lives in the top-bar EV control.
-                // Focus and White Balance moved to the top action bar
-                // (shotguide.camera.focus / .whiteBalance). Removed from here.
-            }
-
-            LazyVGrid(
-                columns: [
-                    GridItem(.adaptive(minimum: 100, maximum: 160), spacing: 10)
-                ],
-                spacing: 10
-            ) {
-                compactToggle(title: cameraUIString("camera.analysis.histogram"), symbol: "chart.bar", isOn: histogramBinding)
-                    .accessibilityIdentifier("shotguide.camera.analysis.histogram")
-                compactToggle(title: cameraUIString("camera.analysis.zebra"), symbol: "lines.measurement.horizontal", isOn: zebraBinding)
-                    .accessibilityIdentifier("shotguide.camera.analysis.zebra")
-                compactToggle(title: cameraUIString("camera.analysis.focusPeaking"), symbol: "scope", isOn: focusPeakingBinding)
     @ViewBuilder
     private var displayWidgetControls: some View {
             if settings.waveformEnabled {
@@ -1126,6 +1126,25 @@ extension CameraControlsView {
             }
     }
 
+    private var proControls: some View {
+        VStack(spacing: 10) {
+            VStack(spacing: 8) {
+                // UIMIN1018A: exposure mode lives in the top-bar EV control.
+                // Focus and White Balance moved to the top action bar
+                // (shotguide.camera.focus / .whiteBalance). Removed from here.
+            }
+
+            LazyVGrid(
+                columns: [
+                    GridItem(.adaptive(minimum: 100, maximum: 160), spacing: 10)
+                ],
+                spacing: 10
+            ) {
+                compactToggle(title: cameraUIString("camera.analysis.histogram"), symbol: "chart.bar", isOn: histogramBinding)
+                    .accessibilityIdentifier("shotguide.camera.analysis.histogram")
+                compactToggle(title: cameraUIString("camera.analysis.zebra"), symbol: "lines.measurement.horizontal", isOn: zebraBinding)
+                    .accessibilityIdentifier("shotguide.camera.analysis.zebra")
+                compactToggle(title: cameraUIString("camera.analysis.focusPeaking"), symbol: "scope", isOn: focusPeakingBinding)
                     .accessibilityIdentifier("shotguide.camera.analysis.focusPeaking")
                 compactToggle(title: cameraUIString("camera.analysis.waveform"), symbol: "waveform.path.ecg", isOn: waveformBinding)
                     .accessibilityIdentifier("shotguide.camera.analysis.waveform")

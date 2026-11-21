@@ -419,11 +419,13 @@ struct CameraControlsView: View {
     }
 
     var photoSaveFormatTitle: String {
-        switch settings.photoCodec {
+        let format = switch settings.photoCodec {
         case .raw: "RAW"
         case .jpeg: "JPG"
         case .heif: settings.savesPhotoAsPNG ? "PNG" : "HEIC"
         }
+        // NATRAW1121: the capsule says when the shot is developed by the app.
+        return settings.wantsNaturalPhoto ? "\(format) N" : format
     }
 
     var videoCodecChoices: [CaptureVideoCodec] {

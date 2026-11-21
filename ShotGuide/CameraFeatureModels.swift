@@ -1176,6 +1176,19 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
     var photoIntervalChoice: Double?
     var photoIntervalSeconds: Double { max(0, photoIntervalChoice ?? 0) }
 
+    /// NATRAW1121: Photo takes one Bayer RAW frame and the app develops it (no Apple fusion,
+    /// sharpening or local tone mapping). Optional so earlier saved settings still decode.
+    var naturalPhotoChoice: Bool?
+    /// NATRAW1121: also save the Bayer DNG a Natural photo was developed from.
+    var naturalKeepsDNGChoice: Bool?
+    /// The session is built for Natural: Photo mode, a processed codec and no Live Photo.
+    var wantsNaturalPhoto: Bool {
+        NaturalPhotoPlan.wantsNaturalSession(
+            requested: naturalPhotoChoice ?? false, isPhotoMode: mode == .photo,
+            usesRawCodec: photoCodec == .raw, livePhotoEnabled: livePhotoEnabled)
+    }
+    var naturalKeepsDNG: Bool { wantsNaturalPhoto && (naturalKeepsDNGChoice ?? false) }
+
     var videoContainer: CaptureVideoContainer { videoContainerChoice ?? .mov }
     /// PNG is a save-time conversion of the processed still; RAW keeps its DNG.
     var savesPhotoAsPNG: Bool { (photoPNGChoice ?? false) && photoCodec != .raw }

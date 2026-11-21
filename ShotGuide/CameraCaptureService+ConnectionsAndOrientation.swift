@@ -676,8 +676,12 @@ extension CameraCaptureService {
         for settings: ShotGuideCaptureSettings,
         livePhotoURL: URL?,
         prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality,
-        records: Bool = true
+        records: Bool = true,
+        naturalBayerFormat: OSType? = nil
     ) throws -> AVCapturePhotoSettings {
+        if let naturalBayerFormat {
+            return makeNaturalPhotoSettings(for: settings, pixelFormat: naturalBayerFormat, records: records)
+        }
         let rawPixelFormat = photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
             AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
         })
@@ -778,12 +782,78 @@ extension CameraCaptureService {
         return photoSettings
     }
 
+    /// NATRAW1121: what the output offers as RAW right now, classified for `NaturalPhotoPlan`.
+    func naturalRAWFormats() -> [NaturalRAWFormat] {
+        photoOutput.availableRawPhotoPixelFormatTypes.map {
+            NaturalRAWFormat(
+                pixelFormat: $0,
+                isBayer: AVCapturePhotoOutput.isBayerRAWPixelFormat($0),
+                isAppleProRAW: AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
+            )
+        }
+    }
+
+    func naturalPhotoPlan(for settings: ShotGuideCaptureSettings, isBurst: Bool) -> NaturalPhotoPlan {
+        NaturalPhotoPlan.resolve(facts: .init(
+            requested: settings.naturalPhotoChoice ?? false,
+            isPhotoMode: settings.mode == .photo,
+            usesRawCodec: settings.photoCodec == .raw,
+            livePhotoEnabled: settings.livePhotoEnabled || photoOutput.isLivePhotoCaptureEnabled,
+            isBurst: isBurst,
+            rawFormats: naturalRAWFormats()
+        ))
+    }
+
+    /// NATRAW1121: a RAW-only request for one Bayer frame. No processed companion is asked for, so
+    /// Apple's fusion, sharpening and tone mapping have nothing to render; the app develops the DNG.
+    private func makeNaturalPhotoSettings(
+        for settings: ShotGuideCaptureSettings,
+        pixelFormat: OSType,
+        records: Bool
+    ) -> AVCapturePhotoSettings {
+        let photoSettings = AVCapturePhotoSettings(rawPixelFormatType: pixelFormat)
+        if photoOutput.supportedFlashModes.contains(settings.flashMode.avMode) {
+            photoSettings.flashMode = settings.flashMode.avMode
+        }
+        photoSettings.maxPhotoDimensions = photoOutput.maxPhotoDimensions
+        // NATBRIGHT1121: a small Apple-rendered thumbnail inside the RAW is the brightness reference
+        // for the develop step. Only a codec the settings list is set (anything else throws).
+        if let thumbnailCodec = photoSettings.availableRawEmbeddedThumbnailPhotoCodecTypes.first {
+            photoSettings.rawEmbeddedThumbnailPhotoFormat = [
+                AVVideoCodecKey: thumbnailCodec, AVVideoWidthKey: 640, AVVideoHeightKey: 480
+            ]
+        }
+        // `.speed` is the lowest level, so it is always within the output's maximum.
+        photoSettings.photoQualityPrioritization = avPhotoQualityPrioritization(
+            from: NaturalPhotoPlan.qualityPrioritization)
+        photoSettings.isAutoVirtualDeviceFusionEnabled = NaturalPhotoPlan.isAutoVirtualDeviceFusionEnabled
+        photoSettings.isAutoContentAwareDistortionCorrectionEnabled =
+            NaturalPhotoPlan.isAutoContentAwareDistortionCorrectionEnabled
+        let shutterSound = PhotoShutterSoundConfiguration.apply(to: photoSettings, output: photoOutput)
+        if records {
+            CameraDiagnostics.shared.record("natural_photo_configured", fields:
+                shutterSound.diagnosticFields.merging([
+                    "pixel_format": String(pixelFormat),
+                    "codec": settings.photoCodec.rawValue,
+                    "photo_width": String(photoSettings.maxPhotoDimensions.width),
+                    "photo_height": String(photoSettings.maxPhotoDimensions.height),
+                    "quality_prioritization": String(photoSettings.photoQualityPrioritization.rawValue),
+                    "keeps_dng": String(settings.naturalKeepsDNG),
+                    "brightness_reference": String(photoSettings.rawEmbeddedThumbnailPhotoFormat != nil)
+                ]) { _, value in value })
+        }
+        return photoSettings
+    }
+
     /// PREPPH1106 (idea C7): reserve the still pipeline before the first shutter, as Multi Photo already
     /// does. The first of ten Horizon photos on iPhone 11 Pro took 1.33 s to save, the next 0.82 and 0.77 s.
     func prepareStillPhotoSettings(for settings: ShotGuideCaptureSettings) {
         guard settings.mode == .photo || settings.mode == .portrait,
               session.outputs.contains(photoOutput),
-              let prepared = try? makePhotoSettings(for: settings, livePhotoURL: nil, records: false) else { return }
+              let prepared = try? makePhotoSettings(
+                  for: settings, livePhotoURL: nil, records: false,
+                  naturalBayerFormat: naturalPhotoPlan(for: settings, isBurst: false).pixelFormat
+              ) else { return }
         let started = ProcessInfo.processInfo.systemUptime
         let codec = settings.photoCodec.rawValue
         let mode = settings.mode.rawValue

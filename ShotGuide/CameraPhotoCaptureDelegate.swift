@@ -19,6 +19,17 @@ struct PhotoCaptureMediaServicesResetError: LocalizedError, Sendable {
     var errorDescription: String? { "Capture failed: \(message)" }
 }
 
+/// NATRAW1121: carries the Bayer DNG of a Natural shot from the photo callback to the capture service.
+final class NaturalOriginalBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Data?
+
+    var data: Data? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
 // RFC0181006: native photo result assembly; CameraCaptureService owns its lifetime.
 final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     private let settings: ShotGuideCaptureSettings
@@ -26,6 +37,9 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     private let lensPosition: Float?
     private let focusStackPlan: FocusStackPlan
     private let completion: (Result<CaptureResult, Error>) -> Void
+    /// NATRAW1121: non-nil for a Natural shot; the RAW that arrives is developed with these values.
+    private let naturalDevelop: NaturalRAWDevelopSettings?
+    private let naturalOriginal: NaturalOriginalBox?
     /// SHUTFREE1101: called once the sensor exposure is done (processing still runs), so the
     /// shutter can be released for the next photo.
     private let onCaptured: (() -> Void)?
@@ -47,9 +61,13 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         capturedAt: Date,
         lensPosition: Float?,
         focusStackPlan: FocusStackPlan,
+        naturalDevelop: NaturalRAWDevelopSettings? = nil,
+        naturalOriginal: NaturalOriginalBox? = nil,
         onCaptured: (() -> Void)? = nil,
         completion: @escaping (Result<CaptureResult, Error>) -> Void
     ) {
+        self.naturalDevelop = naturalDevelop
+        self.naturalOriginal = naturalOriginal
         self.settings = settings
         self.capturedAt = capturedAt
         self.lensPosition = lensPosition
@@ -225,6 +243,42 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
             completion(.failure(CaptureError.captureFailed("There is no photo data.")))
             return
         }
+        if let naturalDevelop {
+            developNatural(photoData, settings: naturalDevelop, resolvedSettings: resolvedSettings)
+            return
+        }
+        finish(photoData, resolvedSettings: resolvedSettings)
+    }
+
+    /// NATRAW1121: the RAW is developed off the capture callback queue; the pipeline then receives
+    /// an ordinary HEIF/JPEG. A RAW that cannot be developed is passed on undeveloped and the
+    /// service saves it rather than losing the shot.
+    private func developNatural(
+        _ dng: Data,
+        settings develop: NaturalRAWDevelopSettings,
+        resolvedSettings: AVCaptureResolvedPhotoSettings
+    ) {
+        naturalOriginal?.data = dng
+        let codec = settings.photoCodec
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let started = ProcessInfo.processInfo.systemUptime
+            if let output = NaturalRAWDeveloper.develop(dng, codec: codec, settings: develop) {
+                metadata.merge(output.readback) { _, new in new }
+                metadata["photoResolvedWidth"] = String(output.width)
+                metadata["photoResolvedHeight"] = String(output.height)
+                // The developed pixels are upright; the DNG's tag no longer describes them.
+                metadata[kCGImagePropertyOrientation as String] = "1"
+                metadata["naturalDevelopMilliseconds"] = String(
+                    Int((ProcessInfo.processInfo.systemUptime - started) * 1_000))
+                finish(output.data, resolvedSettings: resolvedSettings)
+            } else {
+                metadata["naturalDeveloped"] = "false"
+                finish(dng, resolvedSettings: resolvedSettings)
+            }
+        }
+    }
+
+    private func finish(_ photoData: Data, resolvedSettings: AVCaptureResolvedPhotoSettings) {
         var resultMetadata = metadata
         resultMetadata["captureTimestampSeconds"] = String(timestampSeconds)
         resultMetadata["rawPhotoDimensions"] = "\(resolvedSettings.rawPhotoDimensions.width)x\(resolvedSettings.rawPhotoDimensions.height)"
