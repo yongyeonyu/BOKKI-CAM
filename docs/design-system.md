@@ -4,10 +4,10 @@
 |---|---|
 | 규격 버전 | 1.0.0 (`BokkiDesignSystem.version`) |
 | 코드 | `ShotGuideCameraKit/Sources/CameraUI/DesignSystem/` |
-| 검사 | `ShotGuideCameraKit/Tests/CameraUITests/BokkiDesignSystemTests.swift` (24개) |
+| 검사 | `ShotGuideCameraKit/Tests/CameraUITests/BokkiDesignSystemTests.swift` |
 | 적용 범위 | 촬영 화면 크롬, 설정 패널, 프리뷰 오버레이, 라이드 HUD, 라이브러리 브라우저 |
 | 적용 제외 | LUT 적용 결과 이미지, 사용자 오버레이 사진, 영상 합성 결과물(색 관리 대상) |
-| 현재 상태 | 토큰·컴포넌트 추가 완료, 기존 화면은 미치환(병존) |
+| 현재 상태 | 토큰·컴포넌트 있음, 기존 화면은 대부분 미치환(병존). 리터럴 기준선은 `Scripts/design-token-baseline.txt`(값은 내려가기만 함, `Scripts/audit_design_tokens.sh`) |
 
 ---
 
@@ -164,15 +164,7 @@
 
 ## 9. 마이그레이션
 
-현재 상태(실측):
-
-| 항목 | 호출 수 | 서로 다른 값 |
-|---|---|---|
-| `.white.opacity(...)` | 93 | 37 |
-| `.black.opacity(...)` | 72 | 27 |
-| `.system(size: ...)` | 75 | 22 |
-| `cornerRadius:` | 59 | 15 |
-| `Color(red:...)` | 27 | — |
+현재 리터럴 수의 기준선은 `Scripts/design-token-baseline.txt`(`white_opacity`·`black_opacity`·`system_font_size`·`corner_radius`·`color_rgb_literal`)이고 `Scripts/audit_design_tokens.sh`가 늘어나지 않았는지 검사한다(G2 게이트). 줄이면 `--update`로 기준선을 내린다.
 
 치환 예:
 
@@ -194,8 +186,8 @@ Text(title)
 
 3단계 적용:
 
-1. **병존(완료)** — 토큰·컴포넌트 추가. 기존 화면 무변경. 빌드·테스트 통과.
-2. **크롬 1개 영역** — 상단 액션 행 또는 모드 선택 행 하나만 치환하고 iPhone 11 Pro·18 Pro Max에서 실기기 확인. 여기서 레이아웃 회귀가 나오면 토큰이 아니라 적용 범위를 줄인다.
+1. **병존** — 토큰·컴포넌트가 있고 기존 화면은 그대로.
+2. **크롬 1개 영역**(적용 중인 화면은 `rg -l 'bokkiTextStyle|BokkiColors' ShotGuide`) — 상단 액션 행 또는 모드 선택 행 하나만 치환하고 iPhone 11 Pro·18 Pro Max에서 실기기 확인. 여기서 레이아웃 회귀가 나오면 토큰이 아니라 적용 범위를 줄인다.
 3. **확대** — 설정 패널 → HUD → 라이브러리. 화면당 1커밋, 각 커밋에 `.white.opacity` 신규 사용 0을 확인.
 
 금지:
@@ -210,7 +202,7 @@ Text(title)
 # 컴파일 (Swift 6 모드)
 cd "ShotGuideCameraKit"
 xcodebuild -scheme CameraUI -destination 'generic/platform=iOS' \
-  -derivedDataPath /tmp/bokki-ds-dd CODE_SIGNING_ALLOWED=NO \
+  -derivedDataPath /Volumes/BOKKICamWork/tmp/<요청ID>/ds-dd CODE_SIGNING_ALLOWED=NO \
   OTHER_SWIFT_FLAGS='$(inherited) -disable-sandbox' build
 
 # 토큰 회귀 검사
@@ -220,9 +212,4 @@ xcodebuild -scheme CameraUI -destination 'generic/platform=iOS' \
 Scripts/run_host_tests.sh
 ```
 
-실행 결과(2026-10-24): 디자인 토큰 24검사 + 녹화 경과 시계 10검사 = 34검사, 0 실패.
-
-
-검사 항목(24개): 다크/라이트 텍스트 대비, 신호색 라이트 텍스트 금지, 신호 면 잉크 라벨, 유리 면 대비, 토큰 이름 유일성, 기존 시안·가이드색 연속성, 타입 스케일 순서, 10pt 하한, 행 높이, 수치 고정, 간격 그리드, 반경 순서, 터치 하한, 선 두께, 상태 상호작용·불투명도·사유, 모션 시간·모션 줄이기, 대비 계산기 기준값.
-
-**검증하지 않은 것**: 실기기 렌더링, Dynamic Type 최대 크기에서의 레이아웃, VoiceOver 실제 낭독, 다크/라이트 전환 시 패널 색. 이 항목은 2단계 적용 후 실기기에서 확인해야 한다.
+검사 항목(`BokkiDesignSystemTests`): 다크/라이트 텍스트 대비, 신호색 라이트 텍스트 금지, 신호 면 잉크 라벨, 유리 면 대비, 토큰 이름 유일성, 기존 시안·가이드색 연속성, 타입 스케일 순서, 10pt 하한, 행 높이, 수치 고정, 간격 그리드, 반경 순서, 터치 하한, 선 두께, 상태 상호작용·불투명도·사유, 모션 시간·모션 줄이기, 대비 계산기 기준값.

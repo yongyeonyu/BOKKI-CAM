@@ -48,15 +48,13 @@ iPhone 18 Pro and Pro Max only (`DeviceFeatures.gradesFormulaPerPixel`). The app
 - The picker marks these looks with a CPU icon.
 - Leveled Multi Camera keeps such looks on the deferred grade, because its live render has no finish.
 
-Measured on iPhone 18 Pro Max (2026-11-11, `build/validation/LUTPIXEL1111/`): against Core Image, mean ΔE2000 0.06–0.22 per look per pixel against 0.07–0.39 from the lattice, p99 at most 2.3 against 5.1. 4K frame cost p50 2.2–3.8 ms, p95 at most 4.5 ms (lattice 1.6 / 3.6 ms).
-
 ## Face finish
 
 `CameraLUTFaceGuard.softGlow` (FACEGLOW1102, FACESMOOTH1102) is a position-dependent finish, not part of a recipe. Seoul only, faces only: fine lines and pores take a blurred copy where they are close to their surroundings, eyes, brows and lips stay, then a little blurred light is screened on top. It needs a blur, so a look with it takes the deferred grade, not the live lattice. The look's row in the picker shows a sparkle on its face icon.
 
 On iPhone 11 Pro, one face adds about 6 ms per 1080p frame on the GPU and about 15 ms per 4K frame. Frames with no face add nothing.
 
-LUTMERGE1103: Lisbon became Porto and Quebec became Kyoto. `CameraLUTPresets.currentIdentifier` carries saved selections and queued takes across.
+LUTMERGE1103: Lisbon is now Porto and Quebec is now Kyoto; `CameraLUTPresets.currentIdentifier` carries saved selections and queued takes across. LUT names are all cities and never Chinese cities, Hong Kong and Macau included (`LUTNOCN1031`).
 
 ## Berlin and skin
 
@@ -102,9 +100,9 @@ Default colours: the chart's 24 patches, the 10 Monk skin tones and a 12-step hu
 
 Each row has `sent_p3`, `raw_linear_p3` (sensor, white screen = 1), `photo_p3` (Apple's processing, what a look receives from a photo) and `looks` (each look's output for that shot). Shots are kept in `Documents/CALIB1101/latest`, never in Photos. Video frames take another path through Apple's processing, which this does not measure.
 
-### Chart check (FORMULA1102)
+### What the recipes correct against the chart
 
-The 24 patches shot by iPhone 18 Pro Max on 2026-11-01 (`Documents/CALIB1101/latest/03…05-Chart-*.heic`, HEIC from the first calibration sequence, 1.0.3 build 119) read ΔE2000 13.0 against the X-Rite values, at most 19.1, with greys about 18 L* too bright, white clipped and a blue cast (b* −15). Exposure and white balance alone give 6.6, and a tone curve on the neutrals 5.7. That is Apple's processing and the iPad screen, not the looks, so it is not built into any recipe: it belongs to the calibration profile, which runs before the look and measures linear RAW. What the recipes correct is what the looks themselves do to the chart's reference colours: skin hue under the cubes of Rome, Paris and Stockholm, and washed-out skin in Santorini. Stockholm's cube still turns skin about −70° and relies on the face guard.
+The chart readings (Apple's processing and the iPad screen: greys too bright, white clipped, a blue cast) are not built into any recipe: they belong to the calibration profile, which runs before the look and measures linear RAW. What the recipes correct is what the looks themselves do to the chart's reference colours: skin hue under the cubes of Rome, Paris and Stockholm, and washed-out skin in Santorini. Stockholm's cube still turns skin about −70° and relies on the face guard.
 
 ## Speed
 

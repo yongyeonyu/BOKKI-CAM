@@ -1,18 +1,20 @@
-# ShotGuide 전용 채팅 프로토콜 — SEP0926A01 (2026-10-05 갱신)
+# ShotGuide 전용 채팅 프로토콜 — SEP0926A01
 
 이 채팅은 ShotGuide만 담당한다. TaptionPlan 등 다른 프로젝트의 파일·Git·빌드·배포·기기 작업은 하지 않고, 필요하면 해당 채팅에 전달할 내용만 만든다.
 
 ## 작업 경계
-- 저장소 `/Users/u_mo_c/Documents/BOKKI Cam`, 원격 `https://github.com/yongyeonyu/BOKKI-CAM.git` `main`. 옛 경로 `~/Documents/taption cam`은 2026-10-25에 별칭(심볼릭 링크)까지 제거했다. 옛 경로를 쓰는 명령·문서를 새로 만들지 않는다.
+- 저장소 `/Users/u_mo_c/Documents/BOKKI Cam`, 원격 `https://github.com/yongyeonyu/BOKKI-CAM.git` `main`. 옛 경로 `~/Documents/taption cam`은 제거됐다. 옛 경로를 쓰는 명령·문서를 새로 만들지 않는다.
 - 구현 `ShotGuide/` + `ShotGuideCameraKit/`·`Packages/`, 테스트 `ShotGuideTests/`·`ShotGuideUITests/`.
 - 요청 `temp.md`, 남은 작업·실기기 테스트·테스트 현황 [test.md](../test.md), 규칙 [engineering-rules.md](engineering-rules.md), 명령 [development-validation.md](development-validation.md).
-- TestFlight: 처리 완료 빌드를 `BOKKI CAM Internal` 그룹(기존 ShotGuide Internal, 동일한 ID `6a07ae25-4122-4f8d-b215-16874a39683b`)에 추가하고 그룹 빌드 목록·테스터 화면 노출까지 readback(TFINT82901, BRNALL1008).
+- TestFlight: 처리 완료 빌드를 `BOKKI CAM Internal` 그룹(ID `6a07ae25-4122-4f8d-b215-16874a39683b`)에 추가하고 그룹 빌드 목록·테스터 화면 노출까지 readback(TFINT82901, BRNALL1008). 절차는 [testflight-automation.md](testflight-automation.md).
+- 세션 운영: 여러 Claude 세션이 같은 체크아웃에서 일하고 세션별 브랜치는 없다. 다른 세션의 파일은 stage·커밋하지 않고 자기 파일만 경로로 커밋한다([engineering-rules.md §12](engineering-rules.md)).
 - 멀티카메라는 HW only 기본, SW + HW는 명시 선택 시에만. 선택·적용·미지원 사유·실기기 결과를 따로 기록(MCOPT82901).
 - 실기기 사용: 대표님의 현재 승인 범위에서 설치·실행·로그·자동 촬영 시험을 진행한다. 실제 파지·에어팟 착용·사용자 화면 수락처럼 자동화가 대신할 수 없는 조작만 요청한다. 진행 중인 녹화·PhotoKit 삭제는 먼저 상태를 읽고 보존한다.
 - `SIMRUL1003`: 두 실기기 검증이 기본, 시뮬레이터는 사전 확인 뒤에만. 기준은 [engineering-rules.md §10](engineering-rules.md#10-실기기-기본시뮬레이터-사전-확인과-폐기--simrul1003).
 
 ## 유지할 제품 결정
 - 출시 우선순위(11/4): Stop 직후 사진·영상 저장이 먼저다(30분 Multi Camera도). 그걸 못 지키는 기능은 끈다. 기능 순위 1 Multi Camera, 2 Horizon, 3 Action, 4 LUT, 5 HUD, 6 Enhanced Mic(AirPods 녹음은 따로 높음). 기능이 부딪히면 높은 순위를 지키고 낮은 쪽을 끄자고 제안한다. 해상도·FPS를 스스로 낮추지 않는다(CRITFL1005). 기기 기준은 iPhone 11 Pro가 최소, iPhone 18 Pro Max가 최대 사양(기종별 규칙은 [device-feature-table.md](device-feature-table.md)). 방향: 카메라는 원본과 설정 데이터를 남기고 사후 처리는 BOKKI Filter로 옮긴다.
+- 접근 정책(PAY1120): 7일 무료 체험 뒤 일회성 구매(`com.taption.shotguide.unlock`)로만 열린다. 첫 화면은 두 버튼 "Unlock Unlimited · 가격"과 "Free Trial · 7 Days"(체험 시작 전에만)이고 Restore Purchases는 아래에 작게 둔다. 체험이 끝나면 구매 버튼만 보인다.
 - 마지막 모드·모드별 JSON 복원, 앱 시작 시 수평고정 OFF.
 - 사진 수평고정은 기기 방향을 따르고, 영상은 활성화 시점 방향 유지.
 - 수평고정: 4:3 기본(Video는 1:1도 허용), 활성화 시 초광각·최대 지원 해상도·그 해상도의 최대 FPS, 이후 수동 변경 허용. 요청값과 적용값을 구분 표시.
@@ -27,13 +29,13 @@
 - night_glow LUT 이름은 Bangkok.
 - Horizon 저장 해상도는 ±15° 크롭 뒤 4:3(1514×2018) 그대로 둔다.
 - Dual Aspect 전면 칸은 기본으로 화면·저장 모두 미러, 칸별 미러를 끄면 그 선택을 유지한다(FRMIR1108).
-- Multi Photo: 망원 없는 기종은 있는 후면 렌즈 2개로 연다(TWOLENS1114). Processed + 합성 촬영은 합성본 + 역할별 사진 3장 모두 결과물이다(MPOUT1112).
+- Multi Photo: 망원 없는 기종은 있는 후면 렌즈 2개로 연다(TWOLENS1114). Multi Photo Merge(합성)는 숨겼다(MERGEOFF1120, `MultiPhotoMergeMode.isOffered = false`). 코드는 남아 있어 `true`로 되돌리면 다시 열리지만 제공 기능으로 설명하지 않는다. 합성이 켜졌을 때 Processed + 합성 촬영은 합성본 + 역할별 사진 3장 모두 결과물이다(MPOUT1112).
 - 저장 공간: 남은 공간 500 MB 미만이면 녹화를 시작하지 않고, 녹화 중 200 MB 아래면 멈추고 저장한다. 안내는 OK 버튼 있는 알림창(STORAGE1114).
 - 위치 태그는 기본 켜짐, 설정의 `Location Tagging`으로 끌 수 있다. HUD 지도는 유지하고 수집 데이터로 선언하지 않는다(타일 요청은 처리방침 본문에 설명, LISTURL1116). 법적 고지는 설정 맨 아래 About 한 줄. "Calibrate with BOKKI Chart" 메뉴는 그대로 둔다(11/14).
 - 하지 않음(11/5): ProRes RAW, 사진 브라케팅, 스마트 프레이밍 추천, Edge Light, 시네마틱 사후 초점 편집, 외부 USB-C 카메라, 음악 틀고 녹화, HDR 저장 중 SDR 뷰파인더, Multi Camera 녹화 중 LUT 미리보기 끄기.
 
-## 이름·식별자 (TFREV1026A, 11/8 결정)
-- 번들 ID는 `com.taption.shotguide`(ASC 레코드 `6804921457`, 1.0.3 트레인)로 유지하고 출시 뒤 다시 정한다. 레코드의 번들 ID는 바꿀 수 없고(애플 90055), 새 레코드는 API로 못 만든다. iCloud 컨테이너 `iCloud.com.taption.shotguide`, BGTask 식별자, 컨트롤 kind도 이 번들과 한 묶음이다(`CameraDiagnostics.containerIdentifier`는 entitlements와 같아야 한다).
+## 이름·식별자
+- 번들 ID는 `com.taption.shotguide`(ASC 레코드 `6804921457`, 1.0.3 트레인)로 유지하고 출시 뒤 다시 정한다(TFREV1026A, 11/8 결정). 레코드의 번들 ID는 바꿀 수 없고(애플 90055), 새 레코드는 API로 못 만든다. iCloud 컨테이너 `iCloud.com.taption.shotguide`, BGTask 식별자, 컨트롤 kind도 이 번들과 한 묶음이다(`CameraDiagnostics.containerIdentifier`는 entitlements와 같아야 한다).
 - 바꾸지 않는 내부 이름: 타깃·모듈 `ShotGuide`(테스트의 `@testable import`·`TEST_HOST`가 깨짐), 메타데이터 키 `mdta/com.taption.shotguide.capture`, `UserDefaults` 키(바꾸면 사용자 설정 초기화), 사진 파일명 `ShotGuide-…`(중복 저장 방지·복구가 이 이름으로 찾음), iCloud 로그 폴더 `ShotGuideLogs`. 사용자에게 보이는 이름은 `CFBundleDisplayName = BOKKI CAM`, 앨범 "BOKKI CAM".
 - 폴더·프로젝트(`BOKKI CAM.xcodeproj`)·GitHub 저장소 이름은 BOKKI로 바꿨다. 옛 YYY CAM 소스는 `archive/YYY-CAM-legacy/`(병합하지 않음), 지원 사이트는 `site/`.
 

@@ -1,23 +1,10 @@
 # 고객지원·개인정보처리방침 문안 (통합 보관)
 
-DOCS1024A (2026-10-24): 별도 정적 사이트 저장소 `yyy-cam-support/`를 정리하며, 그 안에만 있던 고객지원 FAQ와 개인정보처리방침 문안을 이 문서로 옮겼습니다. 원본 폴더는 휴지통으로 이동했고, 그 뒤 휴지통이 비워져 **원본은 복구할 수 없습니다**(원격 저장소도 없었습니다). 따라서 **이 문서가 문안의 유일한 사본**이며, 사이트를 다시 게시하려면 이 문서를 기준으로 정적 페이지를 새로 만들어야 합니다. 사이트 아이콘 이미지(1024×1024 PNG)는 함께 사라졌으므로 앱 아이콘에서 다시 내보내야 합니다.
+별도 정적 사이트 저장소(`yyy-cam-support/`)는 사라졌고(원격 저장소도 없었음) **이 문서가 고객지원 FAQ와 개인정보처리방침 문안의 유일한 사본**이다. 사이트를 다시 게시하려면 이 문서를 기준으로 정적 페이지를 새로 만들고 아이콘(1024×1024 PNG)은 앱 아이콘에서 다시 내보낸다. 문안은 앱 이름 `BOKKI CAM`과 문의 주소 `support@bokkiyaw.com` 기준 배포용 최종본이다. 개인정보처리방침 URL은 이미 운영 중인 자체 사이트를 쓰며(App Store Connect에 등록·게시 완료) 이 문서의 문안을 그 사이트와 일치시키는 것이 목적이다.
 
-NAMEFIX1024A (2026-10-24, 사용자 결정): 원본 사이트의 제목·본문·mailto 제목은 모두 옛 이름 `YYY CAM`이었고, 앱 이름은 `BOKKI CAM`입니다. 사용자가 **`BOKKI CAM`으로 치환**하기로 결정했으므로, 이 문서의 문안은 치환을 반영한 배포용 최종본입니다. 원본 표기와의 차이는 §6에 정리했습니다.
+## 1. 사이트 구성(참고)
 
-MAILFIX1024A (2026-10-24, 사용자 요청): 문의 메일 주소를 이전 개인 주소에서 **`support@bokkiyaw.com`**으로 전면 교체했습니다(문서 내 7곳, mailto 링크 포함). 방침 5항·영어 Support 절의 "Gmail" 표기도 공식 주소 기준 문구로 바꿨습니다. 교체 위치는 §8에 정리했습니다.
-
-## 1. 원본 사이트 구성
-
-| 경로 | 내용 |
-|---|---|
-| `dist/index.html` | 고객지원 페이지. 한국어 FAQ 5문항 + 영어 요약 5절, 이메일 문의 카드, 푸터의 개인정보 링크 |
-| `dist/privacy/index.html` | 개인정보처리방침. 한국어 7개 항목 + 영어 7개 항목, 시행일 2026-09-27 |
-| `dist/style.css` | 공통 스타일. 라이트 배경 `#f6f8fc`, 본문색 `#11151d`, 강조 `#1253d6`, 상단 다크 헤더 `#101217`, 본문 최대 폭 1120px, 지원 페이지는 본문+문의 카드 2단(`minmax(0,1fr) 290px`) |
-| `dist/icon.png` | 1024×1024 사이트 아이콘(990,431바이트). 현재 앱 `AppIcon.png`와 동일 파일은 아님 |
-| `.openai/hosting.json` | 정적 배포 설정. `"static": {"directory": "dist"}`, `project_id` `appgprj_6ab9294761908191979af86a7bc27ea7` |
-
-- Git: 로컬 저장소, 원격 없음. HEAD `95a8cf1` "Update Site source". 정리 시점 미커밋 변경 3건 = 아이콘 교체, 두 HTML의 `icon.png?v=reflection` 캐시 갱신(본문 문구 변경 없음).
-- 문의처·시행일: 이전 개인 주소 → 현재 **`support@bokkiyaw.com`**(MAILFIX1024A). 시행일 2026-09-27.
+정적 두 페이지: 고객지원(`index.html`: 한국어 FAQ 5문항 + 영어 요약 5절 + 이메일 문의 카드 + 푸터의 개인정보 링크)과 개인정보처리방침(`privacy/index.html`: 한국어·영어 각 7항목, 현재 시행일 2026-11-14). 스타일은 라이트 배경 `#f6f8fc`, 본문색 `#11151d`, 강조 `#1253d6`, 상단 다크 헤더 `#101217`, 본문 최대 폭 1120px, 지원 페이지는 본문 + 문의 카드 2단(`minmax(0,1fr) 290px`).
 
 ## 2. 고객지원 FAQ (한국어)
 
@@ -82,58 +69,10 @@ This policy covers the BOKKI CAM app and its support website. Contact the BOKKI 
 - **Retention and your choices** — Local temporary files and logs are managed by the app and iOS. Deleting the app may leave saved files in Photos or Files; manage those files there. You may request access, correction or deletion of support messages and attachments by emailing us. We retain support correspondence while needed to resolve your request and related follow-up, and delete it when no longer needed unless retention is required by law.
 - **Sharing and changes** — We do not sell personal information or use it for advertising profiling. Information is shared only through your chosen sharing actions, requested support, necessary service processing, or legal requirements. We update this page and its effective date when practices change. Contact: support@bokkiyaw.com.
 
-## 6. 이름 치환 기록과 기존 사이트 갱신 시 확인할 것
+## 6. 갱신 규칙
 
-NAMEFIX1024A로 옛 이름 `YYY CAM`을 `BOKKI CAM`으로 바꿨습니다. 원본 사이트에서 치환한 위치는 다음과 같고, 그 밖의 문구는 원문 그대로입니다.
-
-| 위치 | 원본 | 현재 |
-|---|---|---|
-| `index.html` `<title>` | `YYY CAM — 고객지원 / Support` | `BOKKI CAM — 고객지원 / Support` |
-| `index.html` 브랜드·eyebrow·아이콘 alt | `YYY CAM`, `YYY CAM / SUPPORT`, `YYY CAM 앱 아이콘` | `BOKKI CAM`, `BOKKI CAM / SUPPORT`, `BOKKI CAM 앱 아이콘` |
-| `index.html` FAQ 1·2번 본문 | `YYY CAM의 카메라·마이크 권한`, `YYY CAM의 저장 상태` | `BOKKI CAM의 …` |
-| `index.html` 영어 절 제목·본문 | `Help with YYY CAM`, `Check YYY CAM permissions` | `Help with BOKKI CAM`, `Check BOKKI CAM permissions` |
-| `index.html` mailto 제목 | `?subject=YYY%20CAM%20Support` | `?subject=BOKKI%20CAM%20Support` |
-| `index.html` 푸터 | `YYY CAM · 개인정보처리방침 / Privacy Policy` | `BOKKI CAM · …` |
-| `privacy/index.html` `<title>`·eyebrow·푸터 | `YYY CAM — 개인정보처리방침 / Privacy Policy`, `YYY CAM / PRIVACY`, `YYY CAM · 고객지원 / Support` | `BOKKI CAM …` |
-| `privacy/index.html` 도입부·영어 도입부 | `YYY CAM 앱`, `YYY CAM 운영팀`, `the YYY CAM app`, `the YYY CAM team` | `BOKKI CAM 앱`, `BOKKI CAM 운영팀`, `the BOKKI CAM app`, `the BOKKI CAM team` |
-
-- `<meta name="description">`에도 `YYY CAM`이 들어 있었으므로 기존 사이트 갱신 시 함께 `BOKKI CAM`으로 바꿉니다.
-- 방침 문구를 바꾸면 시행일(현재 2026-09-27)을 갱신해야 합니다. 이름 표기만 바꾼 이번 치환은 처리 내용 변경이 아니므로 시행일을 유지합니다.
-- 본문이 말하는 기능(Current Status, 진단 내보내기, 멀티카메라, 위치·속도·지도 HUD)은 앱의 실제 동작과 일치해야 합니다. 기능을 제거하면 방침에서도 빼야 합니다.
-- 개인정보처리방침 URL은 **이미 운영 중인 자체 사이트**를 그대로 씁니다(App Store Connect에 등록·게시 완료). 새 정적 페이지를 만들 필요는 없고, 이 문서의 문안을 기존 사이트에 반영해 문구를 일치시키는 것이 목적입니다.
-- 기존 사이트가 이 폴더(`project_id` `appgprj_6ab9294761908191979af86a7bc27ea7`)에서 배포된 것이라면, 현재 게시본에는 옛 이름 `YYY CAM`과 심박수 문구가 남아 있을 수 있습니다. 이 문서 기준으로 기존 사이트를 갱신해야 스토어 표기·방침과 일치합니다.
-
-## 7. 심박수(건강 정보) 항목 삭제 — POLICY1024A (2026-10-24)
-
-사용자 요청으로 **심박수·건강 정보 항목을 방침에서 삭제**했습니다. 원본 사이트에 있던 아래 문구가 대상입니다.
-
-- 한국어 2항목 세 번째 불릿: "**건강 정보:** 해당 기능을 지원하는 앱 버전과 기기에서 사용자가 허용한 경우 최근 심박수를 촬영 대시보드에 표시할 수 있습니다. 건강 정보는 광고나 마케팅에 사용하지 않습니다."
-- 영어 Optional permissions 중 두 문장: "On supported versions and devices, with your permission, recent heart-rate information may appear in the capture dashboard. Health information is not used for advertising or marketing."
-
-삭제 근거(소스 확인): 현재 `ShotGuide/`·`ShotGuideCameraKit/`에 Apple HealthKit·`HKHealthStore`·심박 관련 코드와 `NSHealth*UsageDescription` 키가 없습니다. `DeviceHealthKit`은 앱 자체의 카메라 자원(열·배터리) 상태 모듈로 Apple 건강 정보와 무관합니다. 즉 심박수 기능은 앱에 없으므로 방침에 남아 있으면 실제 동작과 어긋납니다.
-
-- 삭제 후 남은 선택 권한은 **위치·동작 센서** 두 가지이며, 두 항목의 문구는 원문 그대로입니다.
-- 없던 기능을 빼는 정정이므로 시행일 2026-09-27은 유지합니다. 이후 방침의 처리 내용 자체를 바꾸면 시행일을 갱신합니다.
-- 원본 폴더는 이미 사라졌으므로(휴지통 비움) 옛 문구가 되살아날 경로는 없습니다. 사이트를 다시 만들 때는 이 문서만 기준으로 하세요.
-
-## 8. 메일 주소 교체 — MAILFIX1024A (2026-10-24)
-
-문의 메일 주소를 이전 개인 주소 → **`support@bokkiyaw.com`** 으로 바꿨습니다. 문서 안에서 주소가 나오던 곳은 모두 교체했습니다.
-
-| 위치 | 내용 |
-|---|---|
-| §1 원본 사이트 구성 | 문의처 `support@bokkiyaw.com` |
-| §2 고객지원 FAQ 문의 카드 | 표시 주소 + 버튼 링크 `mailto:support@bokkiyaw.com?subject=BOKKI%20CAM%20Support` |
-| §3 영어 Contact us | `Email support@bokkiyaw.com` |
-| §4 방침 도입부 | `BOKKI CAM 운영팀(support@bokkiyaw.com)` |
-| §4 방침 7항 | `문의 및 권리 행사: support@bokkiyaw.com` |
-| §5 영어 방침 도입부 | `Contact the BOKKI CAM team at support@bokkiyaw.com` |
-| §5 영어 Sharing and changes | `Contact: support@bokkiyaw.com` |
-| §4 방침 5항 | `문의는 공식 문의 주소(support@bokkiyaw.com)로 접수되며, 해당 메일 서비스 제공자를 통해 처리됩니다` |
-| §5 영어 Support and this website | `Support mail is received at our official address (support@bokkiyaw.com) and processed by the email service provider` |
-
-**Gmail 문구 처리(2026-10-24 사용자 결정):** 방침 5항과 영어 Support 절의 "이메일은 Gmail을 통해 처리됩니다 / Email is processed through Gmail"을 **공식 주소 기준 문구로 교체**했습니다. 새 주소가 Google Workspace인지 확인되지 않았으므로 제공자 이름(Gmail)을 쓰지 않고, 공식 문의 주소와 "메일 서비스 제공자"로만 표기했습니다. 이 표기는 어느 메일 호스팅에서도 사실과 어긋나지 않습니다.
-
-주소만 바꾼 이번 변경은 처리 내용 변경이 아니므로 시행일 2026-09-27은 유지합니다.
-
-
+- 방침 처리 내용을 바꾸면 시행일(현재 2026-11-14)을 갱신한다. 표기만 바꾸는 변경(이름·메일 주소)은 시행일을 유지한다.
+- 본문이 말하는 기능(Current Status, 진단 정보 전송, 멀티카메라, 위치·속도·지도 HUD, 구매 안내)은 앱의 실제 동작과 일치해야 한다. 기능을 제거하면 방침에서도 뺀다. 앱에는 HealthKit·심박수 기능이 없으므로 건강 정보 문구를 넣지 않는다(`DeviceHealthKit`은 카메라 자원 상태 모듈이다).
+- 메일 서비스 제공자 이름(Gmail 등)은 쓰지 않고 "공식 문의 주소"와 "메일 서비스 제공자"로만 적는다.
+- 문의 주소는 `support@bokkiyaw.com`이고 mailto 제목은 `?subject=BOKKI%20CAM%20Support`다. 주소가 나오는 곳: §2 문의 카드(표시·mailto), §3 Contact us, §4 도입부·5항·7항, §5 도입부·Support and this website·Sharing and changes.
+- 기존 사이트의 `<meta name="description">`과 제목·푸터에 옛 이름 `YYY CAM`이나 심박수 문구가 남아 있으면 이 문서 기준으로 바꾼다.

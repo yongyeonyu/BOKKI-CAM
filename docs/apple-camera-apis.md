@@ -1,17 +1,10 @@
 # Apple 카메라 API 조사
 
-기준: Xcode SDK iPhoneOS27.2, 앱 배포 대상 iOS 26, 2026-11-05 작업 트리(미커밋 변경 포함).
-문서는 조사 결과만 담습니다. 저장소, 기기, 시뮬레이터, 빌드는 사용하지 않았습니다.
-
-## 요약
-
-- 항목 156개: 사용 55, 부분 사용 16, 미사용 85. 표의 한 행은 함께 쓰는 심볼 묶음입니다.
-- 권고: 유지 63, UI 없이 적용 19, 사용자 결정 30, 건너뜀 44.
-- 새 UI가 필요한 행은 23개이며 `UIMIN1017A`에 따라 모두 사용자 결정 또는 건너뜀입니다.
-- 가장 중요한 발견은 두 가지입니다. Camera Control 슬라이더를 delegate 없이 추가하고 있고, 일반 경로가 지연 시작을 끄고 있습니다. 둘 다 실기기 동작은 미확인입니다.
+기준: Xcode SDK iPhoneOS 27.2, 앱 배포 대상 iOS 26. 표는 2026-11-05 조사 기준이고 2026-11-21에 적용 상태를 일부 갱신했다. 표의 한 행은 함께 쓰는 심볼 묶음이다. 아직 적용하지 않은 후보(권고 "UI 없이 적용")와 결정 대기 항목의 진행은 [test.md](../test.md)에서 관리하고, 이 문서는 API 사실과 권고 근거만 둔다. 새 UI가 필요한 행은 `UIMIN1017A`에 따라 사용자 결정 또는 건너뜀이다.
 
 ## 읽는 법
 
+- 줄 번호는 조사 시점 기준이라 어긋날 수 있다. 심볼 이름으로 다시 찾는다.
 - 경로: 접두어 없으면 `ShotGuide/`, `K/`는 `ShotGuideCameraKit/Sources/`, `P/`는 `Packages/`입니다.
 - 앱 상태: 사용은 제품 경로에서 적용, 부분 사용은 일부 경로·읽기만·기본값 의존, 미사용은 저장소에 심볼 없음입니다.
 - 권고 "유지"는 이미 사용 중이어서 할 일이 없다는 뜻입니다.
@@ -30,7 +23,7 @@
 | `addInputWithNoConnections, addOutputWithNoConnections, addConnection` | 8 | 없음 | 사용 | `K/DualAspectModeRuntime/DualAspectCaptureRuntime.swift:795` | 없음 | 없음 | 유지 | Dual Aspect, Multi Cam 그래프에 사용 |
 | `AVCaptureDevice.systemPressureState` | 11.1 | 없음 | 부분 사용 | `K/CaptureEngine/CaptureEngine.swift:529 (관찰), CameraPerformanceProbe.swift:154 (읽기)` | 없음 | 관찰만. 반응으로 자동 축소하면 CRITFL1005 위반 | 유지 | `CaptureEngine`은 V2 경로에서만 관찰. 저장본에 손대지 않는 범위에서 유지 |
 | `AVCaptureSession.isMultitaskingCameraAccessSupported, isMultitaskingCameraAccessEnabled` | 16 | iPad 멀티태스킹 용도(앱은 UIRequiresFullScreen) | 미사용 | - | 없음 | 없음 | 건너뜀 | 앱이 전체 화면 전용 |
-| `AVCaptureSession.configuresApplicationAudioSessionToMixWithOthers` | 18 | 없음 | 미사용 | - | 없음 | 녹음 중 다른 앱 소리 동작이 바뀜 | 사용자 결정 | 음악 틀고 녹화 허용 여부는 제품 결정 |
+| `AVCaptureSession.configuresApplicationAudioSessionToMixWithOthers` | 18 | 없음 | 미사용 | - | 없음 | 녹음 중 다른 앱 소리 동작이 바뀜 | 건너뜀 | 결정(11/5): 음악 틀고 녹화는 하지 않음 |
 | `AVCaptureDevice.RotationCoordinator` | 17 | 외부 카메라 제외 없음 | 사용 | `CameraNativePreview.swift:668, CameraPreview.swift:3531` | 없음 | 없음 | 유지 | 이미 표준 경로 |
 | `RotationCoordinator.videoRotationAngleRelativeToDeviceOrientation(_:)` | 27 | 카메라마다 값이 다름. 외부 카메라는 0(헤더) | 미사용 | - | 없음 | 없음 | 건너뜀 | Horizon은 자체 센서 계산이 있고 이득이 불명확 |
 | `AVCaptureDeviceDirectionCoordinator, AVCaptureDeviceDirectionMap (AVKit)` | 27.1 | 카메라가 향하는 방향 묶음(전방 카메라 목록 등)을 제공(헤더) | 미사용 | - | 없음 | 없음 | 건너뜀 | 앱은 렌즈 목록을 직접 구성. 필요 근거 없음 |
@@ -46,15 +39,15 @@
 | `AVCaptureColorSpace_AppleLog` | 17 | `supportedColorSpaces`로 판정. Log에서는 사진 촬영 불가(헤더 AVCapturePhotoOutput.h:116) | 미사용 | - | **새 UI 필요** | 색 처리 전체(LUT 입력, 미리보기)가 달라짐 | 사용자 결정 | `idea.md` E4. 사진 불가·LUT 재검토 필요 |
 | `AVCaptureColorSpace_AppleLog2` | 26 | Apple Gamut 사용. 사진 불가(같은 헤더) | 미사용 | - | **새 UI 필요** | 위와 같음 | 사용자 결정 | E4와 함께 결정 |
 | `AVVideoCodecTypeAppleProRes422 (HQ, LT, Proxy, 4444, 4444XQ)` | 11 / 13 / 18 | `availableVideoCodecTypes`로 판정 | 부분 사용 | `CameraCaptureService.swift:817 (422만). Multi Cam은 HEVC로 전환 MultiCamCaptureService+VideoConfiguration.swift:343` | 없음 | 용량 큼. Multi Cam 전환은 fallback 사유 기록 있음 | 유지 | 422만 노출. HQ 등 추가는 메뉴 문제 |
-| `AVVideoCodecTypeAppleProResRAW, AppleProResRAWHQ` | 26 | WB 고정 필요, RAW 버퍼 회전 불가(헤더 AVCaptureVideoDataOutput.h:196, AVCaptureSession.h:1089) | 미사용 | - | **새 UI 필요** | 용량, LUT·HUD 경로 불가 | 사용자 결정 | `idea.md` E5. 큰 작업 |
+| `AVVideoCodecTypeAppleProResRAW, AppleProResRAWHQ` | 26 | WB 고정 필요, RAW 버퍼 회전 불가(헤더 AVCaptureVideoDataOutput.h:196, AVCaptureSession.h:1089) | 미사용 | - | **새 UI 필요** | 용량, LUT·HUD 경로 불가 | 건너뜀 | 결정(11/5): ProRes RAW는 하지 않음 |
 | `kVTCompressionPropertyKey_LogTransferFunction` | 27 | Log 인코딩 전용 | 미사용 | - | 없음 | 없음 | 건너뜀 | Apple Log를 정한 뒤에만 의미 |
 | `kCVPixelFormatType_Lossless/Lossy 압축 포맷 (videoSettings)` | CoreVideo 헤더 참조 | 포맷별. 저장소 사용 없음 | 미사용 | - | 없음 | 처리 경로 파이프라인 변경. 메모리 이득 가능 | 사용자 결정 | Metal·VT 경로 호환을 먼저 측정해야 함. 효과 미측정 |
 | `autoVideoFrameRateEnabled` | 18 | 포맷 판정 | 부분 사용 | `CameraCaptureService.swift:7290 (읽기만)` | 없음 | **FPS를 자동으로 낮춤** | 건너뜀 | CRITFL1005 위반 |
 | `deliversPreviewSizedOutputBuffers` | 13 | 없음 | 사용 | `CameraCaptureService.swift:5323` | 없음 | 프록시 전용 | 유지 | 이미 적용 |
 | `recommendedVideoSettings, recommendedAudioSettingsForAssetWriter` | 7 / 11 | 없음 | 사용 | `CameraCaptureService.swift:3142` | 없음 | 없음 | 유지 | 이미 적용 |
-| `AVCaptureVideoDataOutput.recommendedMediaTimeScaleForAssetWriter` | 26 | 600 이상(헤더) | 미사용 | - | 없음 | 품질 무영향. 타임스탬프 정밀도 | **UI 없이 적용** | AVAssetWriter 생성 12곳 모두 시간 단위 지정 없음. 효과는 미측정 |
-| `AVCaptureVideoDataOutput.recommendedMovieMetadata(forVideoCodecType:assetWriterOutputFileType:)` | 26 | 없음 | 미사용 | - | 없음 | 품질 무영향 | **UI 없이 적용** | writer 저장본의 메타데이터를 movie output과 일치시키는 근거 |
-| `AVCaptureVideoDataOutput.preservesDynamicHDRMetadata + kVTCompressionPropertyKey_PreserveDynamicHDRMetadata` | 26 | 없음 | 미사용 | - | 없음 | 헤더: 인코더가 HDR 메타 계산을 건너뛰어 성능 향상. LUT로 픽셀이 바뀌면 메타데이터가 어긋날 수 있음 | **UI 없이 적용** | Horizon HDR writer(픽셀 톤 유지)만 대상. LUT 경로는 제외. 측정 필요 |
+| `AVCaptureVideoDataOutput.recommendedMediaTimeScaleForAssetWriter` | 26 | 600 이상(헤더) | 사용 | `CameraCaptureService+HorizonAndRecordingStart.swift` | 없음 | 품질 무영향. 타임스탬프 정밀도 | 유지 | 적용됨 |
+| `AVCaptureVideoDataOutput.recommendedMovieMetadata(forVideoCodecType:assetWriterOutputFileType:)` | 26 | 없음 | 사용 | `CameraCaptureService+ExposureAndNight.swift` | 없음 | 품질 무영향 | 유지 | 적용됨 |
+| `AVCaptureVideoDataOutput.preservesDynamicHDRMetadata + kVTCompressionPropertyKey_PreserveDynamicHDRMetadata` | 26 | 없음 | 사용 | `CameraCaptureService+HorizonAndRecordingStart.swift` | 없음 | 헤더: 인코더가 HDR 메타 계산을 건너뛰어 성능 향상. LUT로 픽셀이 바뀌면 메타데이터가 어긋날 수 있음 | 유지 | Horizon HDR writer에 적용(LUT 경로 제외) |
 | `AVCaptureVideoDataOutput.preparesCellularRadioForNetworkConnection` | 26 | entitlement 필요(헤더) | 미사용 | - | 없음 | 없음 | 건너뜀 | QR 인식 후 네트워크 지연 개선은 범위 밖 |
 | `VTCompressionSession (실시간 하드웨어 인코딩), kVTCompressionPropertyKey_RealTime, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder` | 8 | 없음 | 사용 | `K/MultiCameraModeRuntime/RealtimeHardwareVideoEncoder.swift:34` | 없음 | 저장 속도 핵심 | 유지 | 실시간 Multi Cam 경로에 사용 |
 | `kVTCompressionPropertyKey_MaximumRealTimeFrameRate` | 18 | 없음 | 미사용 | - | 없음 | 선택 FPS 그대로 줘도 인코더 내부 한계만 변경. 효과 불명 | 건너뜀 | 현재 실패 사례 없음 |
@@ -93,7 +86,7 @@
 | `cinematicVideoCaptureSceneMonitoringStatuses` | 26 | `.notEnoughLight` (WWDC25-319) | 미사용 | - | **새 UI 필요** | 없음 | 사용자 결정 | 사용자에게 보여주려면 경고 UI가 필요 |
 | `Format.cinematicVideoMetadataCaptureSupported, AVCaptureMovieFileOutput.automaticallyAdjustsCinematicVideoMetadataCaptureEnabled, isCinematicVideoMetadataCaptureEnabled` | 27 | 기본 자동. 켜도 보장되지 않음(헤더) | 미사용 | - | 없음 | 메타 트랙 추가로 용량 증가 가능 | 건너뜀 | 기본값으로 충분. 앱 안 후편집 기능을 만들 때 재검토 |
 | `Cinematic framework: CNAssetInfo` | 17 | 없음 | 사용 | `CameraLUTVideoProcessor.swift:71` | 없음 | 없음 | 유지 | LUT 처리에 사용 |
-| `CNRenderingSession, CNScript, CNObjectTracker, CNImageRenderingSession(27)` | 17 / 27 | 없음 | 미사용 | - | **새 UI 필요** | 없음 | 사용자 결정 | 촬영 후 초점 편집 기능. 저장 후 재생·편집 UI가 필요 |
+| `CNRenderingSession, CNScript, CNObjectTracker, CNImageRenderingSession(27)` | 17 / 27 | 없음 | 미사용 | - | **새 UI 필요** | 없음 | 건너뜀 | 결정(11/5): 시네마틱 사후 초점 편집은 하지 않음 |
 | `CNAssetSpatialAudioInfo, CNSpatialAudioRenderingStyle` | 26 | 없음 | 미사용 | - | **새 UI 필요** | 없음 | 사용자 결정 | 오디오 믹스 스타일 선택 UI 필요(WWDC25-251) |
 
 ## Responsive capture
@@ -105,7 +98,7 @@
 | `isFastCapturePrioritizationSupported/Enabled` | 17 | A12 이상(WWDC23). 연사 중 품질을 balanced로 낮춤 | 부분 사용 | `K/MultiPhotoModeRuntime/MultiPhotoCaptureService.swift:4662 (켬), K/StillModes/StillPhotoOutputQualityPlan.swift:149 (Single 끔)` | 없음 | **연사 품질을 자동으로 낮춤** | 사용자 결정 | Multi Photo는 max가 이미 .balanced라 영향이 작을 수 있으나 CRITFL1005 재확인 필요 |
 | `captureReadiness` | 17 | 없음 | 부분 사용 | `K/MultiPhotoModeRuntime/MultiPhotoCaptureGraphReadiness.swift:60, CameraCaptureService.swift:2419 (자체 카운트 사용 주석)` | 없음 | 없음 | 유지 | 셔터 UI를 바꾸지 않는 현행 유지 |
 | `AVCapturePhotoOutputReadinessCoordinator` | 17 | 없음 | 미사용 | - | 없음 | 없음 | 건너뜀 | 앱이 자체 대기 계산을 씀. 중복 |
-| `setPreparedPhotoSettingsArray(_:completionHandler:)` | 10 | prepared settings 재사용 불가(WWDC26-304) | 부분 사용 | `K/MultiPhotoModeRuntime/MultiPhotoCaptureService.swift:4687 (Multi Photo만)` | 없음 | 첫 촬영 지연 감소. 품질 무영향 | **UI 없이 적용** | Single Photo에 없음. `idea.md` C7. 저장 우선순위 1번과 일치 |
+| `setPreparedPhotoSettingsArray(_:completionHandler:)` | 10 | prepared settings 재사용 불가(WWDC26-304) | 사용 | `CameraCaptureService+ConnectionsAndOrientation.swift`, `K/MultiPhotoModeRuntime/MultiPhotoCaptureService+SessionGraph.swift` | 없음 | 첫 촬영 지연 감소. 품질 무영향 | 유지 | Single Photo와 Multi Photo 모두 적용(PREPPH1106) |
 | `AVCaptureResolvedPhotoSettings.photoProcessingTimeRange` | 13 | 없음 | 미사용 | - | 없음 | 없음 | 건너뜀 | 셔터 표시에 쓰려면 UI 변경 |
 
 ## Deferred start, deferred photo
@@ -118,7 +111,7 @@
 | `AVCaptureVideoPreviewLayer.isDeferredStartSupported/Enabled` | 26 | 없음 | 미사용 | - | 없음 | 첫 프리뷰 지연 가능 | 건너뜀 | 프리뷰는 지연 대상이 아님 |
 | `isAutoDeferredPhotoDeliverySupported/Enabled, didFinishCapturingDeferredPhotoProxy` | 17 | iPhone 11 Pro 이상(WWDC23) | 사용 | `CameraCaptureService.swift:5699, CameraPhotoCaptureDelegate.swift:171` | 없음 | 저장 속도 개선 | 유지 | 이미 적용 |
 | `AVCaptureDeferredPhotoProxy + PHAssetResourceType.photoProxy` | 17 | 사진 라이브러리 권한(WWDC23) | 사용 | `DeferredPhotoLibraryWriter.swift:137` | 없음 | 없음 | 유지 | 이미 적용 |
-| `PHImageRequestOptions.allowSecondaryDegradedImage` | 17 | 없음 | 미사용 | - | 없음 | 표시 품질만 개선. 저장본 무영향 | **UI 없이 적용** | 앱 뷰어가 proxy 사진을 볼 때 중간 해상도 추가. 메뉴 없음 |
+| `PHImageRequestOptions.allowSecondaryDegradedImage` | 17 | 없음 | 사용 | `PhotoLibraryImageLoader.swift` | 없음 | 표시 품질만 개선. 저장본 무영향 | 유지 | 적용됨 |
 | `PHAssetResourceCreationOptions.shouldMoveFile` | 9 | 없음 | 부분 사용 | `CapturePhotoLibraryWriter.swift:29 (항상 false)` | 없음 | 복사 대신 이동으로 저장·공간 개선 가능. 내부 복사본 사라짐 | 사용자 결정 | `idea.md` D8과 저장 규칙 결정이 먼저 |
 
 ## Constant Color
@@ -147,7 +140,7 @@
 | `faceDrivenAutoFocus, faceDrivenAutoExposure` | 15.4 | 없음 | 사용 | `CameraCaptureService.swift:5825, 5832` | 없음 | 없음 | 유지 | 이미 적용 |
 | `smoothAutoFocus, autoFocusRangeRestriction, focus lens position` | 7 / 8 | 없음 | 사용 | `CameraCaptureService.swift:5855, 6408` | 없음 | 없음 | 유지 | 이미 적용 |
 | `setWhiteBalanceModeLocked(with:) (gain)` | 8 | `isLockingWhiteBalanceWithCustomDeviceGainsSupported` 확인 | 사용 | `CameraCaptureService.swift:5955` | 없음 | 없음 | 유지 | 이미 적용 |
-| `setWhiteBalanceModeLocked(with: WhiteBalanceTemperatureAndTintValues)` | 26 | 없음 | 부분 사용 | `CameraCaptureService.swift:5947 (값을 gain으로 직접 변환)` | 없음 | 없음 | 건너뜀 | 현행 변환과 동일 결과. 변경 이득 없음 |
+| `setWhiteBalanceModeLocked(with: WhiteBalanceTemperatureAndTintValues)` | 26 | 없음 | 부분 사용 | `CameraCaptureService.swift:5947 (값을 gain으로 직접 변환)` | 없음 | 없음 | 건너뜀 | 현행 변환과 동일 결과. `temperatureAndTintValues(for:)`는 게인이 `1...maxWhiteBalanceGain` 밖이면 잡을 수 없는 예외를 내므로 호출 전 범위를 검증한다(WBGAIN1121, [engineering-rules.md §4B](engineering-rules.md)) |
 | `AVCaptureDevice.globalToneMappingEnabled` | 13 | 포맷별 | 미사용 | - | 없음 | 프레임 간 밝기 균일. 대신 국소 톤 품질 변화 | 사용자 결정 | 톤 품질 변화. LUT 비교 필요 |
 | `isSubjectAreaChangeMonitoringEnabled` | 4 | 없음 | 부분 사용 | `K/MultiPhotoModeRuntime/MultiPhotoCaptureService.swift:2793` | 없음 | 없음 | 유지 | 이미 해당 경로에서 사용 |
 | `geometricDistortionCorrection` | 13 | 없음 | 미사용 | - | 없음 | 크롭 변화(기본은 켜짐) | 건너뜀 | 기본값으로 충분 |
@@ -168,7 +161,7 @@
 | `Format.isCenterStageSupported, centerStageControlMode, isCenterStageEnabled, isCenterStageActive, videoFrameRateRangeForCenterStage` | 14.5 | 제어 모드 설정 후 활성화. 활성 시 FPS 제한(헤더) | 미사용 | - | **새 UI 필요** | **FPS 범위 제한** | 사용자 결정 | 앱은 영상 통화가 아님. 쓰려면 토글 UI가 필요 |
 | `centerStageRectOfInterest` | 16.4 | iOS 지원(헤더). `centerStageRectOfInterestSupported`는 iOS에서 사용 불가 표기 | 미사용 | - | 없음 | 없음 | 건너뜀 | Center Stage를 쓸 때만 의미 |
 | `AVCaptureDevice.setDynamicAspectRatio(_:), dynamicAspectRatio, Format.supportedDynamicAspectRatios` | 26 | 전면 ultrawide, 정사각 포맷 1280~4032. 4032 포맷은 3:4, 4:3만(WWDC26-341). iPhone 17, Air, 17 Pro 언급 | 미사용 | - | **새 UI 필요** | 녹화 중 변경 시 movie output 자동 종료(WWDC26-341) | 사용자 결정 | 전면 Center Stage 카메라 지원. 포맷·비율 UI 설계 필요 |
-| `AVCaptureDevice.smartFramingMonitor, AVCaptureSmartFramingMonitor, Format.isSmartFramingSupported, AVCaptureFraming` | 26 | 4032 사진 포맷에서만 추천(WWDC26-341) | 미사용 | - | **새 UI 필요** | 프레이밍 자동 변경 | 사용자 결정 | 추천 표시 또는 자동 변경 결정이 필요 |
+| `AVCaptureDevice.smartFramingMonitor, AVCaptureSmartFramingMonitor, Format.isSmartFramingSupported, AVCaptureFraming` | 26 | 4032 사진 포맷에서만 추천(WWDC26-341) | 미사용 | - | **새 UI 필요** | 프레이밍 자동 변경 | 건너뜀 | 결정(11/5): 스마트 프레이밍 추천은 하지 않음 |
 | `cameraSensorOrientationCompensationEnabled` | 26 | HEIC, JPEG, 비압축만(WWDC26-341) | 미사용 | - | 없음 | WWDC26: 끄면 성능 좋아질 수 있음. 픽셀 회전이 EXIF로 바뀜 | **UI 없이 적용** | iPhone 17 이상 전면 사진 저장 시간을 먼저 측정 후 결정 |
 
 ## 렌즈 얼룩 감지
@@ -182,7 +175,7 @@
 | API | 최소 iOS | 기기 제한 | 앱 상태 | 파일:줄 | 새 UI | 품질·FPS·해상도·저장 영향 | 권고 | 이유 |
 |---|---|---|---|---|---|---|---|---|
 | `Format.isLowLightVideoNoiseReductionSupported, Connection.isLowLightVideoNoiseReductionSupported` | 27 | 연결·출력별(헤더) | 부분 사용 | `MultiCamCaptureService.swift:1412` | 없음 | 없음 | 유지 | readback 사용 |
-| `Connection.automaticallyEnablesLowLightVideoNoiseReduction` | 27 | movie file 연결은 기본 true. MultiCam 다중 movie는 자동 억제. 전력 증가(헤더) | 부분 사용 | `K/MultiCameraModeRuntime/MultiCameraCaptureGraphRuntime.swift:376 (Multi Cam만). Single 무비는 기본값` | 없음 | 품질 개선, 전력 비용. FPS 저하 언급 없음 | **UI 없이 적용** | Horizon·Live LUT의 VideoDataOutput 연결은 기본 대상이 아님. 켜고 지원 여부 readback |
+| `Connection.automaticallyEnablesLowLightVideoNoiseReduction` | 27 | movie file 연결은 기본 true. MultiCam 다중 movie는 자동 억제. 전력 증가(헤더) | 사용 | `CameraCaptureService+ConnectionsAndOrientation.swift`, `K/MultiCameraModeRuntime/MultiCameraCaptureGraphRuntime.swift` | 없음 | 품질 개선, 전력 비용. FPS 저하 언급 없음 | 유지 | Single·MultiCam 모두 적용하고 지원 여부 readback |
 | `Connection.isLowLightVideoNoiseReductionEnabled` | 27 | 직접 설정 시 자동 설정을 먼저 끔(헤더) | 부분 사용 | `MultiCamCaptureService.swift:1413 (읽기만)` | 없음 | 없음 | 유지 | 자동 설정 경로로 충분 |
 | `automaticallyEnablesLowLightBoostWhenAvailable` | 6 | 부스트 포맷 제한(헤더) | 사용 | `CameraCaptureService.swift:5746` | 없음 | 동작 시 FPS 변화 여부는 헤더에 명시 없음 | 유지 | FPS readback 유지 |
 
@@ -213,7 +206,7 @@
 | `isShutterSoundSuppressionSupported/Enabled` | 18 | 없음 | 사용 | `K/CameraHardwareKit/PhotoShutterSoundConfiguration.swift:16` | 없음 | 없음 | 유지 | 이미 적용 |
 | `isLivePhotoCaptureSupported/Enabled` | 10 | 없음 | 사용 | `CameraCaptureService.swift:5183` | 없음 | 없음 | 유지 | 이미 적용 |
 | `isLivePhotoAutoTrimmingEnabled, livePhotoVideoCodecType, isLivePhotoCaptureSuspended, preservesLivePhotoCaptureSuspendedOnSessionStop` | 11 / 16 | 없음 | 미사용 | - | 없음 | Live Photo 내용 변경 | 건너뜀 | 현재 기본값으로 동작. 요청 없음 |
-| `AVCapturePhotoBracketSettings, maxBracketedCapturePhotoCount` | 10 | ZSL 제외(WWDC23) | 미사용 | - | **새 UI 필요** | 촬영 시간 증가 | 사용자 결정 | 브라케팅 모드는 메뉴 결정 필요 |
+| `AVCapturePhotoBracketSettings, maxBracketedCapturePhotoCount` | 10 | ZSL 제외(WWDC23) | 미사용 | - | **새 UI 필요** | 촬영 시간 증가 | 건너뜀 | 결정(11/5): 사진 브라케팅은 하지 않음 |
 | `isVirtualDeviceConstituentPhotoDeliverySupported/Enabled` | 13 | ZSL 제외(WWDC23) | 미사용 | - | **새 UI 필요** | 촬영 지연 | 건너뜀 | Multi Photo는 다른 구조 |
 | `previewPhotoFormat, embeddedThumbnailPhotoFormat` | 10 / 11 | 없음 | 미사용 | - | 없음 | 처리 비용 | 건너뜀 | `PHSAVE1025`가 다운샘플 썸네일을 씀 |
 | `cameraCalibrationDataDeliverySupported / cameraIntrinsicMatrixDeliverySupported` | 11 | 없음 | 미사용 | - | 없음 | 메타 전달 비용 | 건너뜀 | Horizon이 보정을 요구하기 전까지 불필요 |
@@ -265,7 +258,7 @@
 
 | API | 최소 iOS | 기기 제한 | 앱 상태 | 파일:줄 | 새 UI | 품질·FPS·해상도·저장 영향 | 권고 | 이유 |
 |---|---|---|---|---|---|---|---|---|
-| `Format.isEdgeLightSupported, AVCaptureDevice.isEdgeLightEnabled, isEdgeLightActive, plist `NSCameraEdgeLightEnabled`` | 26.2 | 기본은 VoIP 앱만, 그 외 plist 필요(헤더) | 미사용 | - | 없음 | 화면이 조명이 됨. UI 충돌 확인 필요 | 사용자 결정 | plist만 추가하면 사용자가 제어센터에서 켜는 기능. 메뉴 추가 없음. 뷰파인더 가림은 결정 사항 |
+| `Format.isEdgeLightSupported, AVCaptureDevice.isEdgeLightEnabled, isEdgeLightActive, plist `NSCameraEdgeLightEnabled`` | 26.2 | 기본은 VoIP 앱만, 그 외 plist 필요(헤더) | 미사용 | - | 없음 | 화면이 조명이 됨. UI 충돌 확인 필요 | 건너뜀 | 결정(11/5): Edge Light는 하지 않음 |
 
 ## Camera Control, AVCaptureEventInteraction
 
@@ -275,7 +268,7 @@
 | `AVCaptureEvent.shouldPlaySound, AVCaptureEvent.play(_:), AVCaptureEventSound, AVCaptureEventInteraction.defaultCaptureSoundDisabled` | 26 | AirPods 효과음(WWDC25-253) | 미사용 | - | 없음 | 없음 | 건너뜀 | `defaultSoundDisabled: false`로 시스템이 처리 |
 | `secondaryAction (볼륨 업)` | 17.2 | 설정 안 하면 볼륨 업도 기본 액션(WWDC25-253) | 미사용 | - | 없음 | 동작 변경 | 건너뜀 | 현재 볼륨 업도 셔터로 동작. 추가 이득 없음 |
 | `AVCaptureSession.supportsControls, canAddControl, addControl, removeControl, AVCaptureSystemZoomSlider, AVCaptureSystemExposureBiasSlider` | 18 | Camera Control 기기만(iPhone 16 이상) | 부분 사용 | `CameraCaptureService.swift:7272~7273` | 없음 | 없음 | 유지 | 추가는 했으나 delegate가 없음(다음 줄) |
-| `AVCaptureSession.setControlsDelegate(_:queue:), AVCaptureSessionControlsDelegate` | 18 | **헤더: "A controls delegate must be specified for controls to become active."** (AVCaptureSession.h:393 주석) | 미사용 | 저장소 전체에 없음 | 없음 | 품질 무영향. 설정한 슬라이더가 동작하지 않을 가능성 | **UI 없이 적용** | `configureCaptureControls`가 delegate 없이 추가함. 메뉴 추가 없음. iPhone 18에서 확인 필요 |
+| `AVCaptureSession.setControlsDelegate(_:queue:), AVCaptureSessionControlsDelegate` | 18 | **헤더: "A controls delegate must be specified for controls to become active."** (AVCaptureSession.h:393 주석) | 사용 | `CameraCaptureService+ExposureAndNight.swift`(`CaptureControlsActivityDelegate`) | 없음 | 품질 무영향. 설정한 슬라이더가 동작하지 않을 가능성 | 유지 | 슬라이더가 활성화되도록 delegate를 등록함. iPhone 18 동작은 test.md |
 | `AVCaptureSlider, AVCaptureIndexPicker (앱 정의 컨트롤)` | 18 | `maxControlsCount` 제한 | 미사용 | - | **새 UI 필요** | 없음 | 사용자 결정 | 렌즈·LUT 선택 등을 Camera Control에 넣는 것은 UI 결정(UIMIN1017A) |
 
 ## Locked Camera Capture
@@ -291,7 +284,7 @@
 
 | API | 최소 iOS | 기기 제한 | 앱 상태 | 파일:줄 | 새 UI | 품질·FPS·해상도·저장 영향 | 권고 | 이유 |
 |---|---|---|---|---|---|---|---|---|
-| `AVCaptureDevice.DeviceType.external, wasConnected/wasDisconnected` | 17 | USB-C 외부 카메라 | 미사용 | - | **새 UI 필요** | 선택 UI, 포맷 다양 | 사용자 결정 | 렌즈 목록에 표시 방식 결정 필요 |
+| `AVCaptureDevice.DeviceType.external, wasConnected/wasDisconnected` | 17 | USB-C 외부 카메라 | 미사용 | - | **새 UI 필요** | 선택 UI, 포맷 다양 | 건너뜀 | 결정(11/5): 외부 USB-C 카메라는 하지 않음 |
 | `AVCaptureExternalDisplayConfigurator` | 26 | 외부 디스플레이 | 미사용 | - | 없음 | 없음 | 건너뜀 | 수요 없음 |
 | `AVCaptureDeskViewApplication, continuityCamera` | 16 | Mac·tvOS 중심 | 미사용 | - | 없음 | 없음 | 건너뜀 | iPhone 앱 범위 밖 |
 | `userPreferredCamera, systemPreferredCamera` | 17 | 없음 | 미사용 | - | 없음 | 없음 | 건너뜀 | 앱이 카메라 선택을 저장 |
@@ -300,38 +293,3 @@
 | `nominalFocalLengthIn35mmFilm` | 26 | 가상 기기·외부 카메라는 0(헤더) | 미사용 | - | 없음 | 없음 | 건너뜀 | 화각 표시는 기존 계산 유지 |
 | `displayVideoZoomFactorMultiplier` | 18 | 없음 | 사용 | `CameraCaptureService.swift:670` | 없음 | 없음 | 유지 | 이미 적용 |
 | `rampToVideoZoomFactor(_:withRate:), secondaryNativeResolutionZoomFactors, systemRecommendedVideoZoomRange` | 7 / 16 / 18 | 없음 | 미사용 | - | 없음 | 줌 동작 변경 | 건너뜀 | Zoom은 앱이 직접 관리. 필요 시 별도 제안 |
-
-## UI 없이 적용할 만한 항목 (순서대로)
-
-모두 `CRITFL1005`의 저장본 해상도·FPS·HDR·비트레이트를 낮추지 않습니다. 실기기 확인 전에는 완료로 보지 않습니다.
-
-| 순위 | API | 내용 | 최소 iOS | 영향 |
-|---|---|---|---|---|
-| 1 | `AVCaptureSession.setControlsDelegate(_:queue:)` | Camera Control 시스템 슬라이더가 실제로 켜지도록 delegate 등록. 헤더가 필수라고 명시하며 앱에는 호출이 없음. iPhone 18 Pro Max에서 확인 | iOS 18 | 품질 무영향 |
-| 2 | `isDeferredStartEnabled + setDeferredStartDelegate + runDeferredStartWhenNeeded` | 일반(데이터 출력 없는) 경로가 사진·무비 지연 시작을 끄고 있음. 응답성 캡처를 유지한 채 켜고 첫 프레임 뒤 작업을 배치. WWDC26-303 데모는 시작 시간이 약 절반으로 줄었다고 함(기기 미공개) | iOS 26 | 품질 무영향. 첫 셔터 확인 |
-| 3 | `setPreparedPhotoSettingsArray` | Single Photo에도 적용해 첫 사진 지연 감소(`idea.md` C7, 저장 우선순위 1번) | iOS 10 | 품질 무영향 |
-| 4 | `automaticallyEnablesLowLightVideoNoiseReduction` | Horizon·Live LUT 데이터 출력 연결에서 켜고 readback. Single 무비와 Multi Cam만 받는 혜택을 맞춤 | iOS 27 | 품질 개선, 전력 증가 |
-| 5 | `recommendedMediaTimeScaleForAssetWriter` | AVAssetWriter 생성 12곳에 권장 시간 단위 적용 | iOS 26 | 품질 무영향 |
-| 6 | `recommendedMovieMetadata(forVideoCodecType:assetWriterOutputFileType:)` | writer 저장본 메타데이터를 movie output 수준으로 맞춤 | iOS 26 | 품질 무영향 |
-| 7 | `preservesDynamicHDRMetadata + PreserveDynamicHDRMetadata` | Horizon HDR writer만. 인코더 부담 감소(헤더). LUT 경로 제외 | iOS 26 | 측정 필요 |
-| 8 | `allowSecondaryDegradedImage` | 앱 뷰어의 proxy 사진 중간 화질 개선 | iOS 17 | 저장본 무영향 |
-| 9 | `isContinuousAutoFocusTrackingEnabled + FocusTrackedObject` | 기존 탭 초점에 피사체 추적 연결. Cinematic 제외 | iOS 27 | metadata output 비용 측정 필요 |
-| 10 | `focusRectOfInterest, exposureRectOfInterest` | Horizon·Dual Aspect의 저장 영역으로 AF/AE를 제한 | iOS 26 | 동작 측정 필요 |
-| 11 | `supportedExposureSignals readback + autoExposureLensApertureRateLimit` | iPhone 18 조리개 동작을 먼저 기록하고, 필요할 때 조리개 변화 속도만 조정 | iOS 27 | 측정 필요 |
-| 12 | `cameraSensorOrientationCompensationEnabled` | 전면 Center Stage 카메라 사진 저장 시간 측정 후 결정(iPhone 17 이상) | iOS 26 | EXIF 회전으로 바뀜 |
-
-## 결정이 필요한 항목
-
-- `idea.md` 대기: E4 Apple Log, E5 ProRes RAW, E6 렌즈 얼룩 감지, E7 Pro Video Storage, E2 RAW 코덱, D8과 연결되는 `shouldMoveFile`.
-- `CRITFL1005` 재확인: Multi Photo의 `isFastCapturePrioritizationEnabled = true` (`K/MultiPhotoModeRuntime/MultiPhotoCaptureService.swift:4662`). WWDC23은 연사 중 품질을 낮춘다고 설명합니다. 같은 함수에서 max를 `.balanced`로 둬서 차이는 작을 수 있으나 측정 전입니다.
-- 새 UI 후보: Center Stage와 스마트 프레이밍, 앱 정의 Camera Control 컨트롤, 시네마틱 장면 경고, 외부 카메라 선택, 브라케팅.
-
-## 확인하지 못한 것
-
-- 실기기 동작 전부. 특히 controls delegate 없이 슬라이더가 정말 동작하지 않는지, 일반 경로에서 지연 시작을 켰을 때 첫 셔터가 어떻게 되는지는 미확인입니다.
-- `developer.apple.com/documentation` 페이지는 조회하지 않았습니다. 기기 모델 제한은 헤더와 WWDC 영상 요약에 있는 것만 적었고, WebFetch 요약이므로 전사와 대조하지 않았습니다.
-- 2024-10166(공간 촬영), 2024-10204(Lock Screen), 2024-10177(HDR), 2025-300(ML 비디오 효과), 2026-305(RAW Core Image), 2026-8018(Group Lab)은 영상 페이지를 조회하지 않고 헤더만 봤습니다.
-- iPhone 18 Pro Max의 가변 조리개 범위와 노출 신호 지원 값. 헤더에 기기 정보가 없습니다.
-- Vision은 앱이 쓰는 요청을 중심으로만 봤습니다. swiftinterface 전체를 검토하지 않았습니다.
-- 심볼 검색은 이름 일치 방식입니다. 같은 이름의 다른 타입은 사용 위치를 개별 확인했지만 표에 없는 드문 심볼까지 전수 검증하지는 않았습니다.
-- 줄 번호는 미커밋 작업 트리 기준입니다. 커밋 전 변경으로 바뀔 수 있습니다.

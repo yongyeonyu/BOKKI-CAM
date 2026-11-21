@@ -13,6 +13,7 @@
 
 ## 1A. 작업 기본값 (에이전트가 매번 다시 정하지 않을 것)
 - 시작: `git status -sb`, `git log --oneline -8`, `test.md`를 먼저 본다. 진행 중인 다른 세션의 변경·잠금을 건드리지 않는다.
+- **세션 운영:** 여러 Claude 세션이 같은 체크아웃에서 일하고 세션별 브랜치는 없다. 다른 세션의 파일은 stage·커밋·되돌리기를 하지 않고, 자기가 바꾼 파일만 경로로 지정해 커밋한다(§12).
 - 코드 리뷰 범위: 따로 정하지 않으면 마지막 `REVIEW…` 커밋 이후의 코드 커밋(빌드 번호·문서 커밋 제외). 재현·코드로 확정한 결함만 고치고, 의심은 `test.md` "불확실"로, 기기 확인이 필요한 것은 "실기기 테스트"로 보낸다.
 - 수정 뒤 확인 순서: 앱 빌드(`build-for-testing`) → 바꾼 곳의 테스트 클래스만 iPhone 11 Pro에서(`run_device_unit_tests.sh … -only-testing:`) → 패키지 코드를 바꿨으면 그 패키지 `swift test`. 전체 실행은 출시 전이나 요청 때만.
 - 한 기기만 연결돼 있으면 그 기기로 하고, 다른 기기는 `test.md` "실기기 테스트"에 남긴다.
@@ -53,7 +54,7 @@
 - `CRITFL1005`: 발열 `nominal/fair/serious`, 저전력 모드, 메모리 `warning`, 높은 처리 부하에서는 사용자가 선택한 기능·해상도·FPS·HDR·화질을 자동 축소하거나 생략하지 않는다. 버퍼·캐시·동시 작업 수·CPU/GPU 경로·처리 순서만 조절하여 완료를 이어간다. 발열 또는 메모리 `critical`에서는 녹화 안전 종료와 처리 대기를 적용한다. 실제 하드웨어/API 미지원·권한 거부·파일 IO 오류는 별도 원인으로 기록하며 성공으로 처리하지 않는다.
 - 듀얼 원본과 PIP의 기본 bitrate planner는 선택 품질의 요청률을 그대로 적용한다. 고정 aggregate 상한 또는 초기 write throughput 추정으로 선제 축소하지 않는다. 저장소 추정/불명확한 throughput/writer backpressure는 noncritical에서 관찰만 하고, 감소 단계는 fresh thermal/memory critical에서만 허용한다. critical 해제 시 다음 관찰에서 감소 상태를 복구한다. 요청·적용 bitrate와 원인을 각각 진단에 남긴다.
 
-## 4A. 카메라 방향·손전등·오디오 경로 규칙 (2026-11-08 실측)
+## 4A. 카메라 방향·손전등·오디오 경로 규칙
 - **회전 방향이 경로마다 다르다.** 미리보기는 Core Image로 돌려 캡처 각과 반대 방향이다. 파일은 트랙 변환이라 캡처 각 방향이다. 한 값을 두 곳에 같이 쓰면 안 된다(DALAND1108).
 - **Dual Aspect 미리보기:** 모든 칸이 `360 − 세로일 때의 캡처 각`을 쓰고 폰을 돌려도 유지한다. 가로에서는 칸 모양만 바뀐다. **파일:** 들고 있는 방향의 캡처 각을 쓴다.
 - **Multi Camera 수평 보정본:** 연결이 이미 돌린 버퍼를 그리므로 원본 writer와 같은 나머지 회전(`target − applied`)을 쓴다. 전체 캡처 각을 쓰면 연결 회전이 있는 iPhone 18 전면만 90° 어긋난다(MCHZROT1108).
@@ -63,23 +64,29 @@
 - **메인 스레드에서 `AVAudioSession` 값을 읽지 않는다.** 경로 전환 중에는 전환이 끝날 때까지 동기 XPC로 기다린다. 진단 로그용 읽기도 포함되며, 경로 변경 알림은 메인 스레드로 올 수 있다(AIRSTALL1108).
 - **쓰기 입력 채널 수와 원본 채널 수를 맞춘다.** AirPods 연결 시 3채널 입력이 2채널 AAC에 들어가 쓰기가 실패했다(-11800/-12780). 수평 보정본은 앞 채널만 남겨 기록한다(HZAUD1108).
 
+## 4B. 잡을 수 없는 ObjC 예외 — 호출 전에 검증한다
+Swift `try`/`catch`로 못 잡고 앱이 바로 죽는 예외는 호출 전에 입력을 검증한다.
+- `AVAssetWriterInput(mediaType:outputSettings:)`: 먼저 `writer.canApply(outputSettings:forMediaType:)`로 확인하고 거절되면 그 트랙 없이 쓴다. 오디오는 `AudioWriterSettingsResolver`(`CameraMediaProcessing`)가 채널 수·`AVChannelLayoutKey`까지 맞춘다(AIRCRASH1018A). ProRes는 압축 속성 키를 받지 않으므로 넣지 않는다(PRORESINT1121).
+- `AVCaptureDevice.temperatureAndTintValues(for:)`: 게인이 `1...device.maxWhiteBalanceGain` 안일 때만 호출한다. 캡처 그래프 사이에서 기기가 범위 밖 값을 보고할 수 있다(WBGAIN1121).
+- 새 writer·변환 호출을 추가할 때 같은 종류의 검증이 있는지 먼저 본다.
+
 ## 5. 코드 구조
 - 앱 타깃(`ShotGuide/`)은 화면과 조립만, 정책·계산·순수 로직은 `ShotGuideCameraKit/Sources/<Module>`에 둔다. 새 정책은 먼저 패키지에 만들고 테스트한다.
 - 모드 목록의 기준은 `CameraCapability.availableModes`(CameraContracts) + `standardDescriptors`(CameraModePolicyRegistry). 모드를 빼거나 넣을 때 둘 다 바꾼다.
-- 한 파일에 새 책임을 붙이기 전에 기존 모듈에 맞는 자리가 있는지 찾는다. 2,000줄 넘는 파일(2026-11-16 기준 `MultiPhotoCaptureService.swift` 5.8천 줄, `DualCaptureRecordingCoordinator.swift`, `CameraFeatureModels.swift`, `MultiPhotoPreview.swift`, `CameraCaptureController+PerformanceProbe.swift`)에는 새 기능을 직접 늘리지 않고 확장 파일이나 패키지로 뺀다(LITE1103 목표는 가장 큰 파일 2,000줄 이하).
+- 한 파일에 새 책임을 붙이기 전에 기존 모듈에 맞는 자리가 있는지 찾는다. 2,000줄 넘는 파일(2026-11-21 기준 `ShotGuideCameraKit/Sources/MultiCameraRuntime/DualCaptureRecordingCoordinator.swift` 2,004줄 하나이고 그다음은 1,900줄 안팎)에는 새 기능을 직접 늘리지 않고 확장 파일이나 패키지로 뺀다(LITE1103 목표는 가장 큰 파일 2,000줄 이하). 구조는 [camera-package-architecture.md](camera-package-architecture.md).
 - `CameraCore` 패키지 target은 `sources:`를 파일별로 나열한다. 새 파일은 `Package.swift`에도 넣는다. 앱 타깃은 동기화 그룹이 아니라 새 파일마다 pbxproj를 고쳐야 하므로 새 코드는 패키지에 둔다.
 - 주석에는 요청 ID를 남긴다(`// APRFIN2801: …`). 디버그용 임시 코드·AI 설명용 래퍼를 남기지 않는다.
 
 ## 6. 빌드·임시 파일·기기 잠금 (동시에 두 개 금지)
 1. 임시 파일, 빌드 산출물(DerivedData, SPM `.build`·scratch), 시뮬레이터 파일은 외장 디스크 `/Volumes/외장형HDD/dev-scratch/<프로젝트>/`(이 저장소는 `BOKKI-Cam`)에 둔다. 내장 디스크(`/private/tmp`, `~/Library/Developer/Xcode/DerivedData`)에 새로 만들지 않는다. 대화용 메모·스크립트는 세션 scratchpad에 둔다.
-2. 외장 디스크는 exFAT라 서명이 깨진다. 서명된 빌드(기기 설치·TestFlight)는 `dev-scratch/BOKKI-Cam/BOKKICamWork.sparseimage`(HFS+)를 `/Volumes/BOKKICamWork`에 마운트해 그 안에서 만든다: DerivedData `/Volumes/BOKKICamWork/dd`, SPM `/Volumes/BOKKICamWork/spm`, 로그 `/Volumes/BOKKICamWork/logs/<이름>.log`.
+2. 외장 디스크는 exFAT라 서명이 깨진다. 서명된 빌드(기기 설치·TestFlight)는 `/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/BOKKICamWork.sparseimage`(HFS+)를 `hdiutil attach -nobrowse`로 `/Volumes/BOKKICamWork`에 마운트해 그 안에서 만든다: DerivedData `/Volumes/BOKKICamWork/dd`, SPM `/Volumes/BOKKICamWork/spm`, 로그 `/Volumes/BOKKICamWork/logs/<이름>.log`. 내릴 때는 `hdiutil detach /Volumes/BOKKICamWork`만 쓰고 `-force`는 쓰지 않는다. 안 내려가면 `lsof /Volumes/BOKKICamWork`로 잡고 있는 프로세스(CoreDeviceService, 남은 `log stream` 등)를 찾아 정리한 뒤 다시 한다.
 3. 다 쓰면 지운다(이번 용도에 만든 것만). 다른 세션의 폴더·이미지, 실기기 산출물, 배포 archive·dSYM은 지우지 않는다.
    - `SCRATCHDIR1118`: 작업마다 `/Volumes/BOKKICamWork/tmp/<요청ID>/`(단위 테스트 DerivedData, 받은 로그·저장본 사본 등)를 만들고 끝나면 이 폴더만 지운다. `/Volumes/<볼륨>/<폴더>`처럼 볼륨 최상위 폴더는 Claude Code 안전 검사가 `rm -rf`를 막으므로 작업 폴더로 쓰지 않는다(11/18 `unit-dd`·`dd` 정리를 사용자가 직접 해야 했음).
    - 공용으로 다시 쓰는 것: `/Volumes/BOKKICamWork/dd`(앱 DerivedData), `/Volumes/BOKKICamWork/spm`(패키지 캐시), `/Volumes/BOKKICamWork/logs/`(빌드 로그, 이름에 요청 ID). 로그는 보고에 쓴 뒤 그 작업 것만 지운다.
 4. 빌드는 `lockf -t 900 /tmp/bokki-build.lock xcodebuild …`로 한 번에 하나만 돌린다. 성공 판정은 로그의 `** BUILD SUCCEEDED **`.
 5. 실기기 실행 전 기기 잠금 폴더 `/tmp/bokki-device-<UDID>.lock`을 `mkdir`로 잡고, 끝나면 자기 잠금만 지운다. 다른 세션의 잠금은 오래돼 보여도 지우지 않고 묻는다. 같은 경로를 `lockf`로 잡지 않는다(폴더라서 스크립트가 30분 기다리다 멈춘다).
 6. Release·TestFlight 빌드는 커밋된 코드만 있는 깨끗한 git worktree에서 만든다. 다른 작업이 진행 중인 체크아웃에서 만들지 않는다.
-7. 명령은 [development-validation.md](development-validation.md). 호스트 메모리가 부족하면(≤4GB) 전체 테스트 대신 대상 테스트, 병렬 서브에이전트·빌드 축소.
+7. 명령(빌드 명령 전체, UDID, 프로브 인자)은 [development-validation.md](development-validation.md). 이 절의 규칙이 잠금·스크래치의 유일한 기준이다. 호스트 메모리가 부족하면(≤4GB) 전체 테스트 대신 대상 테스트, 병렬 서브에이전트·빌드 축소.
 
 ## 7. 파일·문자열
 - `Localizable.xcstrings`는 텍스트로만 편집한다. JSON 재직렬화 금지(파일 전체 포맷이 바뀜).
@@ -103,7 +110,7 @@
 - 삭제는 생성 기록과 플랫폼/소유 범위를 대조한 정확한 경로·기기/runtime ID로 한다. 공용 환경에 `simctl delete all`이나 전체 DerivedData 삭제를 사용하지 않는다. Xcode 앱/SDK 도구체인, 다른 작업의 공유 runtime, 사용자 원본, 앱/테스트 소스, 실기기 검증 산출물, Release archive·IPA·dSYM은 보존한다. 공유 여부가 불명확하면 임의로 삭제하지 말고 정리 대상을 확인한다.
 - 정리 후 해당 임시 기기/runtime·생성 파일이 사라졌는지와 확보 용량을 readback해 `test.md`에 기록한다. 다시 필요해지면 새로 사전 확인을 받는다. 시뮬레이터 용도는 폐기 확인까지 끝나야 완료로 보고한다.
 
-- **실기기 테스트 실행 방식 — DEVCTL1030**: 기본은 `xcrun devicectl device process launch --terminate-existing --device <UDID> com.taption.shotguide -- <런치 인자>`로 앱 내장 프로브(디버그 `SHOTGUIDE_RECORDING_ACCEPTANCE`)를 직접 실행하는 것이다. 반복 녹화는 `-ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun -ShotGuideUITestPerformanceSoak -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode … -ShotGuideUITestMinimumFreeBytes …`, 인물 벤치는 `-ShotGuidePortraitBench`. 결과는 앱 `Documents`(소크는 `PERF1011A1`, 인물 벤치는 `PORBENCH`)에서 `devicectl device copy from`으로 복사하고 화면은 `devicectl device capture screenshot`으로 확인한다. XCUITest는 "Timed out while enabling automation mode"가 반복되므로 devicectl로 할 수 없는 UI 조작에만 쓰고 그 이유를 보고에 적는다.
+- **실기기 테스트 실행 방식 — DEVCTL1030**: 기본은 `xcrun devicectl device process launch --terminate-existing --device <UDID> com.taption.shotguide -- <런치 인자>`로 앱 내장 프로브(Debug `SHOTGUIDE_RECORDING_ACCEPTANCE`)를 직접 실행하고 결과는 앱 `Documents`에서 `devicectl device copy from`으로 받는 것이다. 화면은 `devicectl device capture screenshot --device <UDID> --destination <파일>.png`(`--output`이 아니다). 런치 인자·결과 폴더·예시는 [development-validation.md](development-validation.md). XCUITest는 "Timed out while enabling automation mode"가 반복되므로 devicectl로 할 수 없는 UI 조작에만 쓰고 그 이유를 보고에 적는다.
 
 ## 11. 리뷰·패키지·비용 관리 — RELPKG1005
 - 독립 범위를 나눠 리뷰하되 확정 결함은 재현으로 확인한다. 리뷰의 추정·오탐·실행 대기를 기록하고, 후보를 실제 성능 개선으로 보고하지 않는다.
@@ -117,5 +124,5 @@
 - 제목: `<요청ID>: <무엇이 어떻게 바뀌었나>` 한 줄(영어, 현재형, 예: `HZSYNC1117: Horizon Lock rotates each frame by the roll at its capture time`). 여러 ID면 `A/B: …`. TestFlight 빌드 번호 올림은 `Build N (TestFlight)` 단독 커밋.
 - 본문: 원인과 바뀐 동작을 `-` 목록으로, 마지막에 `Tests: <기기> <범위> <통과>/<실패>`(예: `Tests: iPhone 11 Pro HorizonLockTests 56/0, package 187/187`). 돌리지 않은 테스트는 적지 않는다.
 - 코드와 그 코드의 문서 갱신은 같은 커밋에 넣어도 된다. 다른 요청의 변경을 섞지 않는다.
-- 커밋 전 `git status --short`로 다른 세션의 미커밋 파일이 섞이지 않았는지 본다. `build/`는 git에서 빠져 있다.
+- 커밋 전 `git status --short`로 다른 세션의 미커밋 파일이 섞이지 않았는지 본다. 같은 체크아웃을 여러 세션이 쓰므로 `git add -A`·`git commit -a`를 쓰지 않고 자기 파일만 경로로 지정한다(`git commit <경로…>`). `build/`는 git에서 빠져 있다.
 - 이전 Photos 삭제/녹화가 진행 중인 기기는 종료·재설치·중복 요청하지 않는다. 기존 작업의 완료 readback 후에만 후속 검증을 시작한다.

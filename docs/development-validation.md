@@ -1,6 +1,6 @@
 # 개발 검증 명령
 
-빌드, 설치, 로그, 테스트 명령입니다. 과거 검증 이력은 `git show 1903d9a:docs/development-validation.md`로 봅니다. 남은 검증·실기기 테스트는 [test.md](../test.md)에 있습니다.
+빌드, 설치, 로그, 테스트 명령입니다. 잠금·스크래치·마운트·커밋 규칙은 [engineering-rules.md](engineering-rules.md)가 기준이고 여기서는 되풀이하지 않습니다. 남은 검증·실기기 테스트는 [test.md](../test.md)에 있습니다. 과거 이력은 `git show 1903d9a:docs/development-validation.md`.
 
 ## 기기
 | 기기 | CoreDevice ID | 비고 |
@@ -8,7 +8,7 @@
 | iPhone 11 Pro (A13, iPhone12,3) | `00008030-001628201AD2802E` | 성능 기준기 |
 | iPhone 18 Pro Max | `00008160-000E195A1140000A` | 가변 조리개(f/1.48–4.0), iOS 27 |
 
-ID가 바뀌었으면 `xcrun devicectl list devices`로 다시 확인한다.
+ID가 바뀌었으면 `xcrun devicectl list devices`로 다시 확인한다. 실기기 실행 전 `/tmp/bokki-device-<UDID>.lock`(mkdir), 빌드는 `lockf -t 900 /tmp/bokki-build.lock`([engineering-rules.md §6](engineering-rules.md)).
 
 ## 앱 빌드 (Debug, 기기용)
 빌드 산출물은 외장 디스크에 둔다([engineering-rules.md §6](engineering-rules.md)). 서명된 빌드는 HFS+ 이미지 안에서 만든다.
@@ -32,7 +32,7 @@ APP=/Volumes/BOKKICamWork/dd/Build/Products/Debug-iphoneos/ShotGuide.app
 xcrun devicectl device install app --device <ID> "$APP"
 xcrun devicectl device process launch --device <ID> com.taption.shotguide
 ```
-PAY1120: 7일 체험이 끝나거나 시작 전이면 카메라 대신 구매 화면이 뜬다. 프로브·테스트 실행에는 앱 인자 `-- -ShotGuideAccess unlocked`를 붙인다(Debug·acceptance 빌드 전용, 값은 notStarted|trial|expired|unlocked). `Scripts/run_device_unit_tests.sh`는 이 인자를 이미 넣는다.
+PAY1120: 접근은 7일 무료 체험 뒤 일회성 구매(StoreKit 상품 `com.taption.shotguide.unlock`)로 열린다. 체험 시작 전·종료 뒤에는 카메라 대신 구매 화면이 뜬다. 프로브·테스트 실행에는 앱 인자 `-- -ShotGuideAccess unlocked`를 붙인다(Debug·acceptance 빌드 전용, 값은 `notStarted|trial|expired|unlocked`이고 화면 확인에도 쓴다). `Scripts/run_device_unit_tests.sh`는 `unlocked`를 이미 넣는다. 로컬 StoreKit 파일은 `ShotGuide/Products.storekit`(스킴에 연결됨).
 `BSErrorCodeDescription = Locked`면 설치는 됐고 기기 잠금 때문에 실행만 실패한 것이다. 실행 전 기기 잠금 `/tmp/bokki-device-<ID>.lock`을 `mkdir`로 잡는다(남의 잠금은 지우지 않는다).
 
 ## 진단 로그
@@ -40,12 +40,12 @@ PAY1120: 7일 체험이 끝나거나 시작 전이면 카메라 대신 구매 �
 
 ## 호스트 테스트
 
-MAPDIR1005 지도 방향 검사: `swift test --package-path ShotGuideCameraKit --jobs 4 --filter 'RideHUDMapDirectionPolicyTests|RideHUDMapCameraPolicyTests'`. 일반 native host에는 CameraRestricted/NoPreferencePersistence/ManualProcessingQueue를 적용해 원본·기존 큐를 보존한다. 실제 compass 센서 검사는 기존 위치 권한일 때만 실행하고 새 권한을 요청하지 않는다. 위치/course fixture, 실제 sensor readback, UI 터치, Photos 저장 영상을 각각 분리 판정한다. UI automation 초기화 실패는 본문0이며 같은 실패를 반복하지 않는다.
+지도 방향 검사(MAPDIR1005): `swift test --package-path ShotGuideCameraKit --jobs 4 --filter 'RideHUDMapDirectionPolicyTests|RideHUDMapCameraPolicyTests'`. 실제 compass 센서 검사는 기존 위치 권한일 때만 실행하고 새 권한을 요청하지 않는다. 위치/course fixture, 센서 readback, UI 터치, Photos 저장 영상을 각각 분리 판정한다.
 ```sh
 swift test --package-path Packages/CameraContracts --jobs 4
 swift test --package-path ShotGuideCameraKit --jobs 4 # iOS 전용 테스트는 macOS에서 제외됨
 ```
-iOS 전용 로직은 기본적으로 앱의 실기기 native 테스트로 확인합니다. 아래 시뮬레이터 명령은 사전 승인된 용도가 있을 때만 쓰는 예시입니다. `SIMDEL1003` 정리 직후 simulator 기기·런타임은 0개였으며, 새 runtime/device 준비 전에 반드시 SIMRUL1003에 따라 사용자 확인을 받아야 합니다. 용도 종료 후 기기·추가 runtime·그 용도의 생성 산출물을 폐기합니다.
+iOS 전용 로직은 기본적으로 앱의 실기기 native 테스트로 확인합니다. 아래 시뮬레이터 명령은 사전 승인된 용도가 있을 때만 쓰는 예시입니다(SIMRUL1003, [engineering-rules.md §10](engineering-rules.md#10-실기기-기본시뮬레이터-사전-확인과-폐기--simrul1003): 이 예시는 승인이 아니다).
 ```sh
 cd ShotGuideCameraKit
 xcodebuild -scheme ShotGuideCameraKit-Package \
@@ -62,7 +62,7 @@ Scripts/run_device_unit_tests.sh <기기 UDID> -only-testing:ShotGuideTests/<Cla
 
 - DerivedData: `/Volumes/BOKKICamWork`가 마운트돼 있으면 스크립트 기본값이 `/Volumes/BOKKICamWork/tmp/unit-dd`다(SCRATCHDIR1118, 끝나면 `rm -rf /Volumes/BOKKICamWork/tmp/unit-dd`). 요청별로 나누려면 `BOKKI_TEST_DERIVED=/Volumes/BOKKICamWork/tmp/<요청ID>/unit-dd`.
 - 결과: 끝에 `passed N / failed M / restarts R`, 실패한 테스트 이름, `log: build/validation/UNIT-<시각>/unit.log`를 출력한다. 보고·커밋의 `Tests:` 줄은 이 숫자를 쓴다. 실기기 전에 앱 빌드만 확인하려면 위 앱 빌드 명령의 `build`를 `build-for-testing`으로 바꾼다.
-- 시작 직후 폰 화면을 본다. XCTest 암호 입력 창이 앱을 가리면 그동안의 테스트가 모두 실패한다(11/15 24건).
+- 시작 직후 폰 화면을 본다. XCTest 암호 입력 창이 앱을 가리면 그동안의 테스트가 모두 실패한다.
 - 배치 한 번의 실패 수를 회귀 지표로 쓰지 않는다. 지도 타일·카메라 점유·암호 창 같은 앞 테스트의 영향이 섞이므로, 실패한 것만 격리 재실행해 확인한다. 한 번에 전체가 통과한 기록이 있어야 "전체 통과"라고 쓴다.
 - 앱 단위 테스트는 시뮬레이터에서 돌지 않는다(앱이 `ScreenCaptureKit`을 import하고 시뮬레이터 SDK에 없다).
 
@@ -78,6 +78,22 @@ xcodebuild -project "BOKKI CAM.xcodeproj" -scheme ShotGuideUITests \
 - `-allowProvisioningUpdates`를 빼면 서명에서, `-disable-sandbox`를 빼면 매크로 확장에서 실패한다.
 - XCUITest는 devicectl로 못 하는 UI 조작에만 쓴다(DEVCTL1030). 초기화 시간 초과가 나면 재시도하지 말고 원인을 기록한다. 자동화가 막힌 동안의 수동 확인은 "UI 테스트 통과"로 적지 않는다.
 - 장시간 테이크 중 `capture_session_interrupted(reason=3)`가 나면 프레임이 끊겨 오디오·영상 길이가 어긋난다. 같은 테스트가 통과·실패를 오가면 이 인터럽트부터 본다.
+
+## 메뉴 스윕 (MENUSWEEP1121)
+
+모든 모드·레이아웃에서 컨트롤이 연결돼 있고 터치가 닿는지 실기기에서 한 번에 확인합니다. XCUITest 없이 앱 안에서 돕니다(Debug·acceptance 빌드 전용, `ShotGuide/CameraMenuSweep.swift`).
+
+```bash
+Scripts/menu_sweep_ip11.sh                       # iPhone 11 Pro, 전체(약 15~20분), 빌드 포함
+Scripts/menu_sweep_ip11.sh "" creator,photo      # 시나리오 접두어만
+Scripts/menu_sweep_ip11.sh <UDID> "" --no-build  # 이미 빌드한 앱으로
+```
+
+- 하는 일: 시나리오(Photo, Portrait, Video, Multi Photo, Multi Camera 3배치, Dual Aspect 2배치, Creator의 PiP/Single × Overlay/Separate × 빈 대본/대본)마다 접근성 트리에서 식별자(`shotguide.*`)가 있는 버튼을 모두 찾아 ① 위 레이어가 그 자리의 터치를 가져가는지 판정하고(`UISweepOcclusion`, 레이어는 화면이 `recordSweepLayers`로 등록) ② `accessibilityActivate()`로 눌러 화면·설정이 바뀌는지 본 뒤 ③ 연 것을 모두 닫습니다.
+- 결과: `build/validation/MENUSWEEP1121/<시각>/summary.txt`·`sweep.json`·`*.jpg`. `blocked`는 가려진 컨트롤, `no_change`는 눌러도 변화가 없는 컨트롤(캡처를 보고 판정: 이미 선택된 값 다시 누르기는 정상), `disabled`는 꺼진 컨트롤과 그 힌트, `not_pressed`는 일부러 안 누르는 것(셔터, 모드 레일, 삭제·구매·앱 밖으로 나가는 것).
+- 직접 실행: `-ShotGuideAccess unlocked -ShotGuideUITestPerformance -ShotGuideUITestMenuSweep [-ShotGuideUITestMenuSweepScenarios <접두어,…>] [-ShotGuideUITestRunToken <이름>]` → `Documents/MENUSWEEP1121/<이름>/sweep.json`, 로그 `menu_sweep_started`·`menu_sweep_step`·`menu_sweep_finished`.
+- 못 보는 것: 실제 손가락 제스처(드래그·핀치·길게 누르기), 시스템 메뉴 안쪽 항목, 등록하지 않은 레이어(깊이 모니터·스코프·HUD 위젯을 끌어다 놓은 위치), 녹화 중 상태. 이들은 `test.md`의 [손] 항목으로 확인합니다.
+- 새 화면 레이어가 터치를 받게 만들면 `recordSweepLayers`에 등록하고, 새 컨트롤에는 `accessibilityIdentifier("shotguide.…")`를 붙여야 스윕에 잡힙니다.
 
 ## 테스트 계층과 출시 게이트
 증거 등급을 섞지 않는다. 아래 등급 없이 위 등급으로 기능을 통과시키지 않는다([engineering-rules.md §2](engineering-rules.md)).
@@ -97,19 +113,9 @@ xcodebuild -project "BOKKI CAM.xcodeproj" -scheme ShotGuideUITests \
 ## 저장본 판정
 Photos 사본을 받아 방향·해상도·FPS·길이·오디오 트랙·검은 프레임을 확인한다(`ffprobe`/AVFoundation). 증거는 `build/validation/<ID>/`(큰 파일은 외장 디스크 scratch)에 두고 `test.md`에 경로를 남긴다.
 
-## Hosted test class 소유 — RELPKG1005
-
-ShotGuideTests는 앱과 같은 Swift package product를 정적으로 다시 링크하지 않습니다. Debug `BUNDLE_LOADER`는 실제 앱 구현이 있는 `$(BUILT_PRODUCTS_DIR)/ShotGuide.app/ShotGuide.debug.dylib`이며 `TEST_HOST`는 실행 파일입니다. Debug dylib를 끄거나 test target에 직접 package product를 되붙이면 이 계약을 다시 검증합니다. package 소스 테스트는 기존 호스트 명령으로, 앱 통합은 두 실기기의 native test로 검사합니다. 실제 로드 로그의 `implemented in both` 경고0과 앱/test symbol 소유를 함께 확인합니다.
-
-
-## 실행 기본 — SIMRUL1003
-
-두 실기기가 기본이고, 시뮬레이터 생성·runtime 설치는 사전 확인 뒤에만 한다. 이 문서의 명령 예시는 승인이 아니다. 기준은 [engineering-rules.md §10](engineering-rules.md#10-실기기-기본시뮬레이터-사전-확인과-폐기--simrul1003).
-
-
 ## devicectl 프로브
 
-실기기 테스트 기본 방식입니다(DEVCTL1030). 기기 잠금은 `/tmp/bokki-device-<ID>.lock`, 빌드 잠금은 `/tmp/bokki-build.lock`입니다. 기기 잠금은 스크립트가 `mkdir`로 만드는 **폴더**라서, 같은 경로를 `lockf`로 바깥에서 잡으면 스크립트가 30분 기다리다 멈춥니다(2026-11-06).
+실기기 테스트 기본 방식입니다(DEVCTL1030). 기기 잠금은 스크립트가 `mkdir`로 만드는 **폴더**라서 같은 경로를 `lockf`로 바깥에서 잡으면 스크립트가 30분 기다리다 멈춥니다([engineering-rules.md §6](engineering-rules.md)).
 
 ```bash
 python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
@@ -133,14 +139,12 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 얼굴 처리 속도: 위 벤치의 `cube_face_glow` 행(`CameraLUTFaceGuard.softGlow`).
 - Chart 측정: `-ShotGuideUITestRecipeChart` → `Documents/LUTRECIPE1102/chart.json` ([lut-recipe.md](lut-recipe.md))
 - 렌즈 왜곡 값(DISTTABLE1112, 촬영 저장 없음): `-ShotGuideUITestPerformance -ShotGuideUITestDistortionProbe -ShotGuideUITestNoPreferencePersistence` → `Documents/DISTTABLE1112/distortion.json`. Multi Photo로 바꿔 렌즈별 지원 여부를 읽고(촬영 없음), 앱 카메라를 멈춘 뒤 후면 가상 카메라로 측정 촬영 한 번을 해서 렌즈별 intrinsic·기준 크기·왜곡 중심·lookup table·맞춘 계수와 오차를 적는다. 약 35초 뒤 `state`가 `done`이면 끝(`unavailable`·`capture_failed`면 `notes`와 렌즈별 `missing`에 이유). 표에 넣을 값은 `LensDistortionProbeReport.tableEntries`.
-- Merge 촬영 시차·포맷(MERGESYNC1113): 촬영 프로브 뒤 로그에서 `multi_photo_service_capture_format_applied`(렌즈별 `format`), `multi_photo_service_photo_request_begin`의 `log_host_seconds`와 `multi_photo_service_photo_delegate_complete`의 `capture_timestamp_ns`를 비교하면 렌즈별 '요청 뒤 셔터까지' 시간이 나온다. `wide_extended_composition_completed.skew_ms`는 두 사진의 실제 촬영 시각 차이.
-- Merge 수동 정렬(MERGEADJ1113): 화면 `-camera.mode multiPhoto -camera.multiPhoto.mergeMode wideExtended -ShotGuideUITestMergeAdjustPanel`, 값 주입 `-camera.multiPhoto.mergeAdjustment '{offsetX="0.004";offsetY="-0.002";scale="1.004";ultraWideK1Delta="0.02";}'` → 합성 로그의 `adjust_*`·`zoom_ratio`·`distortion_ultra_wide`. Merge를 끄는 인자는 `-camera.multiPhoto.mergeMode none`.
-- Merge 자동 정렬(MERGEAUTO1119): 같은 촬영 프로브(`-ShotGuideUITestRecordingMode multiPhoto -ShotGuideUITestLongRunPhotoCount 1 -ShotGuideSelectAllMultiPhotoRoles -camera.multiPhoto.mergeMode wideExtended -camera.validation.thumbnailSide 4096`) 뒤 `-ShotGuideUITestLogTail`로 받은 `wide_extended_composition_completed`의 `auto_model`(적용된 모델, none이면 `auto_reason`), `auto_rms_px`(대응점 오차 전>후), `seam_error_before`·`seam_error`를 본다. 합성본은 `Documents/PERF1011A1/<run>/<take>/…-asset-N-photo.jpg` 중 크기가 3024×4032가 아닌 한 장(순서는 매번 다름). 호스트: `swift test --package-path Packages/CameraContracts --filter LensPairAlignmentTests`, `swift test --package-path ShotGuideCameraKit --filter WideExtendedComposition`.
+- Multi Photo Merge(합성)는 숨김이다(MERGEOFF1120, `MultiPhotoMergeMode.isOffered = false`). 코드는 남아 있고 `true`로 되돌리면 아래 프로브가 다시 의미를 가진다(꺼진 동안 `-camera.multiPhoto.mergeMode`는 `none` 외 값이 무시된다). 시차·포맷(MERGESYNC1113): `multi_photo_service_capture_format_applied`, `multi_photo_service_photo_request_begin`/`multi_photo_service_photo_delegate_complete`의 `capture_timestamp_ns` 비교, `wide_extended_composition_completed.skew_ms`. 수동 정렬(MERGEADJ1113): `-camera.mode multiPhoto -camera.multiPhoto.mergeMode wideExtended -ShotGuideUITestMergeAdjustPanel`, 값 주입 `-camera.multiPhoto.mergeAdjustment '{offsetX="0.004";offsetY="-0.002";scale="1.004";ultraWideK1Delta="0.02";}'`. 자동 정렬(MERGEAUTO1119): `-ShotGuideUITestRecordingMode multiPhoto -ShotGuideUITestLongRunPhotoCount 1 -ShotGuideSelectAllMultiPhotoRoles -camera.multiPhoto.mergeMode wideExtended -camera.validation.thumbnailSide 4096` 뒤 `-ShotGuideUITestLogTail`로 `wide_extended_composition_completed`의 `auto_model`·`auto_reason`·`auto_rms_px`·`seam_error_before`·`seam_error`를 본다(합성본은 `Documents/PERF1011A1/<run>/<take>/…-asset-N-photo.jpg` 중 3024×4032가 아닌 한 장). 호스트: `swift test --package-path Packages/CameraContracts --filter LensPairAlignmentTests`, `swift test --package-path ShotGuideCameraKit --filter WideExtendedComposition`.
 - 왜곡 표 튜닝(DISTTABLE1112, Mac에서 실행): Multi Photo로 찍은 1배·광각 한 쌍에서 광각의 남은 왜곡을 잰다. 한 번에(촬영·받기·측정, 기본 iPhone 11 Pro 3회): `Scripts/tune_lens_pair_device.sh [UDID] [횟수]` → 결과 `/private/tmp/bokki-lens-tune/<시각>/shotN/{wide,ultra,merged}.jpg, fit.json`. 도구만 빌드: `mkdir -p /tmp/tune && cp Scripts/tune_lens_pair.swift /tmp/tune/main.swift && swiftc -O /tmp/tune/main.swift Packages/CameraContracts/Sources/CameraContracts/LensPairDistortionFitter.swift -o /tmp/tune/tune_lens_pair`, 측정 `tune_lens_pair --wide <1배> --ultra <광각> --zoom <합성 로그 zoom_ratio> --json out.json`, 자가 점검 `--synth out.png --k1 -0.08`(값을 아는 광각 그림을 만들어 다시 재면 k1이 0.001 안으로 나와야 함). 사진은 `-camera.validation.thumbnailSide 4096`으로 받아 온다. 스크립트는 끝에 `VERDICT:` 줄로 쓸 수 있는 측정인지 판정하고, 기기 로그는 읽지 않는다(20MB 넘는 로그를 반복 복사하면 devicectl 파일 서비스가 멈춤). 배율은 `BOKKI_TUNE_ZOOM`(기본 2.0651, iPhone 11 Pro 실측 1.93). 장면은 화면 전체가 10m 이상 먼 곳이어야 한다(가까우면 시차가 왜곡으로 읽힘: 책상 근접 쌍은 121칸 중 5칸만 맞아 거부됨).
 - 색 일치: `-ShotGuideUITestLiveLUTParity` → `Documents/SAVEHW1101/parity.json`
 - 실시간 LUT 측정: `-ShotGuideUITestPerformanceVideoOnly -ShotGuideUITestPerformanceWaitForProcessing -ShotGuideUITestVideoLUT <look> -ShotGuideUITestVideoFormat 3840x2160@30 -ShotGuideUITestVideoSeconds N` → `Documents/IP11OPT001/<run>/measurements.json`
 - 멀티카메라 실시간 합성: `-ShotGuideUITestRecordingRealtimePiP -ShotGuideUITestRecordingMode dualCapture -ShotGuideUITestRecordingLook <look>` → 기록 `realtime_pip_result`(`queue_listed` 포함), `multicam_live_lut_finished`, `multicam_realtime_pip_finished`. 큐 정의 예: `build/validation/IP11NIGHT1101/m18d.json`
-- 로그 끝부분: `-ShotGuideUITestPerformance -ShotGuideUITestLogTail` → `Documents/SAVEHW1101/log-tail.jsonl`(실행 시점의 마지막 4 MB를 한 번 저장). 진단 로그 전체는 9 MB 넘으면 복사가 끊길 수 있어 이 방법을 쓴다. 다만 11/17 iPhone 18 Pro Max에서 `Library/Application Support/ShotGuide/Diagnostics/camera-latest.jsonl` 17.5 MB 전체 복사가 한 번에 됐으니, 사용자가 직접 찍은 테이크처럼 프로브를 다시 돌리면 끝부분이 밀려나는 경우는 전체 복사를 먼저 시도한다. 다른 프로브와 같이 주면 프로브가 돌지 않으니 프로브가 끝난 뒤 따로 실행한다. 세션 반복 결과는 파일이 없고 이 로그의 `session_churn_stress_finished`로만 확인합니다.
+- 로그 끝부분: `-ShotGuideUITestPerformance -ShotGuideUITestLogTail` → `Documents/SAVEHW1101/log-tail.jsonl`(실행 시점의 마지막 4 MB를 한 번 저장). 진단 로그 전체는 9 MB 넘으면 복사가 끊길 수 있어 이 방법을 쓴다. 사용자가 직접 찍은 테이크처럼 프로브를 다시 돌리면 끝부분이 밀려나는 경우에는 `Library/Application Support/ShotGuide/Diagnostics/camera-latest.jsonl` 전체 복사를 먼저 시도한다(17.5 MB가 한 번에 복사된 적이 있다). 다른 프로브와 같이 주면 프로브가 돌지 않으니 프로브가 끝난 뒤 따로 실행한다. 세션 반복 결과는 파일이 없고 이 로그의 `session_churn_stress_finished`로만 확인합니다.
 - Multi Photo 렌즈 선택: `-camera.multiPhoto.selectedRoles '(backWide)'`. 결과는 `Documents/PERF1011A1/<run>/measurements.json`.
 - 실시간 LUT 표 손상 재현: `-ShotGuideUITestLiveLUTBakeStress`(합성 어두운 프레임, NaN·흰 픽셀 수).
 - Slow Motion·Time-lapse는 독립 모드가 아니다(`8eb3ba5`). 고프레임은 `-ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingFPS 120|240`, 간격 촬영은 `-ShotGuideUITestRecordingTimeLapseInterval <초>`로 Video에서 돌린다. `slowMotion`·`timeLapse` 모드 인자는 `unsupported_mode`로 끝난다.
@@ -148,11 +152,11 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 그리드 화면 확인(GRIDNIGHT1112, `-ShotGuideUITestPerformance` 없이 씀, 촬영 없음): `-ShotGuideUITestNoPreferencePersistence -camera.mode <mode> -camera.gridPreset <preset>`, N×N은 `-camera.grid.dimension '<integer>7</integer>'`, 오버레이는 `-camera.overlayGridSlot '<integer>1</integer>'`(끄기 `0`). 멀티카메라 레이아웃은 `-ShotGuideUITestMultiCameraLayout pictureInPicture|speaker|equalSplit`(모드 `dualCapture`) 또는 `portraitOnTop|landscapeOnTop`(모드 `dualAspect`), 실행 4초 뒤 바뀌므로 12초 이상 기다려 찍는다. 방향 강제: `-ShotGuideUITestOrientation -ShotGuideUITestPhysicalOrientation portrait|landscapeLeft|landscapeRight`(앱 판단만 바뀌고 카메라 영상은 실제 폰 방향을 따른다). `-camera.multicam.layout`만 주면 레이아웃 이름만 바뀌고 미리보기는 그대로다.
 - 마무리 질문 응답: `-ShotGuideUITestFinishChoice finish|keep`(합성 대기 촬영에서 Finish Now 또는 Keep Originals).
 - 수평 각도(NoPreferencePersistence일 때도 적용, HZFULL1117): `-camera.horizon.fixedCropAngle 10|15|20|30|180`(180 = Full). 적용 확인은 `horizon_lock_frame_metrics.crop_scale`(1080×1920 기준 15° 1.426, Full 2.040).
-- 수평 싱크 진단(HZSYNC1117): `horizon_sync_frame_attachments`(노출 읽힘), `horizon_sync_estimate`(2초마다), `horizon_sync_report`(정지 때, `camera` 필드 = 저장 키의 카메라). 세게 흔든 테이크의 실제 잔차는 이 값보다 저장본으로 잰다: 원본(`_Original`)과 수평본에서 프레임마다 곧은 모서리(문틀 등)의 기울기를 재 비교한다. 프레임 사이 Vision 정합을 이어 붙이는 방법은 세게 흔들면 100°대 오값이 나와 쓸 수 없었다. 사용자가 보낸 파일은 전송 중 다시 인코딩될 수 있다(11/17 원본이 15fps H.264로 옴, 앱 로그상 30fps 174프레임 기록).
+- 수평 싱크 진단(HZSYNC1117): `horizon_sync_frame_attachments`(노출 읽힘), `horizon_sync_estimate`(2초마다), `horizon_sync_report`(정지 때, `camera` 필드 = 저장 키의 카메라). 세게 흔든 테이크의 실제 잔차는 이 값보다 저장본으로 잰다: 원본(`_Original`)과 수평본에서 프레임마다 곧은 모서리(문틀 등)의 기울기를 재 비교한다(프레임 사이 Vision 정합 이어 붙이기는 세게 흔들면 오값이 나와 쓰지 않는다). 사용자가 보낸 파일은 전송 중 다시 인코딩될 수 있다.
 - 수동 노출: `-camera.pro.exposureMode manual -camera.pro.iso '<real>3074</real>' -camera.pro.shutter '<real>0.0333</real>'`. 숫자를 그냥 넘기면 문자열로 읽혀 무시되고 ISO 100, 1/60로 찍힙니다. 실제 값은 `measurements.json`의 `manualISO`로 확인합니다.
 - 4K30 LUT는 iPhone 11에서도 실시간이라 정지 뒤 내보내기가 생기지 않습니다. `-ShotGuideUITestRecordDuringExport`(내보내기 중 촬영)는 이 조건에서 `cycle_0_export_running` 시간 초과로 끝납니다.
 
-`devicectl device copy from`은 약 9 MB 넘는 파일을 중간에 실패합니다(20 MB 파일이 약 5 MB에서 멈춤). `--username`을 받지 않습니다. `device info files`는 `--username mobile`과 `--subdirectory`를 받으며, Wi-Fi 연결에서는 앱 전체 목록에 몇 분 걸리므로 폴더를 지정합니다.
+`devicectl device copy from`은 약 9 MB 넘는 파일을 중간에 실패합니다. `--username`을 받지 않습니다. `devicectl device capture screenshot`은 `--destination <파일>.png`를 씁니다(`--output` 아님). `device info files`는 `--username mobile`과 `--subdirectory`를 받으며, Wi-Fi 연결에서는 앱 전체 목록에 몇 분 걸리므로 폴더를 지정합니다.
 
 ## Light 효과 (GLOW1114·STAR1114)
 
@@ -192,9 +196,7 @@ xcrun devicectl device process launch --device <ID> --terminate-existing com.tap
   통과: `unlit`=0, `recording_track_readback`의 `measured_frame_rate`가 설정값, `video_sample_count`가 길이×fps와 맞음.
 - 기기 테스트: `Scripts/run_device_unit_tests.sh <ID> -only-testing:ShotGuideTests/PhotoLightEffectTests` — 방향(오른쪽·위·돌린 화면)과
   프레임당 시간(`LIGHTVIDEOCOST metal …`, 비교용 Core Image 경로는 `LIGHTVIDEOCOST …`)을 출력한다.
-- iPhone 11 Pro 실측(11/14): Metal 1080p Glow 2.6ms · Starlight 4갈래 5.5ms · 8갈래 9.3ms, 4K Glow 4.6ms · 4갈래 8.1ms · 8갈래 13.7ms.
-  화면 표시를 켠 상태로 3024×4032 30fps 8초씩: Glow 3회, Starlight 8갈래 3회 모두 `unlit` 0, 30.000fps, 프레임 수 일치.
-- 화면 확인: `-ShotGuideUITestNoPreferencePersistence -camera.mode video -camera.photo.light.mode glow` 실행 뒤 `devicectl device capture screenshot`.
+- 화면 확인: `-ShotGuideUITestNoPreferencePersistence -camera.mode video -camera.photo.light.mode glow` 실행 뒤 `xcrun devicectl device capture screenshot --device <ID> --destination x.png`.
 
 ## HUD·Dual Aspect 비트레이트 확인
 
@@ -232,27 +234,19 @@ Scripts/run_host_tests.sh
 ## 함정
 
 - **측정 프로브는 Debug에만 들어 있다**(`SHOTGUIDE_RECORDING_ACCEPTANCE`). TestFlight 빌드로는 측정할 수 없다. Release 성능을 재려면 `SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) SHOTGUIDE_RECORDING_ACCEPTANCE'`를 더해 빌드한다. `CODE_SIGN_*`을 명령줄에서 덮어쓰면 패키지 서명이 깨진다.
-- **앱이 실행 중이면 진단 로그 복사가 0바이트이거나 중간에 끊긴다.** 앱을 종료하고 복사한다. 단, 촬영 저장이 끝난 뒤에 종료한다(저장 중 종료나 재설치로 촬영을 두 번 잃었다). 로그가 크면 앱 종료 뒤 빈 파일을 `copy to`로 덮어써 비우고 시작한다.
+- **진단 로그 복사는 앱 종료 뒤에, 촬영 저장이 끝난 뒤에 한다**(저장 중 종료나 재설치로 촬영을 두 번 잃었다). 실행 중이면 0바이트이거나 끊긴다. 0바이트면 잠시 뒤 다시 복사한다. 상세는 [engineering-rules.md §8](engineering-rules.md). 로그가 크면 앱 종료 뒤 빈 파일을 `copy to`로 덮어써 비우고 시작한다.
 - **`-camera.orientation.lock` 같은 실행 인자는 모드별 저장 설정(`mode-settings.json`)이 덮어쓴다.** 값이 문자열로 들어오는 점도 주의한다(`as? NSNumber`는 실패한다).
 - **heartbeat의 프레임 간격·누락 수치는 프로브 탭 기준이다.** 네이티브 16:9 녹화에는 탭이 없어 `delivered_frames=0`이고, 4:3 크롭 경로의 간격도 저장 파일에는 없었다(BATCH1110). 저장본 완전성은 `recording_track_readback`의 `video_sample_count`와 `video_start/end_seconds`로 본다.
-- **반복 녹화 프로브는 처리본이 계획된 촬영에서만 두 번째 Photos 자산을 요구한다(PROBEDRV1110).** LUT·Voice Clear·HUD·수평·심도가 없는 촬영은 원본 1개가 정상이며, 결과 메타데이터 `derivedOutputPlanned=false`와 `single_video_save_plan derived_output_planned=false`로 구분한다. 11/9 이전에는 이런 촬영이 `Missing or reused Photos assets`로 실패 처리되어 1사이클에서 멈췄다(VOICEOFF1108 vc-off도 같은 경우).
+- **반복 녹화 프로브는 처리본이 계획된 촬영에서만 두 번째 Photos 자산을 요구한다(PROBEDRV1110).** LUT·Voice Clear·HUD·수평·심도가 없는 촬영은 원본 1개가 정상이며, 결과 메타데이터 `derivedOutputPlanned=false`와 `single_video_save_plan derived_output_planned=false`로 구분한다.
 - **AirPods 경로는 자동 테스트에서 간헐적으로만 탄다.** 연결만 된 상태(A2DP)에서는 입력이 안 잡힌다(`no_bluetooth_route_evidence`). 착용 여부와 `airpods_recording_start_timing` 유무를 먼저 본다.
-- **설치 직후 첫 실행에서 Dual Aspect가 검게 나올 수 있다.** 다시 실행하면 정상이다(test.md).
 - **번들 ID는 `com.taption.shotguide` 고정**이다(ASC 레코드 `6804921457`).
-- **진단 로그(`camera-latest.jsonl`)는 앱을 종료한 뒤 복사한다(IP18NIGHT1111).** 앱이 쓰는 중에 복사하면 0바이트로 받아지는 경우가 절반쯤 있었다. 0바이트면 잠시 뒤 다시 복사한다.
 - **마무리 질문이 뜨는 촬영(Seoul 같은 사후 처리 LUT, FINISH1105)은 `-ShotGuideUITestFinishChoice finish`를 줘야 내보내기가 돈다.** 주지 않으면 프로브가 "아니오"로 답해 `lut_export_source_quality`가 없다.
 - **iPhone 18 저장 설정은 Dual Aspect 세로 칸이 전면이다.** 공유 센서 손전등 프로브는 이제 후면 광각으로 바꾼 뒤 시작한다(전면은 손전등 없음).
 - **BUILD SUCCEEDED는 통과가 아니다.** 실기기 로그와 저장본이 근거다.
 - **UI 자동화는 USB로만 된다.** Wi-Fi로 연결하면 설치·실행·단위 테스트까지만 된다.
-- **메인 스레드에서 `AVCaptureSession`의 `isRunning`/`inputs`/`connections`를 읽지 말 것**(`0x8BADF00D`로 강제 종료된다). 이제 `CameraCaptureController.sessionStateSnapshot`을 쓴다(0.25초 제한).
 - **`beginConfiguration`은 중첩된다.** 가장 바깥 commit에서만 적용된다(SDK 헤더). 그래서 안쪽 commit의 실패 처리는 동작하지 않는다.
 - **periphery가 알려 준 줄 번호로 코드를 지우지 말 것.** 스캔한 뒤 파일이 바뀌면 다른 줄이 지워진다. 이 세션에서 실제로 일어난 일이다. **이름 기준 + 저장소 전체 `rg -w` 참조 0**인 경우에만 지운다.
-- **`CameraCore` 패키지 target은 `sources:` 목록이 명시적이다.** 새 파일을 만들면 `Package.swift`에 추가해야 한다.
-- **앱 타깃은 파일 시스템 동기화 그룹이 아니다.** 앱에 새 파일을 만들면 pbxproj를 편집해야 하므로, 새 코드는 패키지에 둔다.
 - `xcodebuild test`는 실패한 테스트를 자동 재시도한다. 열 상태가 없는 성능 수치는 인용하지 말 것.
-- `testflight_release.sh`의 exit 2는 실패가 아니다(archive 삭제 안전장치가 막은 것).
-- **업로드 전에 워킹트리를 clean으로 만든다.** 변경 중인 문서도 커밋하거나 저장소 밖으로 뺀다.
-- `Localizable.xcstrings`는 텍스트로만 편집한다(JSON 재직렬화 금지).
 - AVAudioEngine 오프라인 렌더링에서는 `scheduleBuffer`의 async 버전을 쓰면 안 된다(영원히 반환하지 않는다).
 
-패키지 테스트가 설명 없이 실패하면 `.build`를 지우고 다시 돌립니다. 2026-11-02에 낡은 산출물 때문에 맞는 코드가 실패한 적이 있습니다.
+패키지 테스트가 설명 없이 실패하면 `.build`를 지우고 다시 돌립니다(낡은 산출물 때문에 맞는 코드가 실패한 적이 있다).

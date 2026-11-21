@@ -1,6 +1,6 @@
 # LUT research: what would improve how the looks read
 
-Goal: looks that keep their character but are each clearly distinct. Past complaints: "no character", "too distorted", "can't tell what changed". Read on 2026-11-02. No code changed, nothing installed.
+Goal: looks that keep their character but are each clearly distinct. Past complaints: "no character", "too distorted", "can't tell what changed". Read on 2026-11-02. As of 2026-11-21 none of the shortlist fields exist in the engine (`attractorKeep`, `dyeSaturation`, `shadowChroma`/`highlightChroma`, `channelContrast`); the `toneCurve` added by CURVE1120 is unrelated (a hand-drawn lightness curve for BOKKI Filter).
 
 How to read the marks:
 
