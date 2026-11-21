@@ -19,14 +19,13 @@ struct PaywallView: View {
                         .multilineTextAlignment(.center)
                         .padding(.top, 22)
                         .accessibilityIdentifier("shotguide.paywall.title")
-                    features.padding(.top, 26)
+                    actions.padding(.top, 44)
                     Text(summary)
                         .font(.footnote)
                         .foregroundStyle(.white.opacity(0.62))
                         .multilineTextAlignment(.center)
-                        .padding(.top, 22)
+                        .padding(.top, 14)
                         .accessibilityIdentifier("shotguide.paywall.summary")
-                    actions.padding(.top, 20)
                     if let message = store.message {
                         Text(message)
                             .font(.footnote)
@@ -85,47 +84,19 @@ struct PaywallView: View {
         }
     }
 
-    private var features: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            feature("camera.on.rectangle", "Multi Camera", "Record with two lenses at once")
-            feature("level", "Horizon leveling", "Level shots at any angle")
-            feature("camera.filters", "City looks", "Film looks applied live while you shoot")
-            feature("waveform", "Pro video tools", "Waveform, HUD and Action mode")
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.08)))
-    }
-
-    private func feature(_ symbol: String, _ title: String, _ detail: String) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(Color(red: 1.0, green: 0.68, blue: 0.4))
-                .frame(width: 34, height: 34)
-                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.subheadline.weight(.semibold))
-                Text(detail).font(.caption).foregroundStyle(.white.opacity(0.6))
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
     private var actions: some View {
         VStack(spacing: 10) {
             if store.loadingProducts && store.unlockProduct == nil {
                 ProgressView().frame(minHeight: 54)
             } else {
-                if canStartTrial {
-                    Button { store.startTrial() } label: { label("Start 7-Day Free Trial", filled: true) }
-                        .accessibilityIdentifier("shotguide.paywall.trial")
-                }
                 Button { Task { await store.buyUnlock() } } label: {
-                    label(price.map { "Unlock for \($0)" } ?? "Unlock", filled: !canStartTrial)
+                    label(price.map { "Unlock Unlimited · \($0)" } ?? "Unlock Unlimited", filled: true)
                 }
                 .accessibilityIdentifier("shotguide.paywall.unlock")
+                if canStartTrial {
+                    Button { store.startTrial() } label: { label("Free Trial · 7 Days", filled: false) }
+                        .accessibilityIdentifier("shotguide.paywall.trial")
+                }
                 Button("Restore Purchases") { Task { await store.restore() } }
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.7))
@@ -138,11 +109,10 @@ struct PaywallView: View {
 
     /// The trial text says exactly what happens: no charge, no renewal, an end after 7 days.
     private var summary: String {
-        let cost = price.map { "a one-time purchase of \($0)" } ?? "a one-time purchase"
         if canStartTrial {
-            return "Use every feature free for 7 days. The trial is not a subscription: it never charges you and never renews. After 7 days the camera stops working until you buy the unlock, \(cost). No subscription."
+            return "The free trial never charges you and never renews. After 7 days the camera stops until you unlock. Unlock is a one-time purchase, not a subscription."
         }
-        return "The camera and every other feature are locked. Unlock BOKKI CAM with \(cost) to keep using it. No subscription."
+        return "The camera and every other feature are locked. Unlock is a one-time purchase, not a subscription."
     }
 
     private func label(_ title: String, filled: Bool) -> some View {
