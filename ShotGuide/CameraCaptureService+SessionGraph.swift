@@ -1091,13 +1091,13 @@ extension CameraCaptureService {
                     : CMTimeGetSeconds(format.maxExposureDuration)
                 let durationSeconds = min(
                     max(
-                        settings.manualExposureDurationSeconds,
+                        Self.finiteOr(settings.manualExposureDurationSeconds, CMTimeGetSeconds(format.minExposureDuration)),
                         CMTimeGetSeconds(format.minExposureDuration)
                     ),
                     min(CMTimeGetSeconds(format.maxExposureDuration), frameMaximum)
                 )
-                let duration = CMTime(seconds: durationSeconds, preferredTimescale: 1_000_000_000)
-                let iso = min(max(settings.manualISO, format.minISO), format.maxISO)
+                let duration = Self.exposureDuration(seconds: durationSeconds, in: format)
+                let iso = min(max(Self.finiteOr(settings.manualISO, format.minISO), format.minISO), format.maxISO)
                 // APRFIN2801: aperture OFF means Auto. The plain duration/ISO call
                 // locks the lens aperture at its current value, so pass Auto.
                 if #available(iOS 27, *), !settings.softwareApertureEnabled,
@@ -1214,13 +1214,13 @@ extension CameraCaptureService {
                             : CMTimeGetSeconds(format.maxExposureDuration)
                         let durationSeconds = min(
                             max(
-                                settings.manualExposureDurationSeconds,
+                                Self.finiteOr(settings.manualExposureDurationSeconds, CMTimeGetSeconds(format.minExposureDuration)),
                                 CMTimeGetSeconds(format.minExposureDuration)
                             ),
                             min(CMTimeGetSeconds(format.maxExposureDuration), frameMaximum)
                         )
-                        duration = CMTime(seconds: durationSeconds, preferredTimescale: 1_000_000_000)
-                        iso = min(max(settings.manualISO, format.minISO), format.maxISO)
+                        duration = Self.exposureDuration(seconds: durationSeconds, in: format)
+                        iso = min(max(Self.finiteOr(settings.manualISO, format.minISO), format.minISO), format.maxISO)
                     } else {
                         duration = AVCaptureDevice.autoExposureDuration
                         iso = AVCaptureDevice.autoISO
@@ -1365,5 +1365,24 @@ extension CameraCaptureService {
             "active_color_space": String(device.activeColorSpace.rawValue),
             "supported": supported.map { String(describing: $0) }.joined(separator: ",")
         ])
+    }
+}
+
+extension CameraCaptureService {
+    /// EXPCLAMP1121: `setExposureModeCustom` raises an Objective-C exception (a crash Swift cannot catch)
+    /// for a duration outside the format's range. Seconds turned into a `CMTime` can round one nanosecond
+    /// past the limit they were clamped to, so the clamp is done again on the `CMTime` itself.
+    static func exposureDuration(seconds: Double, in format: AVCaptureDevice.Format) -> CMTime {
+        exposureDuration(seconds: seconds, minimum: format.minExposureDuration, maximum: format.maxExposureDuration)
+    }
+
+    static func exposureDuration(seconds: Double, minimum: CMTime, maximum: CMTime) -> CMTime {
+        guard seconds.isFinite, seconds > 0 else { return minimum }
+        let time = CMTime(seconds: seconds, preferredTimescale: 1_000_000_000)
+        return CMTimeMinimum(CMTimeMaximum(time, minimum), maximum)
+    }
+
+    static func finiteOr<Value: BinaryFloatingPoint>(_ value: Value, _ fallback: Value) -> Value {
+        value.isFinite ? value : fallback
     }
 }

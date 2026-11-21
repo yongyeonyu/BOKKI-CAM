@@ -720,7 +720,9 @@ struct CameraControlsView: View {
     }
 
     var flipCameraStatus: BokkiControlStatus {
-        isRecording ? .disabled("Unavailable while recording") : .enabled
+        // RELQA1121: Multi Photo shoots the back lenses together; the button looked live and did nothing.
+        if mode == .multiPhoto { return .unsupported("Multi Photo uses the back cameras") }
+        return isRecording ? .disabled("Unavailable while recording") : .enabled
     }
 
     // LIBDEV1028B: the strip rules are `LensStripPolicy` (CameraModesKit, host tested).

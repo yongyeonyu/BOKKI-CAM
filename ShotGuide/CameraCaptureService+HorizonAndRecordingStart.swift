@@ -1393,7 +1393,12 @@ extension CameraCaptureService {
             let nativeDimensions = currentVideoInput.map {
                 CMVideoFormatDescriptionGetDimensions($0.device.activeFormat.formatDescription)
             }
-            let recommended = try recommendedWriterVideoSettings(for: requested.videoCodec.avCodec) ?? [AVVideoCodecKey: requested.videoCodec.avCodec.rawValue,
+            let recommendedSettings = try recommendedWriterVideoSettings(for: requested.videoCodec.avCodec)
+            // WRITERKEY1121: a writer input given a 0 x 0 size raises; without a camera format the take fails instead.
+            if recommendedSettings == nil, (nativeDimensions?.width ?? 0) <= 0 || (nativeDimensions?.height ?? 0) <= 0 {
+                throw CaptureError.captureFailed("The current camera format could not be determined.")
+            }
+            let recommended = recommendedSettings ?? [AVVideoCodecKey: requested.videoCodec.avCodec.rawValue,
                   AVVideoWidthKey: Int(nativeDimensions?.width ?? 0),
                   AVVideoHeightKey: Int(nativeDimensions?.height ?? 0)]
             // SAVEHW1101: baked before the writer's timeline starts, so the bake is not a hole at its head.
@@ -1416,13 +1421,14 @@ extension CameraCaptureService {
             }
             var encodingSettings = qualityAdjustedVideoSettings(recommended, codec: requested.videoCodec, settings: writerSettings)
             var compression = encodingSettings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
-            compression[AVVideoAllowFrameReorderingKey] = false
+            // WRITERKEY1121: ProRes rejects the frame-reordering key (an uncatchable exception in the writer input).
+            if requested.videoCodec != .proRes422 { compression[AVVideoAllowFrameReorderingKey] = false }
             // APICAM1105: frames written untouched can keep the camera's HDR metadata instead of the encoder recomputing it.
             let drawsHUD = requested.videoCodec != .proRes422 && liveHUDState != nil
             let keepsHDRMetadata = requested.hdrEnabled && liveGrader == nil && lightRenderer == nil && !drawsHUD
             videoDataOutput.preservesDynamicHDRMetadata = keepsHDRMetadata
             if keepsHDRMetadata { compression[kVTCompressionPropertyKey_PreserveDynamicHDRMetadata as String] = true }
-            encodingSettings[AVVideoCompressionPropertiesKey] = compression
+            if !compression.isEmpty { encodingSettings[AVVideoCompressionPropertiesKey] = compression }
             // AIRPODS1028: under the AirPods dual route the session audio is a 3-channel
             // aggregate the AAC writer rejects; the AirPods take supplies the movie's audio.
             let movieCarriesCaptureAudio = SingleCameraAudioPolicy.movieCarriesCaptureAudio(

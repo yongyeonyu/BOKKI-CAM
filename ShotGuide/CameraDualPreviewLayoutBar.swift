@@ -48,7 +48,8 @@ struct DualPreviewLayoutBar: View {
                 presetSelectionEnabled: !isCustomLayoutEditing,
                 customLayoutMenu: customLayoutMenu
             )
-            .disabled(isRideHUDEditing)
+            // RELQA1121: a layout picked during a take was not applied, but it switched a Custom layout off.
+            .disabled(isRideHUDEditing || isRecording)
             .accessibilityHidden(isRideHUDEditing)
             if let lutStatus {
                 Image(systemName: lutStatus == "LUT paused" ? "pause.circle.fill" : "camera.filters")

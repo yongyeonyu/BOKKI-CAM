@@ -78,13 +78,19 @@ final class PurchaseStore {
         await loadProducts()
     }
 
+    private static let unreachableMessage = "Could not reach the App Store. Check your connection and try again."
+
     func loadProducts() async {
         defer { loadingProducts = false }
         do {
             unlockProduct = try await Product.products(for: [Self.unlockID]).first
-            if unlockProduct == nil { message = "The App Store has nothing to offer right now. Please try again later." }
+            if unlockProduct == nil {
+                message = "The App Store has nothing to offer right now. Please try again later."
+            } else if message == Self.unreachableMessage || message?.hasPrefix("The App Store has nothing") == true {
+                message = nil   // RELQA1121: the error stayed beside a priced button after a retry worked
+            }
         } catch {
-            message = "Could not reach the App Store. Check your connection and try again."
+            message = Self.unreachableMessage
         }
     }
 

@@ -11,6 +11,8 @@ struct CreatorTeleprompterReader: View {
     let followsVoice: Bool
     let textColor: Color
     let isRecording: Bool
+    /// RELQA1121: a paused take (Single Sensor Creator) holds the timed reader too.
+    var isRecordingPaused = false
     let isPreparingRecording: Bool
     let onEdit: () -> Void
     let onOpenFile: () -> Void
@@ -301,6 +303,16 @@ struct CreatorTeleprompterReader: View {
             if preparing && !isRecording { settleInterval(); playback.pause() }
             scheduleRevision += 1
         }
+        .onChange(of: isRecordingPaused) { _, paused in
+            guard isRecording else { return }
+            settleInterval()
+            if paused {
+                playback.pause()
+            } else if !voiceMode, let plan {
+                startCurrentLine(count: plan.passages.count)
+            }
+            scheduleRevision += 1
+        }
         .onChange(of: isRecording) { _, recording in
             settleInterval()
             if recording {
@@ -589,6 +601,9 @@ struct CreatorTeleprompterReader: View {
         control("Restart Prompter", symbol: "arrow.counterclockwise", id: "restart") {
             intervalStarted = nil
             playback.restart(playing: false)
+            // RELQA1121: without this the voice cursor stayed on the old line and the next recognized
+            // word (or the 0.2 s lead tick) put that line back.
+            if voiceMode { resyncVoice() }
         }
     }
 

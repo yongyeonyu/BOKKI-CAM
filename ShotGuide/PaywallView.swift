@@ -86,23 +86,25 @@ struct PaywallView: View {
 
     private var actions: some View {
         VStack(spacing: 10) {
+            // RELQA1121: only the priced button waits for the App Store. The trial needs no product and
+            // Restore must always be there, so a slow connection no longer leaves a spinner alone.
             if store.loadingProducts && store.unlockProduct == nil {
-                ProgressView().frame(minHeight: 54)
+                ProgressView().frame(minHeight: 56)
             } else {
                 Button { Task { await store.buyUnlock() } } label: {
                     label(price.map { "Unlock Unlimited · \($0)" } ?? "Unlock Unlimited", filled: true)
                 }
                 .accessibilityIdentifier("shotguide.paywall.unlock")
-                if canStartTrial {
-                    Button { store.startTrial() } label: { label("Free Trial · 7 Days", filled: false) }
-                        .accessibilityIdentifier("shotguide.paywall.trial")
-                }
-                Button("Restore Purchases") { Task { await store.restore() } }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("shotguide.paywall.restore")
             }
+            if canStartTrial {
+                Button { store.startTrial() } label: { label("Free Trial · 7 Days", filled: false) }
+                    .accessibilityIdentifier("shotguide.paywall.trial")
+            }
+            Button("Restore Purchases") { Task { await store.restore() } }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.7))
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("shotguide.paywall.restore")
         }
         .disabled(store.busy)
     }

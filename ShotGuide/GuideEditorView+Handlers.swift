@@ -276,6 +276,7 @@ extension GuideEditorView {
         if newMode != .creator {
             creatorPromptEditing = false
             creatorEditorFocused = false
+            creatorPromptFrameEditing = false   // RELQA1121: the frame editor came back on return to Creator
         }
         recordCameraScreenEvent("camera_ui_mode_changed", fields: [
             "old_mode": oldMode.rawValue,

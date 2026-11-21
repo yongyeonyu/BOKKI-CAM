@@ -10577,4 +10577,21 @@ final class CameraDiagnosticsRotationTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(CameraDiagnosticEntry.self, from: Data(last)).event, "appopt1116_rotation_probe")
         XCTAssertTrue(lines.dropLast().allSatisfy { $0.count == 999 })
     }
+
+    /// EXPCLAMP1121: a duration outside the format's range crashes `setExposureModeCustom`.
+    func testEXPCLAMP1121ExposureDurationStaysInsideTheFormatRange() {
+        let minimum = CMTime(value: 1, timescale: 8000)       // 1/8000 s
+        let maximum = CMTime(value: 1, timescale: 3)          // 1/3 s, not exact in nanoseconds
+        func clamp(_ seconds: Double) -> CMTime {
+            CameraCaptureService.exposureDuration(seconds: seconds, minimum: minimum, maximum: maximum)
+        }
+        for seconds in [0.000_001, 1.0 / 8000, 1.0 / 60, 1.0 / 3, 0.333_333_334, 5, .nan, .infinity, -1, 0] {
+            let time = clamp(seconds)
+            XCTAssertTrue(CMTimeCompare(time, minimum) >= 0, "\(seconds) fell below the minimum")
+            XCTAssertTrue(CMTimeCompare(time, maximum) <= 0, "\(seconds) passed the maximum")
+        }
+        XCTAssertEqual(CMTimeCompare(clamp(1.0 / 60), CMTime(seconds: 1.0 / 60, preferredTimescale: 1_000_000_000)), 0)
+        XCTAssertEqual(CameraCaptureService.finiteOr(Float.nan, 50), 50)
+        XCTAssertEqual(CameraCaptureService.finiteOr(Float(400), 50), 400)
+    }
 }

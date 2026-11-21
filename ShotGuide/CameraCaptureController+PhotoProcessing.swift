@@ -868,7 +868,10 @@ extension CameraCaptureController {
     }
 
     func toggleRecordingPause() {
-        guard isRecording, !isBusy, !settings.usesMultiCamSession, settings.mode != .timeLapse else { return }
+        // RELQA1121: an independent-lens Dual Aspect take records outside `captureService`; pausing it threw
+        // "not recording" and showed an error for every tap (also from the Watch remote).
+        guard isRecording, !isBusy, !settings.usesMultiCamSession, settings.mode != .timeLapse,
+              !dualAspectIndependentGraphActive else { return }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -1210,6 +1213,8 @@ extension CameraCaptureController {
               settings.mode.isPhotoMode,
               settings.mode != .multiPhoto,
               !isRecording,
+              // RELQA1121: the interval loop's next shot stopped a Quick Take started while it ran.
+              !isPhotoIntervalRunning,
               !isBusy else { return }
         var quickSettings = settings
         quickSettings.mode = .video

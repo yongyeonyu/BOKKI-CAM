@@ -826,6 +826,9 @@ extension CameraControlsView {
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
         }
+                // RELQA1121: these two were inside Analysis, which is disabled for multi-camera sessions and
+                // Cinematic, so a screen light turned on with the front camera could not be turned off there.
+                displayWidgetControls
         .frame(height: maxHeight)
         // UIPOL1016A: scrolled rows must follow the rounded panel edge and fade out at the
         // bottom instead of leaving a cut-off sliver of the next row on the glass border.
@@ -1098,15 +1101,8 @@ extension CameraControlsView {
                 compactToggle(title: cameraUIString("camera.analysis.zebra"), symbol: "lines.measurement.horizontal", isOn: zebraBinding)
                     .accessibilityIdentifier("shotguide.camera.analysis.zebra")
                 compactToggle(title: cameraUIString("camera.analysis.focusPeaking"), symbol: "scope", isOn: focusPeakingBinding)
-                    .accessibilityIdentifier("shotguide.camera.analysis.focusPeaking")
-                compactToggle(title: cameraUIString("camera.analysis.waveform"), symbol: "waveform.path.ecg", isOn: waveformBinding)
-                    .accessibilityIdentifier("shotguide.camera.analysis.waveform")
-                compactToggle(title: cameraUIString("camera.analysis.rgbParade"), symbol: "chart.line.uptrend.xyaxis", isOn: rgbParadeBinding)
-                    .accessibilityIdentifier("shotguide.camera.analysis.rgbParade")
-                compactToggle(title: cameraUIString("camera.analysis.vectorscope"), symbol: "circle.hexagongrid", isOn: vectorscopeBinding)
-                    .accessibilityIdentifier("shotguide.camera.analysis.vectorscope")
-            }
-
+    @ViewBuilder
+    private var displayWidgetControls: some View {
             if settings.waveformEnabled {
                 Button(action: onEdit) {
                             Label("Adjust microphone widget", systemImage: "arrow.up.left.and.arrow.down.right")
@@ -1127,6 +1123,16 @@ extension CameraControlsView {
                     )
                     Spacer(minLength: 0)
                 }
+            }
+    }
+
+                    .accessibilityIdentifier("shotguide.camera.analysis.focusPeaking")
+                compactToggle(title: cameraUIString("camera.analysis.waveform"), symbol: "waveform.path.ecg", isOn: waveformBinding)
+                    .accessibilityIdentifier("shotguide.camera.analysis.waveform")
+                compactToggle(title: cameraUIString("camera.analysis.rgbParade"), symbol: "chart.line.uptrend.xyaxis", isOn: rgbParadeBinding)
+                    .accessibilityIdentifier("shotguide.camera.analysis.rgbParade")
+                compactToggle(title: cameraUIString("camera.analysis.vectorscope"), symbol: "circle.hexagongrid", isOn: vectorscopeBinding)
+                    .accessibilityIdentifier("shotguide.camera.analysis.vectorscope")
             }
 
             // Manual focus slider moved under the top bar

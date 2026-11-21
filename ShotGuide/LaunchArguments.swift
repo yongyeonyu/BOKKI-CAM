@@ -98,6 +98,10 @@ enum LaunchFlag {
     case uiTestPhysicalOrientation
     case uiTestMultiCameraLayout
     case uiTestMenuProbe
+    /// MENUSWEEP1121: walks every mode and presses every control it finds (with `-ShotGuideUITestPerformance`).
+    case uiTestMenuSweep
+    /// MENUSWEEP1121: comma-separated scenario name prefixes to run (default: all).
+    case uiTestMenuSweepScenarios
     case uiTestDistortionProbe
     case uiTestPhotoResolutionProbe
     case uiTestDistortionVariantProbe
@@ -264,6 +268,8 @@ enum LaunchFlag {
         case .uiTestMultiCameraLayout: "-ShotGuideUITestMultiCameraLayout"
         case .uiTestMenuProbe: "-ShotGuideUITestMenuProbe"
         // DISTTABLE1112: lens distortion values per rear lens → Documents/DISTTABLE1112/distortion.json.
+        case .uiTestMenuSweep: "-ShotGuideUITestMenuSweep"
+        case .uiTestMenuSweepScenarios: "-ShotGuideUITestMenuSweepScenarios"
         case .uiTestDistortionProbe: "-ShotGuideUITestDistortionProbe"
         // PHOTORES1119: largest photo per rear lens, multi-camera vs virtual camera → Documents/PHOTORES1119/resolution.json.
         case .uiTestPhotoResolutionProbe: "-ShotGuideUITestPhotoResolutionProbe"

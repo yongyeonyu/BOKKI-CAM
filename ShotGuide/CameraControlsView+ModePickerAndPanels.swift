@@ -584,7 +584,9 @@ extension CameraControlsView {
             if isRecording && mode != .timeLapse {
                 HStack {
                     // RECFAIL1116: a Video time-lapse take (frame interval set) cannot pause; no pause button.
-                    if !recordsVideoTimeLapse {
+                    // RELQA1121: a multi-camera take (Multi Camera, two-camera Creator) cannot pause; the button
+                    // was shown and did nothing.
+                    if !recordsVideoTimeLapse, !settings.usesMultiCamSession {
                         Button(action: onPauseRecording) {
                             Image(systemName: isRecordingPaused ? "play.fill" : "pause.fill")
                                 .font(.title2.weight(.semibold))

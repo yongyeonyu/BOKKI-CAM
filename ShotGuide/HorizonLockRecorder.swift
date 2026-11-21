@@ -532,9 +532,18 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         if settings[AVVideoCodecKey] == nil { settings[AVVideoCodecKey] = AVVideoCodecType.h264 }
         // OISAU1014A: real-time writers use presentation order. Native HEVC
         // B-frame reorder at 12MP exceeded the recording readback's PTS bound.
-        var compression = settings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
-        compression[AVVideoAllowFrameReorderingKey] = false
-        settings[AVVideoCompressionPropertiesKey] = compression
+        // WRITERKEY1121: ProRes takes no frame-reordering key; passing it raised an Objective-C exception
+        // (a crash Swift cannot catch) in the writer input. Same family as PRORESINT1121.
+        let codecName = (settings[AVVideoCodecKey] as? AVVideoCodecType)?.rawValue ?? settings[AVVideoCodecKey] as? String
+        if codecName == AVVideoCodecType.h264.rawValue || codecName == AVVideoCodecType.hevc.rawValue {
+            var compression = settings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
+            compression[AVVideoAllowFrameReorderingKey] = false
+            settings[AVVideoCompressionPropertiesKey] = compression
+        }
+        // A set the codec rejects becomes a failed take instead of a crash.
+        guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
+            throw HorizonLockRecorderError.writer("The video settings are not supported by the encoder.")
+        }
         let videoInput = AVAssetWriterInput(
             mediaType: .video,
             outputSettings: settings,

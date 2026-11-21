@@ -112,11 +112,13 @@ struct ShotGuideApp: App {
                     PaywallView(store: purchases)
                 } else if presentsCamera, let guideEditor {
                     guideEditor
-                        .task { await lockedCaptureImporter.start() }
                 } else {
                     Color.clear
                 }
             }
+            // RELQA1121: on the camera only, this stopped once the trial ended, and Lock Screen captures not
+            // yet imported stayed out of Photos until the purchase. It runs whatever the screen shows.
+            .task { await lockedCaptureImporter.start() }
             .environment(purchases)
             .task { await purchases.load() }
             // The camera is built only while use is allowed, so a locked app never starts a session; when the trial

@@ -214,7 +214,9 @@ public enum CompositedVideoWriter {
         let nominalRate = try await mainVideoTrack.load(.nominalFrameRate)
         var compression: [String: Any] = [:]
         if isTenBit, !isHDR { compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel }
-        if isHDR {
+        // WRITERKEY1121: an H.264 source tagged HLG or PQ got the HEVC Main10 profile, which the H.264
+        // writer input rejects with an Objective-C exception (a crash Swift cannot catch).
+        if isHDR, codec == .hevc {
             compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel
             compression[kVTCompressionPropertyKey_HDRMetadataInsertionMode as String] = kVTHDRMetadataInsertionMode_Auto
         }
@@ -246,6 +248,10 @@ public enum CompositedVideoWriter {
                 "transfer": transferFunction ?? "none",
                 "matrix": extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String ?? "none"
             ])
+        }
+        guard videoComposition.renderSize.width >= 1, videoComposition.renderSize.height >= 1,
+              writer.canApply(outputSettings: videoSettings, forMediaType: .video) else {
+            throw ExportError("The composite encoder does not support these video settings.")
         }
         let videoInput = AVAssetWriterInput(
             mediaType: .video,

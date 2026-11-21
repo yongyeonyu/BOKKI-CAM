@@ -550,6 +550,7 @@ private struct CameraInViewMenuHost: ViewModifier {
                         }
                     }
                     .ignoresSafeArea()
+                    .onSweepCloseAll { items.forEach { $0.dismiss() } }   // MENUSWEEP1121
                 }
             }
     }

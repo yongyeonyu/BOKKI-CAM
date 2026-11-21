@@ -242,6 +242,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         let _ = camera.orientationApplicationRevision
         let _ = levelRollTick
         cameraSurface
+            // PRMKBD1121 (user: leaving the prompt editor re-lays out the screen slowly): SwiftUI shrank the
+            // whole camera surface for the keyboard (height 734 > 440 > 384, then 712 > 734 on the way back,
+            // four full relayouts of the preview per edit) while the layout already places the editor above
+            // the keyboard itself (`keyboardHeight`, `keyboardVisibleTop`). The surface keeps its size.
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .onSweepCloseAll { handleSweepCloseAll() }   // MENUSWEEP1121, development builds only
             .cameraInViewMenuHost()   // POPINVIEW1112
             .background(.black)
             // HZFIX1029: re-render the leveled-output readouts as the roll changes (0.5° steps)

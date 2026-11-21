@@ -251,7 +251,7 @@ extension CameraCaptureController {
     /// instance's state. That is how `settle3` "passed" with `scenario=video_diagnostic`
     /// and how `settle6` failed on a run that was never ours. The test now passes a
     /// per-launch token and rejects any readback that does not carry it back.
-    fileprivate static var uitestRunToken: String? {
+    static var uitestRunToken: String? {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = LaunchArguments.index(in: arguments, .uiTestRunToken) else { return nil }
         let valueIndex = arguments.index(after: index)
@@ -273,6 +273,10 @@ extension CameraCaptureController {
         // SAVEHW1101: the full log is too big to copy off a device; keeps its last 4 MB in a small file.
         if LaunchArguments.has(.uiTestLogTail) {
             CameraDiagnostics.shared.writeLogTail(bytes: 4_000_000)
+            return
+        }
+        if LaunchArguments.has(.uiTestMenuSweep) {
+            performanceTask = Task { @MainActor [weak self] in await self?.runMenuSweep() }
             return
         }
         if LaunchArguments.has(.uiTestLitePreview) {

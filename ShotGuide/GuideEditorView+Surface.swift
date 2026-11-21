@@ -160,6 +160,11 @@ extension GuideEditorView {
                 return MultiCamFreePiPLayout(main: creatorCameraFrame.offsetBy(dx: global.x, dy: global.y),
                                              canvas: band.offsetBy(dx: global.x, dy: global.y))
             }()
+            // PRMHIT1121 (user: with Presentation = Separate, tapping the empty script, Settings and the
+            // pencil did nothing): the free-PiP preview sits above the independent prompt (zIndex 6.5) and
+            // its touch shape was the whole prompt band, so it swallowed every tap on the prompt. It now
+            // takes touches only on the main camera box and the PiP itself.
+            let creatorFreePiPHitShape: Path? = creatorFreePiP.map { creatorFreePiPHitPath($0) }
             // MCPIP1031: Multi Camera's PiP may also leave the main image (e.g. into the bars around a
             // landscape picture) anywhere on the screen, top bar and bottom controls included. It
             // stays stored relative to the main image, so the recording places it at the nearest edge.
@@ -188,6 +193,25 @@ extension GuideEditorView {
                 return MultiCamFreePiPLayout(main: AVMakeRect(aspectRatio: upright, insideRect: screen), canvas: screen)
             }()
             let freePiP = creatorFreePiP ?? multiFreePiP
+            let previewHitFallback = CGRect(
+                x: previewSurface == .multiPhoto ? safeLeading : 0,
+                y: previewSurface == .multiPhoto ? multiPhotoPreviewTop : 0,
+                width: previewSurface == .multiPhoto ? safeWidth : proxy.size.width,
+                height: previewSurface == .multiPhoto
+                    ? max(1, multiPhotoPreviewBottom - multiPhotoPreviewTop) : proxy.size.height
+            )
+            let previewHitShape: Path = creatorFreePiPHitShape ?? Path(previewHitFallback)
+            // PRMHIT1121: while the free-PiP preview is drawn above an independent prompt (6.5), the pane
+            // sensor menus and the layout bar inside the camera box go above it, or it takes their taps.
+            let creatorPreviewOnTop = creatorFreePiP != nil && creatorPromptPresentation != .overlay
+            let _ = recordSweepLayers(
+                surface: proxy.frame(in: .global), freePiP: creatorFreePiP, creatorCameraFrame: creatorCameraFrame,
+                previewFallback: previewHitFallback,
+                promptRect: sweepPromptRect(expandsCreatorPrompt ? creatorPromptAvailable : creatorPromptGeometry.prompt,
+                                            in: proxy.size),
+                isMultiPhotoSurface: previewSurface == .multiPhoto,
+                controlsZ: controlsExpanded ? 10 : (camera.settings.rideHUDEnabled ? 3 : 0),
+                isPromptEditing: isCreatorPromptEditing)
             ZStack {
                 Color.black.ignoresSafeArea()
 
@@ -433,13 +457,7 @@ extension GuideEditorView {
                     // controls (zIndex 6.5); a full-canvas shape swallowed every tap on the top bar and
                     // mode picker, so it only takes touches inside the PiP band.
                     // The preview ignores the safe area here, so its local space is the screen's.
-                    .contentShape(Path(creatorFreePiP?.canvas ?? CGRect(
-                        x: previewSurface == .multiPhoto ? safeLeading : 0,
-                        y: previewSurface == .multiPhoto ? multiPhotoPreviewTop : 0,
-                        width: previewSurface == .multiPhoto ? safeWidth : proxy.size.width,
-                        height: previewSurface == .multiPhoto
-                            ? max(1, multiPhotoPreviewBottom - multiPhotoPreviewTop) : proxy.size.height
-                    )))
+                    .contentShape(previewHitShape)
                     .frame(
                         width: camera.settings.mode == .creator && creatorFreePiP == nil
                             ? creatorCameraFrame.width : proxy.size.width,
@@ -603,7 +621,7 @@ extension GuideEditorView {
                     .modifier(CameraLandscapeOverlayModifier(bounds: { rideHUDVideoBounds(in: $0) },
                         rotationDegrees: cameraContentRotationDegrees))
                     .offset(subWidgetOffset)
-                    .zIndex(5)
+                    .zIndex(creatorPreviewOnTop ? 6.7 : 5)
                     .allowsHitTesting(!isRideHUDEditing)
                 }
 
@@ -806,6 +824,7 @@ extension GuideEditorView {
                         backgroundColor: .black,
                         recordingBackgroundColor: .black,
                         isRecording: camera.isRecording,
+                        isRecordingPaused: camera.isRecordingPaused,
                         isPreparingRecording: camera.countdown != nil,
                         presentation: creatorPromptPresentation,
                         dimming: creatorPromptDimmingValue,
@@ -844,8 +863,9 @@ extension GuideEditorView {
                     .zIndex(isCreatorPromptEditing ? 7.5 : 6)
                 }
 
+                // RELQA1121: a countdown started from a hardware button no longer runs under the frame editor.
                 if creatorPromptFrameEditing, camera.settings.mode == .creator,
-                   creatorPromptPresentation == .overlay, !camera.isRecording {
+                   creatorPromptPresentation == .overlay, !camera.isRecording, camera.countdown == nil {
                     CreatorPromptFrameEditorOverlay(
                         canvas: proxy.size,
                         available: CGRect(
@@ -991,7 +1011,7 @@ extension GuideEditorView {
                     // safe-area coordinates; expanding this canvas would shift
                     // its menus upward by the top safe-area inset.
                     .ignoresSafeArea(edges: camera.settings.mode == .creator ? Edge.Set() : .all)
-                    .zIndex(3)
+                    .zIndex(creatorPreviewOnTop ? 6.6 : 3)
                     .allowsHitTesting(!isRideHUDEditing && !previewCustomization.editing)
                     .accessibilityHidden(isRideHUDEditing || previewCustomization.editing)
                 }
@@ -1288,5 +1308,29 @@ extension GuideEditorView {
                 recordCameraViewport(proxy, reason: "rotation_changed")
             }
         }
+    }
+}
+
+extension GuideEditorView {
+    /// PRMHIT1121: the free-PiP preview takes touches on the main camera box and the PiP only.
+    func creatorFreePiPHitPath(_ free: MultiCamFreePiPLayout) -> Path {
+        var path = Path()
+        for rect in creatorFreePiPHitRects(free) { path.addRect(rect) }
+        return path
+    }
+
+    func creatorFreePiPHitRects(_ free: MultiCamFreePiPLayout) -> [CGRect] {
+        let pane = camera.dualPreviewConfiguration.mainPane.opposite
+        let size = camera.dualPaneOutputSize(for: pane)
+        let aspect: CGFloat? = size.width > 0 && size.height > 0 ? size.width / size.height : nil
+        let mask: MultiCamPreviewMask = camera.dualPreviewConfiguration.pipMask ?? .roundedRectangle
+        let pip = free.pipFrame(camera.dualPreviewConfiguration.pipRect, mask: mask, outputAspectRatio: aspect)
+            .insetBy(dx: -16, dy: -16)
+        return [free.main, pip]
+    }
+
+    func sweepPromptRect(_ rect: CameraOverlayKit.NormalizedRect, in size: CGSize) -> CGRect {
+        CGRect(x: CGFloat(rect.x) * size.width, y: CGFloat(rect.y) * size.height,
+               width: CGFloat(rect.width) * size.width, height: CGFloat(rect.height) * size.height)
     }
 }

@@ -111,6 +111,7 @@ struct CreatorTeleprompterOverlay: View {
     let backgroundColor: Color
     let recordingBackgroundColor: Color
     let isRecording: Bool
+    var isRecordingPaused = false
     let isPreparingRecording: Bool
     let presentation: CreatorPromptPresentation
     let dimming: Double
@@ -182,6 +183,7 @@ struct CreatorTeleprompterOverlay: View {
                     script: script.isEmpty ? cameraUIString("camera.creator.prompt") : script,
                     fontSize: fontSize, secondsPerCharacter: secondsPerCharacter, followsVoice: followsVoice, textColor: textColor,
                     isRecording: isRecording,
+                    isRecordingPaused: isRecordingPaused,
                     isPreparingRecording: isPreparingRecording,
                     onEdit: { isEditing = true; editorFocused = true },
                     onOpenFile: onOpenFile,
