@@ -86,6 +86,16 @@ final class DeviceFeatureTableTests: XCTestCase {
         }
     }
 
+    // CINEMA60FPS1122: only A20 Pro draws the video Light effect and cinema techniques at 60 fps.
+    func testCINEMA60FPS1122VideoEffectFrameRateLimit() {
+        for model in ["iPhone19,2", "iPhone19,3", "iPhone19,7"] {
+            XCTAssertEqual(DeviceFeatureTable.features(machineIdentifier: model).videoEffectMaxFrameRate, 60, model)
+        }
+        for model in ["iPhone12,3", "iPhone12,8", "iPhone15,4", "iPhone17,1", "iPhone19,4", "iPhone99,1", "iPad13,4"] {
+            XCTAssertEqual(DeviceFeatureTable.features(machineIdentifier: model).videoEffectMaxFrameRate, 30, model)
+        }
+    }
+
     // REALTIME1116: only A20 Pro finishes Multi Camera without asking; iPhone 11 Pro keeps the question.
     func testREALTIME1116AutoFinishOnlyOnA20Pro() {
         XCTAssertTrue(DeviceFeatureTable.features(machineIdentifier: "iPhone19,7").finishesMultiCameraWithoutAsking)

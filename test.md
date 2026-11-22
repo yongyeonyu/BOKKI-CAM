@@ -163,6 +163,7 @@ RELQA1121(유료 출시 전 리뷰·메뉴 스윕)은 작업 트리에 미커밋
 | 단위 테스트 전체 | `Scripts/run_device_unit_tests.sh <UDID>` | 실패 0 |
 
 - [ ] `build/`는 11/22부터 외장 SSD(`/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/build`)에 있고 저장소의 `build`는 그곳을 가리키는 링크다(볼륨이 없으면 검증 결과를 읽거나 쓸 수 없음).
+- [ ] [11][18] VIDPROMPT1122(11/22): Video의 보조 줄(Cinematic·HUD 옆)에 프롬프트 아이콘. On → Creator가 단일 센서로 열림(Video의 렌즈·줌 유지, `pendingCreatorSingleSensor`), Creator에서 Off → 켠 곳(Video 또는 Multi Camera)으로(`setPrompter(on:)`, 기본값 키 `camera.creator.enteredFromVideo`). [18] 스윕 `build/validation/MENUSWEEP1121/20261122T220725/`: 아이콘이 HUD 오른쪽에 있고 누르면 Prompter On/Off 메뉴가 열림, 가려짐 0. 미확인([손]): On을 눌러 Creator 단일 센서로 넘어가는지, 렌즈·줌 유지, Off로 Video 복귀, 녹화·저장, 인터벌 영상에서의 동작, [11].
 - [ ] 메뉴 스윕 11/21 [11] 결과는 1절. 스윕이 못 보는 것: 녹화 중 상태, 가로 방향, 수동 WB·초점 켠 상태, HUD 켠 상태, 위젯을 끌어다 놓은 위치(깊이 모니터·스코프·마이크 위젯이 셔터·앨범 위에 오면 가림), 열린 패널 안쪽 버튼(2단계), 시스템 메뉴 안쪽. 시나리오 추가는 `ShotGuide/CameraMenuSweep.swift`의 `scenarios`.
 - [ ] [18] PRORESREC1122(11/22): ProRes 촬영이 writer 경로에서 모두 "Capture failed"로 끝나던 것 수정. 원인: 데이터 출력은 4:2:2 카메라 포맷에서만 ProRes 추천 설정을 주고 4:2:0 포맷에서는 예외(`recommended_video_settings_exception`, codec `apcn`). 수정: ProRes가 writer용 코덱 목록에 없으면 코덱·크기만 넣은 설정으로 녹화(`recommendedWriterVideoSettings`가 nil, `prores_writer_settings_plain`). [18] 재실행: 4K60 16:9 / 4K30 4:3 / 4K30 Horizon Lock 모두 `recording_start_committed` → `video_originals_saved`(asset 1), 크래시·오류 없음(수정 전 `build/validation/RELQA1122/prores-ip18.jsonl`, 수정 후 `prores-ip18-fixed.jsonl`). 재현 명령: `-ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingCodec proRes422 -ShotGuideUITestRecordingResolution uhd4K -ShotGuideUITestRecordingFPS 60|30 -ShotGuideUITestRecordingAspect 16:9|4:3 [-ShotGuideDebugHorizon]`. 남은 확인: 저장된 파일의 실제 코덱·화질(사진 앱 정보로 ProRes 422인지), 4:2:0 8-bit 원본에서 만든 ProRes의 색, 긴 촬영(쓰기 지연), HDR + ProRes, 손으로 Video에서 ProRes를 골라 찍기.
 
@@ -336,5 +337,8 @@ RELQA1121(유료 출시 전 리뷰·메뉴 스윕)은 작업 트리에 미커밋
 
 - [ ] [11][18] 저장된 영상의 시간축 효과를 눈으로: 움직이는 피사체에서 스텝 프린팅 잔상·셔터 앵글 블러(이번 프레임은 정지 장면이라 못 봄. 색 계열 효과가 든 프레임은 확인).
 - [ ] [11][18] 뷰파인더에 시네마가 보이는지, 큐 방식 지연(몇 프레임), 녹화 중 프리뷰 부하.
-- [ ] 4K·60fps에서 시네마 시간(1440 작업본이라 늘지 않을 것으로 예상, 미측정), 발열 가드 `-camera.preview.effectGuardThermal 2`.
+- [18] 4K 30fps neoNoir 8초: 243프레임 모두 처리, 평균 11.2 ms, 드롭 0, 30.000fps(1080p와 같음). 1080p 30fps cyberAnamorphic + `-camera.preview.effectGuardThermal 2`: 10.4 ms, 드롭 0. artifact `build/validation/CINEMA4K1122/`.
+- CINEMA60FPS1122(11/22): 영상 Light·시네마의 프레임률 상한을 기종 표로 옮김(`DeviceFeatures.videoEffectMaxFrameRate`: 기본 30, A20 Pro 3기종 60 → `LiveLUTPolicy.videoEffectMaxFrameRate` → `videoLightMaximumFrameRate`). 단위 테스트 `DeviceFeatureTableTests` 9/0. [18] 4K60 8초 1회씩, 키 없이 새 빌드: neoNoir 485프레임 8.7 ms 드롭 0, 룩+neoNoir 485프레임 7.0 ms `FrameWasLate` 1, 룩+Glow 487프레임 드롭 0. 키로 측정: nightStepPrinting 9.5 ms, 1080p60 cyberAnamorphic 8.7 ms, Glow 485, Starlight 486 프레임, 모두 못 그린 프레임 0·60.000fps. artifact `build/validation/CINEMA60FPS1122/`.
+- [ ] [18] 60fps 영상 효과 남은 확인: 1분 이상 테이크와 발열 상태의 드롭, 저장 영상 눈 확인, 60fps 뷰파인더 부하, iPhone 18 Pro(19,2·19,3)는 같은 칩 근거만 있음. [11]은 30fps 그대로(60fps를 고르면 효과 없이 저장되고 화면 안내가 없음, 안내 방식은 결정 대기).
+- [ ] 발열 가드: 위 thermal 2 테이크에서 `preview_effect_level_changed`가 한 번도 남지 않음(룩 없이 시네마만 켠 상태). 가드가 시네마 뷰파인더 경로에 닿는지, 로그가 룩 그레이더에서만 남는지 코드 확인 필요. [11] 4K 시네마 시간 미측정.
 - [ ] 사진 7종 저장 결과·패널 조작을 기기에서. 33 ms를 못 맞출 때 단계적 감소는 미구현.

@@ -39,6 +39,11 @@ public struct DeviceFeatures: Equatable, Sendable {
     /// 6.1-7.4 s -> 1.4-2.7 s, voice work about 24% of the audio's length, no silenced buffer, no extra video drops.
     public var isolatesVoiceLive = false
 
+    /// CINEMA60FPS1122: highest frame rate a Video take draws the Light effect and the cinema techniques at.
+    /// iPhone 11 Pro needs 17.5 to 26.5 ms a frame at 30 fps, so it stays at 30. iPhone 18 Pro Max at 4K60 took
+    /// 9.1 to 9.5 ms with no frame undrawn or dropped (2026-11-22, 8 s takes).
+    public var videoEffectMaxFrameRate: Double = 30
+
     public func allowsLiveLUT(frameRate: Double, hasGlow: Bool = false) -> Bool {
         let limit = hasGlow ? liveLUTMaxFrameRateWithGlow ?? liveLUTMaxFrameRate : liveLUTMaxFrameRate
         if limit == .infinity { return true }
@@ -72,7 +77,8 @@ public enum DeviceFeatureTable {
     private static let upTo30Composing = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: true,
                                                         evidence: .newerThanMeasured)
     private static let a20Pro = DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .sameHardware,
-                                               gradesFormulaPerPixel: true, finishesMultiCameraWithoutAsking: true)
+                                               gradesFormulaPerPixel: true, finishesMultiCameraWithoutAsking: true,
+                                               videoEffectMaxFrameRate: 60)
 
     private static let rows: [(models: [String], features: DeviceFeatures)] = [
         // iPhone 11 Pro: a composite never started at any memory budget.
@@ -93,7 +99,8 @@ public enum DeviceFeatureTable {
           "iPhone18,1", "iPhone18,2", "iPhone18,3", "iPhone18,4", "iPhone18,5"], upTo30Composing),
         // iPhone 18 Pro Max is sold under two identifiers; this one was measured.
         (["iPhone19,7"], DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .measured,
-                                        gradesFormulaPerPixel: true, finishesMultiCameraWithoutAsking: true)),
+                                        gradesFormulaPerPixel: true, finishesMultiCameraWithoutAsking: true,
+                                        videoEffectMaxFrameRate: 60)),
         (["iPhone19,2", "iPhone19,3"], a20Pro),
         // iPhone Duo: the chip of an 18 Pro in a foldable body that has not run any of this.
         (["iPhone19,4"], upTo30)

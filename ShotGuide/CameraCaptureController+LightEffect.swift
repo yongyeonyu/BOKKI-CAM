@@ -70,9 +70,10 @@ extension CameraCaptureController {
 
     /// LIGHTVID1114: frame rates the video effect is drawn at. Measured per frame on iPhone 11 Pro; see
     /// docs/development-validation.md. `-camera.video.light.maxFrameRate` overrides for measuring.
+    /// CINEMA60FPS1122: the limit is per model (`DeviceFeatures.videoEffectMaxFrameRate`): 30, and 60 on A20 Pro.
     nonisolated static var videoLightMaximumFrameRate: Double {
         let override = UserDefaults.standard.double(forKey: "camera.video.light.maxFrameRate")
-        return override > 0 ? override : 30
+        return override > 0 ? override : LiveLUTPolicy.videoEffectMaxFrameRate
     }
 
     /// LIGHTVID1114: a take the effect can be drawn on while it records: plain Video written from the data output,
@@ -89,7 +90,7 @@ extension CameraCaptureController {
 
     /// LIGHTVID1114: the effect a Video take started now draws on its frames; nil when off or not eligible.
     func activeVideoLightEffect(_ settings: ShotGuideCaptureSettings) -> CameraLightEffect? {
-        // CINEMA1122: the cinema techniques ride the same eligibility (plain Video up to 30 fps, no ProRes, no Horizon Lock).
+        // CINEMA1122: the cinema techniques ride the same eligibility (plain Video up to the device's frame rate limit, no ProRes, no Horizon Lock).
         videoLightEligible(settings) ? photoLightAndCinemaEffect : nil
     }
 

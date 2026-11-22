@@ -894,6 +894,9 @@ enum LiveLUTPolicy {
     /// LUTPIXEL1111: a device limit like the ones above.
     static var gradesFormulaPerPixel: Bool { features.gradesFormulaPerPixel }
 
+    /// CINEMA60FPS1122: a device limit like the ones above.
+    static var videoEffectMaxFrameRate: Double { features.videoEffectMaxFrameRate }
+
     /// LUTPIXEL1111 / LUTSTEP1111: a look built on the step and fold terms, which a table cannot hold. On a phone that
     /// grades per pixel, these are the looks the shader computes and the picker marks; every other look keeps the lattice.
     static func isHighPerformanceLook(_ item: CameraLUTItem, finish: CameraLUTFinish? = nil) -> Bool {
