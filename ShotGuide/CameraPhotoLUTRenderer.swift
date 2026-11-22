@@ -1,4 +1,5 @@
 import CameraContracts
+import CameraLUTRender
 import CameraMediaProcessing
 import CameraQualityCore
 import CameraQualityRender
@@ -51,6 +52,32 @@ enum SensorRAWReviewRenderer {
 
 /// NATRAW1121: develops one Bayer RAW (DNG) into the photo the rest of the pipeline works on.
 /// The DNG's orientation is applied to the pixels, so the result is upright with orientation 1.
+/// RAWSTACK1122: one RAW frame of a Natural shot and how it was exposed.
+struct NaturalBurstFrame: Sendable {
+    let data: Data
+    /// The bias the bracket asked for, in stops.
+    let requestedBias: Float
+    /// Shutter time x ISO as the frame's own metadata reports it; nil when it has none.
+    let exposure: Double?
+
+    init(data: Data, requestedBias: Float = 0, exposure: Double? = nil) {
+        self.data = data
+        self.requestedBias = requestedBias
+        self.exposure = exposure
+    }
+
+    /// Stops of each frame against the first. The measured exposure decides when every frame has
+    /// one; otherwise the requested bias.
+    static func stops(of frames: [NaturalBurstFrame]) -> [Float] {
+        guard let first = frames.first else { return [] }
+        let measured = frames.compactMap(\.exposure).filter { $0.isFinite && $0 > 0 }
+        if measured.count == frames.count, let base = first.exposure {
+            return frames.map { Float(log2(($0.exposure ?? base) / base)) }
+        }
+        return frames.map { $0.requestedBias - first.requestedBias }
+    }
+}
+
 enum NaturalRAWDeveloper {
     struct Output: Sendable {
         let data: Data
@@ -92,16 +119,42 @@ enum NaturalRAWDeveloper {
     static func develop(
         _ dng: Data,
         codec: CapturePhotoCodec,
-        settings: NaturalRAWDevelopSettings = .standard
+        settings: NaturalRAWDevelopSettings = .standard,
+        engine: RawDevelopEngine = selectedEngine,
+        burst: [NaturalBurstFrame] = []
     ) -> Output? {
         guard let filter = CIRAWFilter(imageData: dng, identifierHint: UTType.dng.identifier) else { return nil }
-        var readback = configure(filter, with: settings)
         let context = CameraGPUResources.context(.realtime)
-        readback.merge(matchBrightness(of: filter, context: context)) { _, new in new }
-        guard let developed = filter.outputImage, !developed.extent.isEmpty, !developed.extent.isInfinite else {
+        var readback: [String: String] = ["naturalEngine": RawDevelopEngine.appleCIRAW.rawValue]
+        var zero: CIImage?
+        if burst.count > 1 {
+            // RAWSTACK1122: a stack is always the app's own develop; Apple's decoder takes one file.
+            let result = developStack(burst, preview: filter.previewImage, context: context)
+            zero = result.image
+            readback.merge(result.readback) { _, new in new }
+        }
+        if zero == nil, engine == .bokkiMetalZero {
+            let result = developMetalZero(dng, preview: filter.previewImage, context: context)
+            zero = result.image
+            readback.merge(result.readback) { _, new in new }
+        }
+        if zero == nil {
+            readback.merge(configure(filter, with: settings)) { _, new in new }
+            readback.merge(matchBrightness(of: filter, context: context)) { _, new in new }
+        }
+        guard let developed = zero ?? filter.outputImage, !developed.extent.isEmpty, !developed.extent.isInfinite else {
             return nil
         }
-        let image = developed.settingProperties(uprightProperties(filter.properties))
+        var properties = uprightProperties(filter.properties)
+        // RAWRECIPE1122: the result carries how it was developed, for BOKKI Filter to reopen the DNG.
+        let recipe = handoverRecipe(readback: readback, usedMetalZero: zero != nil, properties: properties)
+        if let comment = RawDevelopHandover.comment(for: recipe) {
+            var exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+            exif[kCGImagePropertyExifUserComment as String] = comment
+            properties[kCGImagePropertyExifDictionary as String] = exif
+            readback["naturalRecipeKey"] = recipe.captureKey
+        }
+        let image = developed.settingProperties(properties)
         let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
         let quality = [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 1.0]
         let encoded: Data?
@@ -113,13 +166,126 @@ enum NaturalRAWDeveloper {
         }
         guard let encoded else { return nil }
         readback["naturalDeveloped"] = "true"
-        readback["naturalDecoderVersion"] = filter.decoderVersion.rawValue
+        if zero == nil { readback["naturalDecoderVersion"] = filter.decoderVersion.rawValue }
         return Output(
             data: encoded,
             width: Int(developed.extent.width.rounded()),
             height: Int(developed.extent.height.rounded()),
             readback: readback
         )
+    }
+
+    /// BAYERZERO1121: which developer Natural uses. Apple's decoder unless the launch argument
+    /// `-ShotGuideNaturalEngine zero` (or the same defaults key) asks for the app's own Metal demosaic.
+    static var selectedEngine: RawDevelopEngine {
+        switch UserDefaults.standard.string(forKey: "ShotGuideNaturalEngine")?.lowercased() {
+        case "zero", RawDevelopEngine.bokkiMetalZero.rawValue.lowercased(): .bokkiMetalZero
+        default: .appleCIRAW
+        }
+    }
+
+    /// Highlight shoulder of the Metal Zero develop.
+    static let metalZeroRolloff: Float = 0.5
+    /// The linear develop has no tone curve, so it may be lifted further than Apple's; it is never
+    /// lowered, because a clipped highlight pulled down turns grey.
+    static let metalZeroExposureRange: ClosedRange<Float> = 0...2
+
+    /// BAYERZERO1121: demosaics the Bayer frame with the app's own Metal kernel, matches the mid-tone
+    /// level of the thumbnail inside the RAW, and rolls the highlights off. Returns no image (and the
+    /// reason) when the file or the device cannot take this path, so the caller uses Apple's decoder.
+    static func developMetalZero(_ dng: Data, preview: CIImage?, context: CIContext)
+        -> (image: CIImage?, readback: [String: String]) {
+        func fallback(_ reason: String) -> (image: CIImage?, readback: [String: String]) {
+            (nil, ["naturalEngineFallback": reason])
+        }
+        guard let engine = CameraBayerDebayer.shared else { return fallback("noMetal") }
+        guard let raw = BayerRawImage(dngData: dng) else { return fallback("unreadableBayer") }
+        guard let linear = engine.linearImage(from: raw, settings: BayerDevelopSettings(exposureEV: 0, highlightRolloff: 0)),
+              !linear.extent.isEmpty, !linear.extent.isInfinite else { return fallback("developFailed") }
+        return matchedMetalZero(linear, cfaPattern: raw.metadata.cfaPattern, preview: preview, context: context)
+    }
+
+    /// RAWRECIPE1122: the develop values of this shot as the recipe both apps read. A LUT applied
+    /// later in the photo pipeline is not known here and is not in it.
+    static func handoverRecipe(readback: [String: String], usedMetalZero: Bool, properties: [String: Any]) -> RawDevelopRecipe {
+        let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        return RawDevelopRecipe(
+            author: .cam,
+            captureKey: RawDevelopHandover.captureKey(
+                dateTimeOriginal: exif?[kCGImagePropertyExifDateTimeOriginal as String] as? String,
+                subsecond: exif?[kCGImagePropertyExifSubsecTimeOriginal as String].map { "\($0)" }),
+            engine: (usedMetalZero ? RawDevelopEngine.bokkiMetalZero : .appleCIRAW).rawValue,
+            exposureEV: readback["naturalExposureOffset"].flatMap(Double.init) ?? 0,
+            highlightRolloff: usedMetalZero ? Double(metalZeroRolloff) : 0,
+            stackMode: readback["naturalStackMode"] ?? RawBurstStackMode.off.rawValue,
+            stackedFrameCount: readback["naturalStackMerged"].flatMap(Int.init) ?? 1)
+    }
+
+    /// RAWSTACK1122: which stack a Natural shot takes. Off unless the launch argument
+    /// `-ShotGuideNaturalStack uniform3` or `hdr3` (or the same defaults key) asks for one.
+    static var selectedStackMode: RawBurstStackMode {
+        switch UserDefaults.standard.string(forKey: "ShotGuideNaturalStack")?.lowercased() {
+        case "uniform3", "uniform": .uniform3
+        case "hdr3", "hdr", RawBurstStackMode.hdrBracket3.rawValue.lowercased(): .hdrBracket3
+        default: .off
+        }
+    }
+
+    /// RAWSTACK1122: develops every frame of the bracket, merges them on the first, then finishes
+    /// like a single Metal Zero frame. Returns no image (and the reason) when the merge cannot run,
+    /// so the caller develops the first frame alone.
+    static func developStack(_ burst: [NaturalBurstFrame], preview: CIImage?, context: CIContext)
+        -> (image: CIImage?, readback: [String: String]) {
+        let started = ProcessInfo.processInfo.systemUptime
+        let stops = NaturalBurstFrame.stops(of: burst)
+        do {
+            let output = try MultiPhotoCompositionProcessor.shared.stackBayerBurst(
+                dngFrames: burst.map(\.data), exposureStops: stops,
+                settings: BayerDevelopSettings(exposureEV: 0, highlightRolloff: 0))
+            guard !output.image.extent.isEmpty, !output.image.extent.isInfinite else {
+                return (nil, ["naturalStackFallback": "emptyImage"])
+            }
+            var result = matchedMetalZero(output.image, cfaPattern: output.cfaPattern, preview: preview, context: context)
+            result.readback["naturalStackMode"] = selectedStackMode.rawValue
+            result.readback["naturalStackFrames"] = String(burst.count)
+            result.readback["naturalStackMerged"] = String(output.mergedFrameCount)
+            result.readback["naturalStackStops"] = stops.map { String(format: "%.2f", $0) }.joined(separator: ",")
+            result.readback["naturalStackOffsets"] = output.offsets
+                .map { "\(Int($0.dx)):\(Int($0.dy))" }.joined(separator: ",")
+            result.readback["naturalStackMilliseconds"] = String(
+                Int((ProcessInfo.processInfo.systemUptime - started) * 1_000))
+            return result
+        } catch {
+            return (nil, ["naturalStackFallback": String(describing: error)])
+        }
+    }
+
+    /// The part of the Metal Zero develop after the linear frame exists: brightness match against the
+    /// thumbnail inside the RAW, then the highlight shoulder.
+    static func matchedMetalZero(_ linear: CIImage, cfaPattern: BayerCFAPattern, preview: CIImage?, context: CIContext)
+        -> (image: CIImage?, readback: [String: String]) {
+        var readback: [String: String] = [
+            "naturalEngine": RawDevelopEngine.bokkiMetalZero.rawValue,
+            "naturalCFAPattern": cfaPattern.rawValue,
+            "naturalRolloff": String(metalZeroRolloff)
+        ]
+        var offset: Float = 0
+        if let preview,
+           let reference = NaturalBrightnessMatch.logAverage(luminanceSamples(preview, context: context)),
+           let level = NaturalBrightnessMatch.logAverage(luminanceSamples(linear, context: context)),
+           reference > 0, level > 0 {
+            let wanted = log2(reference / level)
+            if wanted.isFinite {
+                offset = min(max(wanted, metalZeroExposureRange.lowerBound), metalZeroExposureRange.upperBound)
+            }
+            readback["naturalBrightnessReference"] = String(format: "%.4f", reference)
+            readback["naturalBrightnessBefore"] = String(format: "%.4f", level)
+        } else {
+            readback["naturalBrightnessReference"] = "none"
+        }
+        readback["naturalExposureOffset"] = String(format: "%.2f", offset)
+        let exposed = offset == 0 ? linear : linear.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: offset])
+        return (CameraFilmRolloff.apply(to: exposed, strength: metalZeroRolloff), readback)
     }
 
     /// NATBRIGHT1121: moves the develop exposure until the mid-tone level matches the Apple-rendered

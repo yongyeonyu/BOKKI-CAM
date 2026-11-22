@@ -339,7 +339,10 @@ extension CameraCaptureController {
             timeLapseIntervalSeconds: settings.timeLapseIntervalSeconds, isProRes: settings.videoCodec == .proRes422,
             hdrEnabled: settings.hdrEnabled, intensity: intensity,
             horizonLockEnabled: settings.horizonLockMode.isEnabled,
-            hasRegionalLUT: activeRegionalLUT != nil, hasSoftwareAperture: activeSoftwareApertureFNumber != nil)
+            hasRegionalLUT: activeRegionalLUT != nil, hasSoftwareAperture: activeSoftwareApertureFNumber != nil,
+            // LOGFILM1122
+            sourceIsLog: settings.mode == .video && CameraCaptureColorSpacePolicy.activeIsAppleLog,
+            logLookBaked: CameraCaptureColorSpacePolicy.logLookBaked)
     }
 
     /// The look itself and the take's settings allow the GPU to grade every frame while it records.

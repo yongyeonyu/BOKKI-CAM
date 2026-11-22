@@ -196,3 +196,43 @@ final class VideoLookPolicyTests: XCTestCase {
         }
     }
 }
+
+/// LOGFILM1122
+final class VideoLogLookPolicyTests: XCTestCase {
+    private func logTake(baked: Bool, proRes: Bool = true, mode: CameraMode = .video) -> VideoLookTake {
+    VideoLookTake(
+        mode: mode, isSingleSensorCreator: false, dualAspectSharesOneSensor: false, deviceAllowsLiveGrade: true,
+        composesPiPInRealtime: true, timeLapseIntervalSeconds: 0, isProRes: proRes, hdrEnabled: false, intensity: 1,
+        horizonLockEnabled: false, hasRegionalLUT: false, hasSoftwareAperture: false,
+        sourceIsLog: true, logLookBaked: baked)
+}
+
+    private let plainLook = VideoLookTraits(hasEffect: true, isThreeDimensional: true, styleGradesLive: nil, isPhotoOnly: false)
+    private let paintedLook = VideoLookTraits(hasEffect: true, isThreeDimensional: true, styleGradesLive: false, isPhotoOnly: false)
+
+func testALogOriginalShowsTheLookAndNeverGradesTheFile() {
+    let take = logTake(baked: false)
+    XCTAssertTrue(VideoLookPolicy.applies(plainLook, take: take))
+    XCTAssertTrue(VideoLookPolicy.monitorsLog(plainLook, take: take))
+    // ProRes or not, the file is the camera's Log picture.
+    XCTAssertFalse(VideoLookPolicy.gradesLive(plainLook, take: take))
+    XCTAssertFalse(VideoLookPolicy.gradesLive(plainLook, take: logTake(baked: false, proRes: false)))
+    // A look that needs neighbouring pixels cannot be monitored, and is not graded after a Log take either.
+    XCTAssertFalse(VideoLookPolicy.applies(paintedLook, take: take))
+}
+
+func testABakedLogLookFollowsTheLiveGradeRules() {
+    XCTAssertTrue(VideoLookPolicy.gradesLive(plainLook, take: logTake(baked: true, proRes: false)))
+    XCTAssertTrue(VideoLookPolicy.applies(plainLook, take: logTake(baked: true, proRes: false)))
+    // ProRes is not graded live, so a baked look does not apply there: no look on the viewfinder that the file lacks.
+    XCTAssertFalse(VideoLookPolicy.applies(plainLook, take: logTake(baked: true, proRes: true)))
+    XCTAssertFalse(VideoLookPolicy.monitorsLog(plainLook, take: logTake(baked: true)))
+}
+
+func testLogLooksAreAPlainVideoFeature() {
+    XCTAssertFalse(VideoLookPolicy.applies(plainLook, take: logTake(baked: false, mode: .dualCapture)))
+    var lapse = logTake(baked: false)
+    lapse.timeLapseIntervalSeconds = 2
+    XCTAssertFalse(VideoLookPolicy.applies(plainLook, take: lapse))
+}
+}

@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CameraContracts
+import CameraLUTRender
 import CameraPreviewKit
 import CameraQualityCore
 import LUTKit
@@ -135,6 +136,9 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     private let prepared: CameraPreparedLUTCube?
     private let finish: CameraLUTFinish?
     private let faceStrength: Double?
+    /// LOGFILM1122: the frames are Apple Log code values. Core Image has no such space, so the lattice starts from the
+    /// engine's own decode (Log, scene light, highlight shoulder) and the picture leaves as Rec. 2020 SDR.
+    private let sourceIsAppleLog = CameraCaptureColorSpacePolicy.activeIsAppleLog
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let textureCache: CVMetalTextureCache
@@ -145,6 +149,9 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     private var baked: Baked?
     private var finishTextures: FinishTextures?
     private var developFrame: UInt32 = 0
+    /// LOGFILM1122: how much of the finish the viewfinder draws (`PreviewEffectLoadGuard`). Read by `encodeViewfinder`
+    /// only; `render`, which makes the frames that are saved, always draws everything.
+    var viewfinderEffects: PreviewEffectLevel = .full
     /// The frame raster's final canvas (the writer's centre crop); nil keeps the whole frame.
     private var canvasForFrame: (@Sendable (CGSize) -> CGSize)?
     private let faceTracker: CameraFaceRegionTracker?
@@ -341,6 +348,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     }
 
     private func bake(key: ColorKey, colorSpace: CGColorSpace?, profile: CameraVideoColorProfile) -> Baked? {
+        let colorSpace = sourceIsAppleLog ? CGColorSpace(name: CGColorSpace.itur_2020) : colorSpace
         guard let colorSpace, let linear = CGColorSpaceCreateExtendedLinearized(colorSpace),
               let working = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return nil }
         let contract = profile.colorContract
@@ -363,8 +371,15 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
                              contract: CameraImageColorContract) -> MTLTexture? {
         let n = Self.latticeDimension
         let size = CGSize(width: n * n, height: n)
-        let image = CIImage(bitmapData: Self.latticeInput, bytesPerRow: n * n * 16, size: size,
+        let image: CIImage
+        if sourceIsAppleLog {
+            let codes = CIImage(bitmapData: Self.latticeInput, bytesPerRow: n * n * 16, size: size, format: .RGBAf, colorSpace: nil)
+            guard let scene = CameraLogFilmLook.sceneImage(fromAppleLogCodeValues: codes) else { return nil }
+            image = scene.cropped(to: codes.extent)
+        } else {
+            image = CIImage(bitmapData: Self.latticeInput, bytesPerRow: n * n * 16, size: size,
                             format: .RGBAf, colorSpace: colorSpace)
+        }
         // LUTPIXEL1111: per pixel, the lattice is the source in working light with this look's calibration, as
         // `filteredImage` hands it to the formula; the shader does the formula and the sensor correction.
         let graded: CIImage
@@ -639,8 +654,9 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
                          cosine: Float(cos(radians) / scale), sine: Float(sin(radians) / scale),
                          translationX: 0, translationY: 0, faces: faces, faceColors: faceColors)
         u.mirrored = mirrored ? 1 : 0
+        if !viewfinderEffects.drawsGrain { u.develop = .zero }
         let textures = finish == nil ? nil : finishTextures
-        if let textures, let finish {
+        if let textures, let finish, viewfinderEffects.drawsGlow {
             guard encodeGlow(commandBuffer, textures: textures, finish: finish, uniforms: &u, luma: luma.texture,
                              chroma: chroma.texture, baked: baked) else { return nil }
         }
@@ -909,6 +925,8 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
     private var pool: CVPixelBufferPool?
     private var poolSignature: String?
     private var poolFailureGate = PixelBufferPoolFailureGate()
+    private var poolThreshold = 8
+    private var poolThresholdReported = false
     private var format: CMVideoFormatDescription?
 
     private let hud: LiveHUDFrameRenderer?
@@ -1043,11 +1061,42 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
             poolFailureGate.recordSuccess()
             pool = created
             poolSignature = signature
+            poolThreshold = Self.poolThreshold(width: width, height: height, pixelFormat: pixelFormat, warm: hud == nil ? 4 : 6)
+            poolThresholdReported = false
             format = nil
         }
         var buffer: CVPixelBuffer?
-        guard let pool, CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer) == kCVReturnSuccess else { return nil }
-        return buffer
+        guard let pool else { return nil }
+        // LOGFILM1122: a writer that falls behind must not grow the pool without limit (4K 10-bit is 25 to 33 MB a frame).
+        let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+            kCFAllocatorDefault, pool, [kCVPixelBufferPoolAllocationThresholdKey: poolThreshold] as CFDictionary, &buffer)
+        if status == kCVReturnWouldExceedAllocationThreshold, !poolThresholdReported {
+            poolThresholdReported = true
+            CameraDiagnostics.shared.record("live_lut_pool_threshold_reached", fields: [
+                "signature": signature, "threshold": String(poolThreshold)])
+        }
+        return status == kCVReturnSuccess ? buffer : nil
+    }
+
+    /// 4:2:0 has one chroma position per four pixels, 4:2:2 two, 4:4:4 four.
+    private static func poolThreshold(width: Int, height: Int, pixelFormat: OSType, warm: Int) -> Int {
+        let tenBit = [kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
+                      kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_422YpCbCr10BiPlanarFullRange,
+                      kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_444YpCbCr10BiPlanarFullRange]
+            .contains(pixelFormat)
+        let chroma: Int
+        switch pixelFormat {
+        case kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_422YpCbCr10BiPlanarFullRange,
+             kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_422YpCbCr8BiPlanarFullRange: chroma = 2
+        case kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_444YpCbCr10BiPlanarFullRange,
+             kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_444YpCbCr8BiPlanarFullRange,
+             kCVPixelFormatType_32BGRA: chroma = 4
+        default: chroma = 1
+        }
+        return CameraPreviewBufferPoolPolicy.liveGradeAllocationThreshold(
+            width: width, height: height,
+            bitsPerPixel: CameraPreviewBufferPoolPolicy.bitsPerPixel(tenBit: tenBit, chromaSamplesPerFourPixels: chroma),
+            warmBufferCount: warm)
     }
 
     private func makeSample(_ buffer: CVPixelBuffer, matching sample: CMSampleBuffer) -> CMSampleBuffer? {

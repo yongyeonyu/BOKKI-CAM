@@ -1,3 +1,4 @@
+import os
 import AVFoundation
 import CameraCore
 import CameraContracts
@@ -183,7 +184,23 @@ enum VideoCombinationFormatPolicy {
 }
 
 enum CameraCaptureColorSpacePolicy {
-    static func preferred(supported: [AVCaptureColorSpace], hdrEnabled: Bool) -> AVCaptureColorSpace? {
+    /// LOGFILM1122: no control in the app yet; `-camera.video.appleLog YES` (or the same defaults key).
+    static var appleLogRequested: Bool { UserDefaults.standard.bool(forKey: "camera.video.appleLog") }
+
+    /// `-camera.video.logLook baked` puts a look into a Log take's file; anything else keeps the Log original and
+    /// shows the look on the viewfinder only.
+    static var logLookBaked: Bool { UserDefaults.standard.string(forKey: "camera.video.logLook")?.lowercased() == "baked" }
+
+    private static let activeLog = OSAllocatedUnfairLock(initialState: false)
+    /// What the single camera was last set to: true while it delivers Apple Log.
+    static var activeIsAppleLog: Bool {
+        get { activeLog.withLock { $0 } }
+        set { activeLog.withLock { $0 = newValue } }
+    }
+
+    /// Apple Log comes first when it is asked for and the format has it; otherwise the choice is as before.
+    static func preferred(supported: [AVCaptureColorSpace], hdrEnabled: Bool, appleLog: Bool = false) -> AVCaptureColorSpace? {
+        if appleLog, supported.contains(.appleLog) { return .appleLog }
         let preference: [AVCaptureColorSpace] = hdrEnabled
             ? [.HLG_BT2020, .P3_D65, .sRGB]
             : [.P3_D65, .sRGB]

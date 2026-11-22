@@ -80,4 +80,166 @@ final class CameraLUTEngineBenchmarkTests: XCTestCase {
             _ = context.createCGImage(output, from: extent, format: .RGBA8, colorSpace: space)
         })
     }
+
+    // MARK: - RAWSTACK1122: one developed frame against a three-frame stack
+
+    private var linear: CGColorSpace { CGColorSpace(name: CGColorSpace.extendedLinearSRGB)! }
+
+    /// Megabytes the process holds now and the most it has held so far.
+    private func footprint() -> (now: Double, peak: Double) {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return (0, 0) }
+        return (Double(info.phys_footprint) / 1_048_576, Double(info.ledger_phys_footprint_peak) / 1_048_576)
+    }
+
+    /// Renders into a 16-bit float buffer, as the Metal develop hands a frame over.
+    private func materialised(_ image: CIImage, extent: CGRect) throws -> CIImage {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(
+            kCFAllocatorDefault, Int(extent.width), Int(extent.height), kCVPixelFormatType_64RGBAHalf,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &buffer)
+        let target = try XCTUnwrap(buffer)
+        CameraRawBurstStacker.context.render(image, to: target, bounds: extent, colorSpace: linear)
+        return CIImage(cvPixelBuffer: target, options: [.colorSpace: linear])
+    }
+
+    /// A textured 12 MP scene with its own noise per frame, moved by `shift` pixels.
+    private func syntheticFrame(_ index: Int, shift: CGVector, extent: CGRect) throws -> CIImage {
+        // The generator's alpha is random too; made opaque first, or the matrix divides by it.
+        let noise = try XCTUnwrap(CIFilter(name: "CIRandomGenerator")?.outputImage)
+            .settingAlphaOne(in: CGRect(x: -100_000, y: -100_000, width: 200_000, height: 200_000))
+        let texture = noise.transformed(by: CGAffineTransform(scaleX: 24, y: 24))
+            .transformed(by: CGAffineTransform(translationX: shift.dx, y: shift.dy))
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.45, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 0.4, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0.35, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputBiasVector": CIVector(x: 0.08, y: 0.08, z: 0.08, w: 1)
+            ])
+        let grain = noise.transformed(by: CGAffineTransform(translationX: CGFloat(index * 517 + 13), y: CGFloat(index * 911 + 7)))
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.04, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 0.04, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0.04, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputBiasVector": CIVector(x: -0.02, y: -0.02, z: -0.02, w: 1)
+            ])
+        let frame = texture.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: grain])
+        return try materialised(frame.cropped(to: extent).settingAlphaOne(in: extent), extent: extent)
+    }
+
+    func testStack12MP() throws {
+        let extent = CGRect(x: 0, y: 0, width: 4032, height: 3024)
+        let shifts = [CGVector.zero, CGVector(dx: 5, dy: -3), CGVector(dx: -4, dy: 6)]
+        let frames = try shifts.enumerated().map { RawBurstFrame(image: try syntheticFrame($0.offset, shift: $0.element, extent: extent)) }
+        let before = footprint()
+        report("single_12mp_rolloff", try median(5) {
+            try autoreleasepool { _ = try materialised(CameraFilmRolloff.apply(to: frames[0].image, strength: 0.5), extent: extent) }
+        })
+        var offsets: [CGVector] = []
+        report("stack3_12mp_align_merge_rolloff", try median(5) {
+            try autoreleasepool {
+                let stacked = try XCTUnwrap(CameraRawBurstStacker.stack(frames))
+                offsets = stacked.offsets
+                XCTAssertEqual(stacked.mergedFrameCount, 3)
+                _ = try materialised(CameraFilmRolloff.apply(to: stacked.image, strength: 0.5), extent: extent)
+            }
+        })
+        report("stack3_12mp_merge_only", try median(5) {
+            try autoreleasepool {
+                let stacked = try XCTUnwrap(CameraRawBurstStacker.stack(frames, options: .init(aligns: false)))
+                _ = try materialised(CameraFilmRolloff.apply(to: stacked.image, strength: 0.5), extent: extent)
+            }
+        })
+        let after = footprint()
+        XCTAssertEqual(offsets, [.zero, CGVector(dx: -5, dy: 3), CGVector(dx: 4, dy: -6)])
+        // The frames really were averaged: the grain of the merge is finer than one frame's.
+        let stacked = try XCTUnwrap(CameraRawBurstStacker.stack(frames))
+        let still = CGRect(x: 1800, y: 1300, width: 256, height: 256)
+        func samples(_ image: CIImage) -> [Float] {
+            var values = [Float](repeating: 0, count: 256 * 256 * 4)
+            values.withUnsafeMutableBytes {
+                CameraRawBurstStacker.context.render(
+                    image, toBitmap: $0.baseAddress!, rowBytes: 256 * 16, bounds: still, format: .RGBAf, colorSpace: linear)
+            }
+            return values
+        }
+        let merged = samples(stacked.image), single = samples(frames[0].image)
+        var change: Float = 0
+        for i in merged.indices { change += abs(merged[i] - single[i]) }
+        report("stack3_12mp_still_area_change", Double(change) / Double(merged.count) * 1000, "linear_x1000")
+        XCTAssertGreaterThan(change / Float(merged.count), 0.001)
+        report("stack3_12mp_frames_held", before.now, "MB")
+        report("stack3_12mp_peak", after.peak, "MB")
+        report("stack3_12mp_peak_over_frames", after.peak - before.now, "MB")
+    }
+
+    /// A real DNG three times over (set `BOKKI_SAMPLE_DNG`): decode, demosaic and merge at file size.
+    func testStackRealDNG() throws {
+        let path = try XCTUnwrap(ProcessInfo.processInfo.environment["BOKKI_SAMPLE_DNG"], "set BOKKI_SAMPLE_DNG")
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let debayer = try XCTUnwrap(CameraBayerDebayer.shared)
+        let settings = BayerDevelopSettings(exposureEV: 0, highlightRolloff: 0)
+        func frame() throws -> CIImage {
+            try XCTUnwrap(debayer.linearImage(from: try XCTUnwrap(BayerRawImage(dngData: data)), settings: settings))
+        }
+        let extent = try frame().extent
+        report("real_single_decode_demosaic_rolloff", try median(3) {
+            try autoreleasepool { _ = try materialised(CameraFilmRolloff.apply(to: try frame(), strength: 0.5), extent: extent) }
+        })
+        let before = footprint()
+        report("real_stack3_decode_demosaic_merge_rolloff", try median(3) {
+            try autoreleasepool {
+                let frames = try (0..<3).map { _ in RawBurstFrame(image: try frame()) }
+                let stacked = try XCTUnwrap(CameraRawBurstStacker.stack(frames))
+                XCTAssertEqual(stacked.mergedFrameCount, 3)
+                XCTAssertEqual(stacked.offsets, [.zero, .zero, .zero])
+                _ = try materialised(CameraFilmRolloff.apply(to: stacked.image, strength: 0.5), extent: extent)
+            }
+        })
+        report("real_stack3_held_before", before.now, "MB")
+        report("real_stack3_peak", footprint().peak, "MB")
+    }
+
+    /// Ghost suppression and bad samples at full size: something bright in two frames only, and
+    /// infinite speckles, must leave the reference's picture with every value finite. (A frame with
+    /// infinite samples may also lose its alignment; it is then left out as a whole, which is the
+    /// same picture.)
+    func testStack12MPGhostAndBadSamples() throws {
+        let extent = CGRect(x: 0, y: 0, width: 4032, height: 3024)
+        let reference = try syntheticFrame(0, shift: .zero, extent: extent)
+        let object = CIImage(color: CIColor(red: 0.9, green: 0.9, blue: 0.9, colorSpace: linear)!)
+        let bad = try XCTUnwrap(CIColorKernel(source: "kernel vec4 bad(__sample s) { return vec4(s.rgb / (s.rgb - s.rgb), 1.0); }"))
+        func moved(_ index: Int, objectAt origin: CGPoint) throws -> CIImage {
+            let frame = try syntheticFrame(index, shift: .zero, extent: extent)
+            let speckle = try XCTUnwrap(bad.apply(extent: extent, arguments: [frame]))
+                .cropped(to: CGRect(x: 1000 + index * 40, y: 800, width: 6, height: 6))
+            return try materialised(
+                speckle.composited(over: object.cropped(to: CGRect(origin: origin, size: CGSize(width: 400, height: 400)))
+                    .composited(over: frame)), extent: extent)
+        }
+        let frames = [reference, try moved(1, objectAt: CGPoint(x: 2000, y: 1500)), try moved(2, objectAt: CGPoint(x: 2100, y: 1560))]
+            .map { RawBurstFrame(image: $0) }
+        let stacked = try XCTUnwrap(CameraRawBurstStacker.stack(frames))
+        func samples(_ image: CIImage, _ rect: CGRect) -> [Float] {
+            var values = [Float](repeating: 0, count: Int(rect.width * rect.height) * 4)
+            values.withUnsafeMutableBytes {
+                CameraRawBurstStacker.context.render(
+                    image, toBitmap: $0.baseAddress!, rowBytes: Int(rect.width) * 16, bounds: rect, format: .RGBAf, colorSpace: linear)
+            }
+            return values
+        }
+        for rect in [CGRect(x: 1950, y: 1450, width: 640, height: 600), CGRect(x: 960, y: 760, width: 200, height: 100)] {
+            let merged = samples(stacked.image, rect), expected = samples(reference, rect)
+            XCTAssertTrue(merged.allSatisfy(\.isFinite))
+            var worst: Float = 0
+            for i in merged.indices { worst = max(worst, abs(merged[i] - expected[i])) }
+            XCTAssertLessThan(worst, 0.05, "ghost left in \(rect): merged up to \(merged.max() ?? 0), reference up to \(expected.max() ?? 0)")
+            report("stack3_12mp_ghost_residual_\(Int(rect.minX))", Double(worst), "linear")
+        }
+
+    }
 }

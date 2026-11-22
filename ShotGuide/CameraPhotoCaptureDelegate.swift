@@ -44,6 +44,8 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     /// shutter can be released for the next photo.
     private let onCaptured: (() -> Void)?
     private var photoData: Data?
+    /// RAWSTACK1122: every RAW frame of a Natural shot, the reference first. One entry without a bracket.
+    private var naturalFrames: [NaturalBurstFrame] = []
     private var metadata: [String: String] = [:]
     private var depthData: Data?
     private var portraitEffectsMatte: Data?
@@ -96,6 +98,14 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         error: Error?
     ) {
         Self.trace("processed", photo.resolvedSettings.uniqueID, error.map { String(describing: $0) } ?? "")
+        // RAWSTACK1122: the later frames of a Natural bracket only join the stack. The first frame is
+        // the photo; a later one that failed is left out and the shot goes on with fewer frames.
+        if naturalDevelop != nil, photoData != nil {
+            if error == nil, photo.isRawPhoto, let data = photo.fileDataRepresentation() {
+                naturalFrames.append(NaturalBurstFrame(photo: photo, data: data))
+            }
+            return
+        }
         if let error {
             processingError = error
             return
@@ -105,6 +115,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
         photoData = data
+        if naturalDevelop != nil, photo.isRawPhoto { naturalFrames = [NaturalBurstFrame(photo: photo, data: data)] }
         // OISAU1014A: maxPhotoDimensions is an upper bound, not the delivered size.
         metadata["photoResolvedWidth"] = String(photo.resolvedSettings.photoDimensions.width)
         metadata["photoResolvedHeight"] = String(photo.resolvedSettings.photoDimensions.height)
@@ -260,9 +271,11 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     ) {
         naturalOriginal?.data = dng
         let codec = settings.photoCodec
+        let burst = naturalFrames
+        naturalFrames = []
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let started = ProcessInfo.processInfo.systemUptime
-            if let output = NaturalRAWDeveloper.develop(dng, codec: codec, settings: develop) {
+            if let output = NaturalRAWDeveloper.develop(dng, codec: codec, settings: develop, burst: burst) {
                 metadata.merge(output.readback) { _, new in new }
                 metadata["photoResolvedWidth"] = String(output.width)
                 metadata["photoResolvedHeight"] = String(output.height)
@@ -322,5 +335,18 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         ) else { return nil }
         CGImageDestinationAddImage(destination, cgImage, nil)
         return CGImageDestinationFinalize(destination) ? output as Data : nil
+    }
+}
+
+extension NaturalBurstFrame {
+    /// RAWSTACK1122: the bias the bracket asked for and the exposure the frame's own metadata reports.
+    init(photo: AVCapturePhoto, data: Data) {
+        let bias = (photo.bracketSettings as? AVCaptureAutoExposureBracketedStillImageSettings)?.exposureTargetBias ?? 0
+        let exif = photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        let seconds = (exif?[kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue
+        let iso = (exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.doubleValue
+        var exposure: Double?
+        if let seconds, let iso, seconds > 0, iso > 0 { exposure = seconds * iso }
+        self.init(data: data, requestedBias: bias.isFinite ? bias : 0, exposure: exposure)
     }
 }

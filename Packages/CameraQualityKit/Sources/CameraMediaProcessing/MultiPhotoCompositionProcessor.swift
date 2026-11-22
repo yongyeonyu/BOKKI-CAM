@@ -1,9 +1,11 @@
 import CameraContracts
+import CameraLUTRender
 import CameraQualityRender
 import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import os
 
 public enum MultiPhotoCompositionError: Error, LocalizedError, Equatable, Sendable {
     case missingRole(MultiCameraRole)
@@ -396,5 +398,112 @@ public final class MultiPhotoCompositionProcessor: @unchecked Sendable {
             throw MultiPhotoCompositionError.encodingFailed
         }
         return output as Data
+    }
+}
+
+// MARK: - RAWSTACK1122: several Bayer frames of one camera into one picture
+
+/// What `stackBayerBurst` did, for the capture log and the develop recipe.
+public struct RawBurstStackOutput {
+    /// Scene light after the exposure, the highlight shoulder and the grain; upright, 16-bit float.
+    public let image: CIImage
+    /// Frames that were handed in and could be read as Bayer RAW.
+    public let readableFrameCount: Int
+    /// Frames in the merge, the reference included. 1 means the reference alone was developed.
+    public let mergedFrameCount: Int
+    /// The shift of each readable frame against the reference, in pixels.
+    public let offsets: [CGVector]
+    public let cfaPattern: BayerCFAPattern
+}
+
+extension MultiPhotoCompositionProcessor {
+    /// How many frames of this size fit in what the process may still allocate. Every frame is held
+    /// as 16-bit float RGBA (8 bytes a pixel); the merge itself peaked at about 4.7 more frames'
+    /// worth on a Mac (result, finished copy and Core Image's working bands), so four are set aside
+    /// and only 70% of what is free is counted on.
+    public static func stackFrameBudget(width: Int, height: Int, wanted: Int, availableBytes: UInt64?) -> Int {
+        let wanted = min(max(wanted, 1), RawBurstStackMode.maximumFrameCount)
+        guard let availableBytes, width > 0, height > 0 else { return wanted }
+        let frameBytes = UInt64(width) * UInt64(height) * 8
+        let usable = availableBytes / 10 * 7
+        guard usable > frameBytes * 5 else { return 1 }
+        return min(wanted, max(1, Int((usable - frameBytes * 4) / frameBytes)))
+    }
+
+    private static var availableMemory: UInt64? {
+        #if os(iOS)
+        let bytes = os_proc_available_memory()
+        return bytes > 0 ? UInt64(bytes) : nil
+        #else
+        return nil
+        #endif
+    }
+
+    /// Develops each DNG with the app's own demosaic (no shoulder, no exposure change), merges them on
+    /// the first one (`CameraRawBurstStacker`), then applies `settings` and `grain` to the merged
+    /// frame. `exposureStops` is how each frame was exposed against the others; missing entries count
+    /// as 0. A frame that cannot be read, or that memory has no room for, is left out; if the
+    /// reference itself cannot be read the call throws.
+    public func stackBayerBurst(
+        dngFrames: [Data], exposureStops: [Float] = [], settings: BayerDevelopSettings = .standard, grain: Double = 0,
+        options: RawBurstStackOptions = .standard
+    ) throws -> RawBurstStackOutput {
+        guard let first = dngFrames.first, let reference = BayerRawImage(dngData: first) else {
+            throw MultiPhotoCompositionError.renderFailed
+        }
+        // Later frames are decoded one at a time, only when their turn comes.
+        return try stackBayerBurst(
+            frameCount: dngFrames.count, frame: { $0 == 0 ? reference : BayerRawImage(dngData: dngFrames[$0]) },
+            exposureStops: exposureStops, settings: settings, grain: grain, options: options)
+    }
+
+    /// The same for frames that are already decoded mosaics.
+    public func stackBayerBurst(
+        rawFrames: [BayerRawImage], exposureStops: [Float] = [], settings: BayerDevelopSettings = .standard,
+        grain: Double = 0, options: RawBurstStackOptions = .standard
+    ) throws -> RawBurstStackOutput {
+        try stackBayerBurst(
+            frameCount: rawFrames.count, frame: { rawFrames[$0] }, exposureStops: exposureStops, settings: settings,
+            grain: grain, options: options)
+    }
+
+    private func stackBayerBurst(
+        frameCount: Int, frame: (Int) -> BayerRawImage?, exposureStops: [Float], settings: BayerDevelopSettings,
+        grain: Double, options: RawBurstStackOptions
+    ) throws -> RawBurstStackOutput {
+        guard let debayer = CameraBayerDebayer.shared, frameCount > 0, let reference = frame(0) else {
+            throw MultiPhotoCompositionError.renderFailed
+        }
+        let linearSettings = BayerDevelopSettings(exposureEV: 0, highlightRolloff: 0)
+        let budget = Self.stackFrameBudget(
+            width: reference.metadata.width, height: reference.metadata.height, wanted: frameCount,
+            availableBytes: Self.availableMemory)
+        var frames: [RawBurstFrame] = []
+        for index in 0..<frameCount where frames.count < budget {
+            let raw = index == 0 ? reference : frame(index)
+            guard let raw, raw.metadata.width == reference.metadata.width, raw.metadata.height == reference.metadata.height,
+                  raw.metadata.cfaPattern == reference.metadata.cfaPattern,
+                  let image = debayer.linearImage(from: raw, settings: linearSettings) else {
+                if index == 0 { throw MultiPhotoCompositionError.renderFailed }
+                continue
+            }
+            frames.append(RawBurstFrame(image: image, exposureBias: exposureStops.indices.contains(index) ? exposureStops[index] : 0))
+        }
+        guard let stacked = CameraRawBurstStacker.stack(frames, referenceIndex: 0, options: options) else {
+            throw MultiPhotoCompositionError.renderFailed
+        }
+        return RawBurstStackOutput(
+            image: Self.finishedStack(stacked.image, settings: settings, grain: grain),
+            readableFrameCount: frames.count, mergedFrameCount: stacked.mergedFrameCount, offsets: stacked.offsets,
+            cfaPattern: reference.metadata.cfaPattern)
+    }
+
+    /// The steps after the merge: exposure, the film highlight shoulder, then grain.
+    public static func finishedStack(_ image: CIImage, settings: BayerDevelopSettings, grain: Double = 0) -> CIImage {
+        let exposed = settings.exposureEV == 0
+            ? image : image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: settings.exposureEV])
+        let rolled = CameraFilmRolloff.apply(to: exposed, strength: settings.highlightRolloff)
+        return CameraLogFilmLook.finished(
+            rolled, canvas: image.extent, options: CameraFilmLookOptions(rolloff: 0, grain: grain))
     }
 }

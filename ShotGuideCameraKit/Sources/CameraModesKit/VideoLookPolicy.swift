@@ -36,13 +36,20 @@ public struct VideoLookTake: Equatable, Sendable {
     public var horizonLockEnabled: Bool
     public var hasRegionalLUT: Bool
     public var hasSoftwareAperture: Bool
+    /// LOGFILM1122: the camera delivers Apple Log.
+    public var sourceIsLog: Bool
+    /// LOGFILM1122: on a Log source, the look goes into the file (true) or only onto the viewfinder (false).
+    public var logLookBaked: Bool
 
     public init(
         mode: CameraMode, isSingleSensorCreator: Bool, dualAspectSharesOneSensor: Bool,
         deviceAllowsLiveGrade: Bool, composesPiPInRealtime: Bool,
         timeLapseIntervalSeconds: Double, isProRes: Bool, hdrEnabled: Bool, intensity: Double,
-        horizonLockEnabled: Bool, hasRegionalLUT: Bool, hasSoftwareAperture: Bool
+        horizonLockEnabled: Bool, hasRegionalLUT: Bool, hasSoftwareAperture: Bool,
+        sourceIsLog: Bool = false, logLookBaked: Bool = false
     ) {
+        self.sourceIsLog = sourceIsLog
+        self.logLookBaked = logLookBaked
         self.mode = mode
         self.isSingleSensorCreator = isSingleSensorCreator
         self.dualAspectSharesOneSensor = dualAspectSharesOneSensor
@@ -100,6 +107,8 @@ public enum VideoLookPolicy {
     /// SAVEHW1101: only a plain full-frame LUT qualifies; regional/background LUT, aperture blur and denoise still
     /// need the ungraded frames.
     public static func gradesLive(_ look: VideoLookTraits, take: VideoLookTake) -> Bool {
+        // LOGFILM1122: a Log original is never graded; its look is on the viewfinder only.
+        if take.sourceIsLog, !take.logLookBaked { return false }
         guard canGradeLive(look),
               take.deviceAllowsLiveGrade, take.timeLapseIntervalSeconds <= 0,
               !take.isProRes,
@@ -109,6 +118,14 @@ public enum VideoLookPolicy {
               !SingleCameraVideoSavePolicy.permitsAutomaticDenoiseCopy(
                   mode: take.mode, isSingleSensorCreator: take.isSingleSensorCreator) else { return false }
         return true
+    }
+
+    /// LOGFILM1122 (user: record the Log original, see the look while shooting): the look is drawn on the viewfinder
+    /// and the file is the camera's own Log picture, ProRes included. This is the one place a look is on the viewfinder
+    /// and not in the take (VIDLIVE1112 otherwise), and only because the user chose to keep the original.
+    public static func monitorsLog(_ look: VideoLookTraits, take: VideoLookTake) -> Bool {
+        take.sourceIsLog && !take.logLookBaked && take.mode == .video && canGradeLive(look)
+            && take.timeLapseIntervalSeconds <= 0 && !take.hasRegionalLUT && !take.hasSoftwareAperture
     }
 
     /// MULTILUT1103: both sensor files and the composite are graded on the GPU, where the phone composes live.
@@ -123,6 +140,12 @@ public enum VideoLookPolicy {
     /// in a mode that records video, a look applies only where it is graded while recording. Anywhere else it is no
     /// look, on the viewfinder and in the take.
     public static func applies(_ look: VideoLookTraits, take: VideoLookTake) -> Bool {
+        if take.sourceIsLog {
+            // Log is a plain Video feature. A baked look follows the live-grade rules; a monitored one needs only a
+            // look the viewfinder can draw per pixel, and is never graded after the take (the file stays Log).
+            guard take.mode == .video else { return false }
+            return take.logLookBaked ? gradesLive(look, take: take) : monitorsLog(look, take: take)
+        }
         if isSingleCameraLiveMode(
             mode: take.mode, isSingleSensorCreator: take.isSingleSensorCreator,
             dualAspectSharesOneSensor: take.dualAspectSharesOneSensor

@@ -1342,8 +1342,11 @@ extension CameraCaptureService {
             && settings.mode != .portrait
             && device.activeFormat.isVideoHDRSupported
             && device.isVideoHDREnabled
+        // LOGFILM1122: `-camera.video.appleLog YES` asks for Apple Log in Video where the active format has it.
+        let wantsLog = CameraCaptureColorSpacePolicy.appleLogRequested && settings.mode == .video
+        if wantsLog { recordAppleLogInventory(for: device) }
         guard let target = CameraCaptureColorSpacePolicy.preferred(
-            supported: supported, hdrEnabled: wantsHDR
+            supported: supported, hdrEnabled: wantsHDR, appleLog: wantsLog
         ) else {
             let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
             CameraDiagnostics.shared.record("camera_color_space_incompatible", fields: [
@@ -1359,6 +1362,7 @@ extension CameraCaptureService {
         if device.activeColorSpace != target {
             device.activeColorSpace = target
         }
+        CameraCaptureColorSpacePolicy.activeIsAppleLog = device.activeColorSpace == .appleLog
         CameraDiagnostics.shared.record("camera_color_space_applied", fields: [
             "mode": settings.mode.rawValue,
             "hdr_requested": String(settings.hdrEnabled),
@@ -1366,6 +1370,27 @@ extension CameraCaptureService {
             "color_space": String(describing: target),
             "active_color_space": String(device.activeColorSpace.rawValue),
             "supported": supported.map { String(describing: $0) }.joined(separator: ",")
+        ])
+    }
+
+    /// LOGFILM1122: which of the camera's formats offer Apple Log, once per device, for the capture log.
+    private func recordAppleLogInventory(for device: AVCaptureDevice) {
+        let formats = device.formats.filter { $0.supportedColorSpaces.contains(.appleLog) }
+        let described = formats.prefix(24).map { format -> String in
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let code = CMFormatDescriptionGetMediaSubType(format.formatDescription)
+            let fourCC = String(bytes: [24, 16, 8, 0].map { UInt8((code >> $0) & 0xFF) }, encoding: .ascii) ?? String(code)
+            let fps = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0
+            return "\(size.width)x\(size.height)/\(fourCC)/\(Int(fps))"
+        }
+        let active = device.activeFormat
+        CameraDiagnostics.shared.record("camera_apple_log_inventory", fields: [
+            "device_type": device.deviceType.rawValue,
+            "log_formats": String(formats.count),
+            "formats": described.joined(separator: ","),
+            "active_supports_log": String(active.supportedColorSpaces.contains(.appleLog)),
+            "active_pixel_format": String(CMFormatDescriptionGetMediaSubType(active.formatDescription)),
+            "active_supported": active.supportedColorSpaces.map { String($0.rawValue) }.joined(separator: ",")
         ])
     }
 }

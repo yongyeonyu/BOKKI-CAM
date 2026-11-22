@@ -3,6 +3,7 @@ import AudioToolbox
 import CameraContracts
 import CameraCore
 import CameraHardwareKit
+import CameraLUTRender
 import CameraMediaProcessing
 import CameraQualityRender
 import LUTKit
@@ -804,6 +805,16 @@ extension CameraCaptureService {
         ))
     }
 
+    /// RAWSTACK1122: the exposure biases of a stack's bracket, or nil when this output and camera
+    /// cannot take it (too few bracket frames, flash wanted) and the shot stays a single frame. Each
+    /// bias is held inside what the camera accepts; a value outside throws.
+    private func naturalBracketBiases(for mode: RawBurstStackMode, flashOff: Bool) -> [Float]? {
+        guard mode != .off, flashOff, let device = currentVideoInput?.device,
+              photoOutput.maxBracketedCapturePhotoCount >= mode.frameCount,
+              device.minExposureTargetBias <= device.maxExposureTargetBias else { return nil }
+        return mode.exposureBiases.map { min(max($0, device.minExposureTargetBias), device.maxExposureTargetBias) }
+    }
+
     /// NATRAW1121: a RAW-only request for one Bayer frame. No processed companion is asked for, so
     /// Apple's fusion, sharpening and tone mapping have nothing to render; the app develops the DNG.
     private func makeNaturalPhotoSettings(
@@ -811,9 +822,25 @@ extension CameraCaptureService {
         pixelFormat: OSType,
         records: Bool
     ) -> AVCapturePhotoSettings {
-        let photoSettings = AVCapturePhotoSettings(rawPixelFormatType: pixelFormat)
-        if photoOutput.supportedFlashModes.contains(settings.flashMode.avMode) {
-            photoSettings.flashMode = settings.flashMode.avMode
+        // RAWSTACK1122: a stack asks for its frames as one bracket; without one this is a single RAW.
+        let stackMode = NaturalRAWDeveloper.selectedStackMode
+        let bracket = naturalBracketBiases(for: stackMode, flashOff: settings.flashMode.avMode == .off)
+        let photoSettings: AVCapturePhotoSettings
+        if let bracket {
+            let bracketSettings = AVCapturePhotoBracketSettings(
+                rawPixelFormatType: pixelFormat, processedFormat: nil,
+                bracketedSettings: bracket.map {
+                    AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(exposureTargetBias: $0)
+                })
+            if photoOutput.isLensStabilizationDuringBracketedCaptureSupported {
+                bracketSettings.isLensStabilizationEnabled = true
+            }
+            photoSettings = bracketSettings
+        } else {
+            photoSettings = AVCapturePhotoSettings(rawPixelFormatType: pixelFormat)
+            if photoOutput.supportedFlashModes.contains(settings.flashMode.avMode) {
+                photoSettings.flashMode = settings.flashMode.avMode
+            }
         }
         photoSettings.maxPhotoDimensions = photoOutput.maxPhotoDimensions
         // NATBRIGHT1121: a small Apple-rendered thumbnail inside the RAW is the brightness reference
@@ -839,6 +866,9 @@ extension CameraCaptureService {
                     "photo_height": String(photoSettings.maxPhotoDimensions.height),
                     "quality_prioritization": String(photoSettings.photoQualityPrioritization.rawValue),
                     "keeps_dng": String(settings.naturalKeepsDNG),
+                    "stack_mode": stackMode.rawValue,
+                    "bracket_biases": bracket.map { $0.map { String(format: "%.1f", $0) }.joined(separator: ",") } ?? "none",
+                    "max_bracket_count": String(photoOutput.maxBracketedCapturePhotoCount),
                     "brightness_reference": String(photoSettings.rawEmbeddedThumbnailPhotoFormat != nil)
                 ]) { _, value in value })
         }

@@ -259,6 +259,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var drawableNilCount = 0
     private var commandBufferErrorCount = 0
     private var consecutiveRenderFailures = 0
+    /// LOGFILM1122: lowers the viewfinder's glow and grain when the phone is hot or the viewfinder falls behind.
+    private var effectGuard = PreviewEffectLoadGuard()
+    private var effectGuardSeenDrops = 0
     private var firstRenderFailureUptime: TimeInterval?
     private var lastInputTimestamp: CMTime?
     private var lastInputUptime = ProcessInfo.processInfo.systemUptime
@@ -1086,6 +1089,11 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         recordHeartbeatIfNeeded()
     }
 
+    /// `-camera.preview.effectGuardThermal 0...3` reads the guard as if the phone were that hot (probe runs).
+    private static let effectGuardThermalOverride: ProcessInfo.ThermalState? =
+        UserDefaults.standard.object(forKey: "camera.preview.effectGuardThermal")
+            .flatMap { _ in ProcessInfo.ThermalState(rawValue: UserDefaults.standard.integer(forKey: "camera.preview.effectGuardThermal")) }
+
     /// LITE1103: a whole-frame look draws through the live grader's lattice instead of a Core Image graph per
     /// frame. False falls through to Core Image: styles and Seoul's glow need neighbouring pixels, and a new look
     /// or intensity shows through Core Image until its bake is ready. A sensor change keeps the last bake meanwhile.
@@ -1099,6 +1107,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
               CameraLUTFinish.finish(forIdentifier: item.id)?.stylize == nil else { return false }
         renderLock.lock()
         let buffer = latestPixelBuffer
+        let drops = droppedFrameCount
         renderLock.unlock()
         guard let buffer else { return false }
         let sensorState = CameraLUTSensorState.shared.current
@@ -1133,6 +1142,16 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
               current.key.drawable == key.drawable, current.grader.viewfinderIsPrepared(for: buffer) else { return false }
         let faces = CameraFaceGuardEnabled.measuredFaces.isEmpty ? current.grader.liveFaces(in: buffer)
             : CameraFaceGuardEnabled.measuredFaces
+        // LOGFILM1122: the viewfinder's own grader; the take's grader is another object and keeps every effect.
+        let thermal = Self.effectGuardThermalOverride ?? ProcessInfo.processInfo.thermalState
+        let effects = effectGuard.record(dropped: drops > effectGuardSeenDrops, thermalState: thermal)
+        effectGuardSeenDrops = drops
+        if effects != current.grader.viewfinderEffects {
+            CameraDiagnostics.shared.record("preview_effect_level_changed", fields: [
+                "look": item.id, "from": String(describing: current.grader.viewfinderEffects), "to": String(describing: effects),
+                "thermal_state": String(thermal.rawValue), "dropped_frames": String(drops)])
+            current.grader.viewfinderEffects = effects
+        }
         guard let keepAlive = current.grader.encodeViewfinder(
             source: buffer, target: drawable.texture, commandBuffer: commandBuffer, rotationDegrees: degrees,
             mirrored: mirrored, fillsBounds: fillsBounds, faces: faces, faceColors: current.grader.liveFaceColors) else { return false }

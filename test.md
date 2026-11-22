@@ -20,6 +20,9 @@
 - PostHog: 두 기기 Debug(`deployment.environment=debug`) 수신 확인(`-ShotGuideDebugDiagnosticsSelfTest <tag>`). Release(`production`) 수신은 미확인.
 
 - NATRAW1121(11/21, **미커밋**): Photo 저장 형식 메뉴의 `Natural`·`Keep DNG`. Bayer RAW 한 장을 `.speed`·RAW 단독으로 받아 `NaturalRAWDeveloper`(`CIRAWFilter`, 샤프닝 0, 휘도 NR 0.05, 색 NR 0.35, 로컬 톤맵 0)로 HEIC/JPG를 만들고 기존 파이프라인(수평·크롭·스탬프·룩·저장)에 넘긴다. 정책 `NaturalPhotoPlan`(StillModes), 호스트 테스트 8/0. [11] 1x 3장: Bayer `rgg4`, 3024×4032, 현상 1.6~2.2초, DNG 별도 자산 저장 확인(`build/validation/NATRAW1121/`). 손으로 고른 사진 포맷에는 Bayer RAW가 없어 Natural일 때는 세션의 photo 프리셋 포맷을 쓴다.
+- BAYERZERO1121(11/22): 엔진(`Packages/CameraLUTKit/Sources/CameraLUTRender`)에 자체 Bayer 현상 추가. `BayerRawMetadata`·`BayerRawImage`(DNG 태그·무손실 JPEG 타일을 직접 읽음), `CameraBayerDebayer`(Metal 컴퓨트 `bayerDebayerKernel`: 블랙·화이트 정규화, Malvar-He-Cutler 5×5, AsShotNeutral 게인, ColorMatrix → 확장 선형 sRGB), `CameraFilmRolloff`(하이라이트 숄더 0~1), `RawDevelopEngine`(`.appleCIRAW`·`.bokkiMetalZero`). 기존 공개 API 변경 없음(추가만). 앱은 `NaturalRAWDeveloper.develop(engine:)`, 기본은 Apple, `-ShotGuideNaturalEngine zero`로만 새 엔진(UI 없음). 호스트 `swift test --package-path Packages/CameraLUTKit` 240개 실패 0(새 테스트 15, 그중 1개는 `BOKKI_SAMPLE_DNG` 없으면 건너뜀). [11] Natural 2장을 새 엔진으로 현상·저장(3024×4032, +0.90 EV, Debug 6.4~8.1초). 같은 DNG를 Mac에서 두 엔진으로 현상해 색 비율 1% 안 일치(`build/validation/BAYERZERO1121/`). BOKKI Filter 연결·빌드는 Filter 채팅 몫(미확인).
+- LOGFILM1122(11/22): 10-bit·Log 영상용 필름 룩 기반. 엔진 `CameraAppleLog`(Apple Log ↔ 선형)·`CameraLogFilmLook`(Log → 선형 → 숄더 → LUT → 할레이션·그레인)·`CameraFilmLookOptions`. 색 정책 `CameraVideoColorProfilePolicy.recordingPlan`(원본 Log + 뷰파인더 모니터링 / 룩 굽기, 파일 태그 3종), `CompositedVideoWriter.writerColorProperties(sourceExtensions:tagging:)`·`export(fileTagging:)`. `VideoLookPolicy`에 `sourceIsLog`·`logLookBaked`·`monitorsLog`. 프리뷰 가드 `PreviewEffectLoadGuard`(serious: 글로우 끔, critical: 색만, 연속 드롭 3회마다 한 단계, 120프레임 정상이면 한 단계 복귀)를 뷰파인더 그레이더에만 연결(테이크 그레이더는 별도 객체). 라이브 그레이딩 풀에 할당 상한(`liveGradeAllocationThreshold`, 약 384 MB). 숨은 키 `-camera.video.appleLog YES`·`-camera.video.logLook baked`·`-camera.preview.effectGuardThermal 0...3`(UI 없음). **[18] 확인 결과 Apple Log는 `x422`(ProRes 전용) 포맷 11개에만 있고 앱은 그 포맷을 고르지 않아 Log 촬영은 아직 동작하지 않는다**(4-0d).
+- RAWSTACK1122·RAWRECIPE1122(11/22): 멀티프레임 Bayer RAW 스태킹과 현상 레시피. 엔진 `CameraRawBurstStacker`·`RawBurstStackMode`(off / uniform3 / hdrBracket3 = 0·−2·+1 EV)가 16비트 선형 프레임 2~4장을 첫 프레임에 맞춰 합친다(블록 매칭 정렬 3단계, 1/4 크기 프로브로 움직임 판정, 움직인 곳은 기준 프레임만, 클리핑된 값 제외, 기준이 날아간 곳은 어두운 프레임). 진입점 `MultiPhotoCompositionProcessor.stackBayerBurst`(남은 메모리에 맞춰 프레임 수를 줄임). 앱: Natural + `-ShotGuideNaturalStack uniform3|hdr3`이면 `AVCapturePhotoBracketSettings`로 RAW 3장을 받아 합친다(플래시가 켜져 있거나 브래킷 불가면 1장). 규격 `CameraContracts`의 `RawDevelopRecipe`·`RawDevelopHandover`(결과 파일 Exif UserComment에 레시피, DNG와는 촬영 시각 키로 짝). 호스트: CameraLUTKit 285/0(건너뜀 22), CameraContracts 148/0, CameraQualityKit 163/0(건너뜀 5) + Swift Testing 18/0. [11] 최적화 빌드 실측(`build/validation/RAWSTACK1122/`): 1장 0.72~1.00초, uniform3 1.85~2.27초, hdr3 1.86~2.25초(실측 노출 0·−2.00·+0.91 EV), 3장 모두 합쳐짐, 메모리 종료 없음. Debug 빌드는 31초라 30초 타임아웃에 걸린다(사진은 늦게 저장됨). Mac 벤치(`mac-bench.txt`): 12MP 3장 정렬+병합 536 ms(병합만 124 ms), 피크 779 MB(프레임 외 457 MB). 남은 것 4-0e.
 - RELQA1121(11/21, **미커밋**, 작업 트리에 있음): 메뉴 스윕 하네스(`Scripts/menu_sweep_ip11.sh`, `ShotGuide/CameraMenuSweep.swift`, `UISweepOcclusion`)와 리뷰 수정. [11] 전체 스윕 `build/validation/MENUSWEEP1121/20261121T182357/`: 17개 시나리오, 컨트롤 544개, 가려짐 0, 눌러도 변화 없음 3(Portrait 줌 1x는 현재값, 4x·8x는 3-6에 기록). [11] 단위 테스트 전체 918/0(`build/validation/RELQA1121/unit11/unit.log`, 11/16 881/0 이후 첫 전체 실행). 호스트: `UISweepOcclusionTests` 6/0, CameraQualityKit 152/0(건너뜀 5).
   - 고친 것(코드 확인 + 빌드, 기기에서 직접 눌러 본 것은 PRMHIT·PRMKBD뿐): PRMHIT1121 Separate 프롬프트의 탭·설정·연필과 Creator PiP의 센서 메뉴·레이아웃 바가 미리보기에 가려짐(사용자 확인: 탭은 됨) / PRMKBD1121 편집기 진입·종료 때 화면 전체 재배치(느림 개선은 사용자 미확인) / WRITERKEY1121 ProRes에 프레임 재정렬 키(`HorizonLockRecorder`, `+HorizonAndRecordingStart`)·H.264 HDR 원본에 HEVC Main10 프로파일(`CompositedVideoWriter`)·0×0 크기 → `canApply` 검사와 코덱별 키 / EXPCLAMP1121 수동 노출 시간을 CMTime 기준으로 범위 안에 / 멀티캠 일시정지 버튼 숨김·독립 렌즈 Dual Aspect 일시정지 오류 알림 제거 / Multi Photo flip 버튼 비활성 / 녹화 중 레이아웃 메뉴 비활성 / 인터벌 사진 중 Quick Take 차단 / 결제 화면: 로딩 중에도 체험·복원 버튼, 재시도 성공 뒤 오류 문구 제거, 잠금화면 촬영분 가져오기가 체험 종료 뒤에도 동작 / 프롬프터: Restart 뒤 음성 위치 재동기화, 녹화 일시정지 때 타이머 프롬프터 정지, 프레임 편집기가 카운트다운·모드 전환에 닫힘 / Front Screen Light·마이크 위젯 편집 줄을 꺼지는 Analysis 섹션 밖으로.
   - [18] 미확인: WRITERKEY1121(ProRes + 60fps·4:3·Horizon Lock 촬영이 죽지 않는지), 스윕 [18] 실행. [손] 미확인: 4-0 표의 상태 전이 전부.
@@ -183,6 +186,42 @@ RELQA1121(유료 출시 전 리뷰·메뉴 스윕)은 작업 트리에 미커밋
 - [ ] [18] 전부 미확인: 가상(다중 렌즈) 카메라에서 `Natural is not available on this lens` 알림과 표준 폴백, 48MP 설정에서 RAW 단독 요청이 받아들여지는지(`maxPhotoDimensions`), Bayer 해상도.
 - [ ] 현상 실패 경로(DNG만 저장하고 오류 표시)는 재현 수단이 없어 코드로만 있음.
 
+### 4-0c. BAYERZERO1121 자체 Bayer 현상 엔진 (11/22)
+
+[11] 최적화 빌드 현상 시간 0.72~1.00초(11/22, `build/validation/RAWSTACK1122/ip11-opt-single.jsonl`). Debug는 6.4~8.1초.
+
+실행: `-ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode photo -ShotGuideUITestLongRunPhotoCount 2 -ShotGuideUITestNaturalPhoto DNG -ShotGuideNaturalEngine zero`, 로그 `natural_photo_finished`의 `engine`·`engine_fallback`·`cfa_pattern`·`rolloff`. 호스트 비교: `BOKKI_SAMPLE_DNG=<dng> BOKKI_SAMPLE_OUT=<폴더> swift test --package-path Packages/CameraLUTKit --filter testRealDNGSample`.
+
+- [ ] [11] 원본 해상도 눈 확인: 노이즈 제거·렌즈 음영 보정(DNG `OpcodeList` GainMap)·왜곡 보정이 없다. 100% 크롭에서 Apple보다 거칠고 어두운 부분에 점 무늬가 보임(`sample-zero-crop.jpg` 대 `sample-apple-crop.jpg`). 주변부 어두워짐·색 치우침은 실내 한 장면이라 판단 못 함. HEIC 크기 23 MB(노이즈 때문).
+- [ ] [11] 야외·역광·야간에서 하이라이트 숄더(0.5)와 밝기 보정(0~+2 EV, 내리지 않음) 결과. 0.5x·2x 렌즈, 전면, 가로 방향(방향 태그 6만 확인).
+- [ ] [18] 전부 미확인: Bayer 해상도·CFA 배열, 48MP 메모리(샘플 배열 + 64비트 half 버퍼 약 480 MB 예상), ForwardMatrix 유무.
+- [ ] BOKKI Filter: `RawDevelopEngine` 선택 연결과 `xcodebuild`(Filter 채팅).
+
+### 4-0d. LOGFILM1122 10-bit·Apple Log 필름 룩 (11/22)
+
+[18] 실측(`camera_apple_log_inventory`): Apple Log 지원 포맷 11개 = 1920×1080·1920×1440·3840×2160 `x422` 30/60/120, 4224×2240·4224×3024 `btp2`. Video 기본 포맷은 `420v`(색공간 sRGB만)라 키를 켜도 Log가 적용되지 않음.
+
+- [ ] [18] Log 촬영 자체: 포맷 선택(`isProResOnlyChroma` 필터, `video_color_compatible_format_selected`)이 Log 요청 때 `x422` 포맷을 고르게 해야 한다. 그 포맷은 데이터 출력에서 ProRes만 된다.
+- [ ] [18] 프로브 `-ShotGuideUITestRecordingCodec proRes422`(1080p 요청)가 4032×3024 `420v`에서 `Invalid video codec type - available: hvc1, avc1, jpeg` 오류로 시작 실패. 이번 변경과 무관한지 미확인(Log 키 없이 재현 필요).
+- [ ] [18] Log 모니터링 뷰파인더: Metal 뷰파인더 경로는 10-bit 소스를 받지 않고(`!plan.sixteenBit`) `LiveLUTMetalGrader.plan(for:)`에 4:2:2가 없다. 그레이더의 Log 격자 굽기 코드는 넣었지만 실행된 적 없음. Core Image 경로는 Log 태그를 읽지 못한다.
+- [ ] [18] Log 룩 굽기: ProRes는 라이브 그레이딩 제외(`VideoLookPolicy.gradesLive`)라 지금은 굽기 모드에서 룩이 적용되지 않는다. 구우려면 4:2:2 그레이딩 + 출력 태그 교체(정책은 `recordingPlan`에 있음)가 필요.
+- [ ] [11][18] 프리뷰 가드 실기기: `-camera.preview.effectGuardThermal 2`로 할레이션 룩(Porto·Miami)의 글로우가 뷰파인더에서만 빠지고 저장 파일에는 남는지, 로그 `preview_effect_level_changed`. Core Image 뷰파인더 경로(스타일 룩)에는 가드가 없다.
+- [ ] [18] 4K 60 10-bit 라이브 그레이딩 중 메모리 피크와 `live_lut_pool_threshold_reached` 발생 여부(상한에 닿으면 그 프레임은 룩 없이 저장되고 `missed`로 센다).
+
+### 4-0e. RAWSTACK1122 멀티프레임 스태킹 · RAWRECIPE1122 레시피 (11/22)
+
+실행: 4-0c의 명령에 `-ShotGuideNaturalStack uniform3`(또는 `hdr3`)을 더한다. 로그 `natural_photo_configured`의 `stack_mode`·`bracket_biases`, `natural_photo_finished`의 `stack_frames`·`stack_merged`·`stack_stops`·`stack_offsets`·`stack_ms`·`stack_fallback`. 벤치: `BOKKI_BENCH=1 BOKKI_SAMPLE_DNG=<dng> swift test -c release --package-path Packages/CameraLUTKit --filter CameraLUTEngineBenchmarkTests/testStack`.
+
+- [ ] [11] 손에 들고 찍기: 실측은 거치 상태뿐이라 정렬 값이 전부 0이었다. 손떨림에서 `stack_offsets`가 잡히는지, 회전·시차가 있을 때 움직임 판정이 넓게 걸려 효과가 사라지지 않는지.
+- [ ] [11] 움직이는 피사체(사람·차) 고스트 눈 확인, 역광에서 hdr3의 하이라이트 복원과 숄더 결과. 합친 결과와 1장 결과의 노이즈 100% 비교(파일 크기는 23.3 → 19.9 MB로 줄었다).
+- [ ] [11] 메모리: 실측에서 종료는 없었지만 피크는 재지 않았다. 연속 촬영·다른 앱이 떠 있을 때 `stackFrameBudget`이 프레임 수를 줄이는지(`stack_frames` 대 `stack_merged`).
+- [ ] [11] 0.5x·2x·전면 렌즈, 플래시 켬(1장으로 내려가야 함), 저조도에서 +1 EV 프레임의 흔들림.
+- [ ] [18] 전부 미확인: 48MP에서 3장(프레임당 384 MB라 예산이 1장으로 줄일 가능성), 브래킷 지원 장수.
+- [ ] 레시피: 결과 HEIC의 Exif UserComment가 사진 저장 파이프라인(스탬프·LUT 굽기 재인코딩)을 지나 Photos까지 남는지 미확인. 뒤에서 굽는 LUT은 레시피에 들어가지 않는다.
+- [ ] 무한대 값이 든 프레임은 정렬이 틀어져 통째로 빠진다(결과는 기준 프레임, 값은 유한). 자체 현상은 유한 값만 내므로 실제 경로에서는 나오지 않지만 외부 프레임을 넣을 때는 주의.
+- [ ] `Scripts/compare_shotguide_performance.py` 회귀 비교는 못 돌렸다: IP11OPT001 측정 묶음(기준·후보 `measurements.json`)이 이 체크아웃에 없다. 스택은 기본 꺼짐이라 기존 경로 시간은 바뀌지 않는다(1장 Natural 0.72~1.00초).
+- [ ] BOKKI Filter: `RawDevelopRecipe` 읽기·쓰기, `RawDevelopHandover.kind`로 DNG와 결과 구분, `stackBayerBurst` 연결과 `xcodebuild`(Filter 채팅).
+
 ### 4-1. 저장·유실 (코드·단위 테스트만 통과)
 - [ ] [11][18] PAIDQA1120 A1 녹화 중 사진: 룩 없이 Save to Photos 켠 기본에서 녹화 중 찍은 사진이 사진 앱에 들어가는지 [손: 녹화 중 사진 버튼].
 - [ ] [11][18] C1 Multi Camera 녹화기 미시작·양쪽 실패 → 2초 감시가 `recording_stopped_writer_failed`로 종료(늦은 마이크 0.75초, 한쪽 5초 무프레임; `testPAIDQA1120HealthReportsARecorderThatWritesNothing`). E2 인터벌 writer 중간 실패 → `recording_writer_failed_mid_take writer=interval`. A2 영화 출력(Cinematic·Slow Motion) 오류 종료 시 256 KB 이상 파일 유지 `recording_failed_staging_kept_for_recovery`, 문구 "Recording was ended by the system. The video is kept in the app." C2 Multi Camera 정지 실패 뒤 `multicam_take_preserved_after_stop_failed`·정리에서 안 지워짐. B1 2렌즈 Dual Aspect 녹화 중 전화·Siri에 마감·저장.
@@ -260,6 +299,9 @@ RELQA1121(유료 출시 전 리뷰·메뉴 스윕)은 작업 트리에 미커밋
 - [ ] Light 효과(GLOW1114): ①인물 사진은 효과 뒤 배경 흐림으로 배경 빛줄기도 흐려짐(맨 끝에 두면 날짜 스탬프에도 빛줄기) ②Live Photo 움직임 영상엔 없음 ③녹화 중 사진엔 안 넣음 ④Multi Photo 패널은 참고 사진 ⑤대기열에 Light 단계 표시 없음.
 - [ ] 16:9 해상도 손실(HZFULL1117, 현재 동작 유지로 기록), VOICEISO1027을 끄는 컨트롤(UIMIN1017A상 제안만), 라이트 모드 크롬 고정·액센트 시안·사이트 재생성 시점, 액션+1920x1440 처리·연사(제스처 연결·전용 컨트롤·제거).
 
+- RAWSTACK1122: (1) 스택 모드를 사용자에게 고르게 할지(지금은 런치 인자뿐, UIMIN1017A상 제안만: Natural 옆 Off / 3 frames / HDR 3). (2) 스택이면 Apple 엔진을 골랐어도 자체 엔진으로 현상한다 — 유지할지. (3) 저장하는 DNG는 기준 프레임 1장뿐이다. 3장 모두 남길지. (4) Debug 빌드 타임아웃(30초)을 스택일 때 늘릴지. (5) 레시피를 결과 파일 Exif에 넣는 방식 대 Photos `.adjustmentData`·한 자산 묶음(NATRAW1121 결정 2와 함께).
+- LOGFILM1122: (1) Apple Log 켜기와 원본/굽기 선택을 어디에 둘지(지금은 런치 인자뿐). (2) Log 원본 모니터링은 VIDLIVE1112("룩은 저장되는 곳에서만 보인다")의 예외다 — 유지할지. (3) Log 굽기를 라이브(4:2:2 그레이딩 추가)로 할지 촬영 뒤 변환으로 할지. (4) 구운 파일의 색역: Rec.709 / Display P3 / Rec.2020 SDR.
+- BAYERZERO1121: (1) 새 엔진을 사용자에게 고르게 할지(지금은 런치 인자뿐, UIMIN1017A상 제안만). (2) 노이즈 제거·렌즈 음영 보정을 엔진에 넣을지, 넣기 전까지 기본을 Apple로 둘지. (3) 48MP는 타일 단위 처리로 바꿀지.
 - NATRAW1121: (1) 하이라이트가 아직 표준보다 조금 밝다(4.1% 대 0.9%). 부스트를 0.5에서 더 낮출지. (2) DNG를 지금은 별도 Photos 자산으로 저장한다. 한 자산의 보조 리소스(`.alternatePhoto`)로 묶으려면 저장 저널을 고쳐야 한다. (3) Bayer RAW가 없는 렌즈에서 광각으로 자동 전환할지(지금은 표준으로 찍고 알림). (4) 휘도 NR 0~0.2 사용자 조절 UI(코드는 범위만 지원).
 
 ## 6. 출시·손 작업

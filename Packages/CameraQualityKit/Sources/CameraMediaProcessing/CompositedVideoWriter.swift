@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import CameraQualityCore
 import CoreMedia
 import Foundation
 import VideoToolbox
@@ -120,6 +121,21 @@ public enum CompositedVideoWriter {
         return [AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: transfer, AVVideoYCbCrMatrixKey: matrix]
     }
 
+    /// LOGFILM1122: the writer's colour dictionary for a take's plan. A take that keeps its source's picture
+    /// (an original recorded for monitoring, a look graded in the source's own encoding) passes the source's
+    /// tags through; a look baked out of Apple Log writes the plan's three tags, never the source's.
+    public static func writerColorProperties(
+        sourceExtensions extensions: NSDictionary, tagging: CameraVideoLookRecordingPlan.FileTagging
+    ) -> [String: String]? {
+        switch tagging {
+        case .keepsSource:
+            writerColorProperties(sourceExtensions: extensions)
+        case .writes(let tags):
+            [AVVideoColorPrimariesKey: tags.colorPrimaries, AVVideoTransferFunctionKey: tags.transferFunction,
+             AVVideoYCbCrMatrixKey: tags.yCbCrMatrix]
+        }
+    }
+
     public static func isHDR(_ formatDescription: CMFormatDescription) -> Bool {
         let extensions = CMFormatDescriptionGetExtensions(formatDescription) as NSDictionary? ?? [:]
         guard let transferFunction = extensions[kCMFormatDescriptionExtension_TransferFunction] as? String else {
@@ -140,7 +156,8 @@ public enum CompositedVideoWriter {
         keepsSourceQuality: Bool = false,   // SAVEHW1101: a 10-bit SDR source stays 10-bit, the rate is held
         progress: (@Sendable (Double) -> Void)?,
         diagnostics: (@Sendable (String, [String: String]) -> Void)? = nil,
-        holdsForCapture: Bool = true   // TLHANG1111: false for a crop the stopping take waits on
+        holdsForCapture: Bool = true,   // TLHANG1111: false for a crop the stopping take waits on
+        fileTagging: CameraVideoLookRecordingPlan.FileTagging = .keepsSource   // LOGFILM1122
     ) async throws {
         // An export that never holds is not a pausable export for the camera to rely on.
         if holdsForCapture { CompositedExportPause.began() }
@@ -240,7 +257,7 @@ public enum CompositedVideoWriter {
         if !compression.isEmpty {
             videoSettings[AVVideoCompressionPropertiesKey] = compression
         }
-        if let colorProperties = Self.writerColorProperties(sourceExtensions: extensions) {
+        if let colorProperties = Self.writerColorProperties(sourceExtensions: extensions, tagging: fileTagging) {
             videoSettings[AVVideoColorPropertiesKey] = colorProperties
         } else if !extensions.allKeys.isEmpty {
             diagnostics?("composited_export_color_properties_omitted", [
