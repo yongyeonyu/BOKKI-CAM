@@ -725,7 +725,19 @@ extension CameraCaptureService {
         )
         // Resolution/FPS alone can select a Log-only format. Native preview and
         // the ordinary movie path do not apply a Log-to-display conversion.
+        // LOGFILM1122: `-camera.video.appleLog YES` in Video wants a format that carries Apple Log. The 4:2:2 `x422`
+        // formats (ProRes only on the data output, kept out above for any other codec) and the 4224-wide `btp2` ones
+        // have it; the default `420v` formats do not, so the choice is narrowed to them when the device offers any.
+        let wantsLog = CameraCaptureColorSpacePolicy.appleLogRequested && settings.mode == .video
+        let logOrders = Set(formatFacts.compactMap { facts -> Int? in
+            guard nativeFormats.indices.contains(facts.deviceOrder),
+                  nativeFormats[facts.deviceOrder].supportedColorSpaces.contains(.appleLog) else { return nil }
+            if settings.videoCodec != .proRes422, Self.isProResOnlyChroma(nativeFormats[facts.deviceOrder]) { return nil }
+            return facts.deviceOrder
+        })
+        let narrowToLog = wantsLog && !logOrders.isEmpty
         let compatibleFacts = formatFacts.filter { facts in
+            if narrowToLog, !logOrders.contains(facts.deviceOrder) { return false }
             guard nativeFormats.indices.contains(facts.deviceOrder) else { return false }
             // ACTCRASH1107 (iPhone 18, 4K Action fell back to a 1920x1440 4:2:2 10-bit format):
             // a 4:2:2 format only offers ProRes on the data output, so an HEVC take could not start.
@@ -747,7 +759,8 @@ extension CameraCaptureService {
             }
             return CameraCaptureColorSpacePolicy.preferred(
                 supported: nativeFormats[facts.deviceOrder].supportedColorSpaces,
-                hdrEnabled: settings.hdrEnabled && facts.supportsHDR
+                hdrEnabled: settings.hdrEnabled && facts.supportsHDR,
+                appleLog: narrowToLog
             ) != nil
         }
         let actionNarrowing = Self.actionStabilizationNarrowing(
@@ -792,7 +805,8 @@ extension CameraCaptureService {
                 "requested_resolution": settings.videoResolution.rawValue,
                 "selected_resolution": "\(selectedDimensions.width)x\(selectedDimensions.height)",
                 "excluded_format_count": String(formatFacts.count - compatibleFacts.count),
-                "hdr_requested": String(settings.hdrEnabled)
+                "hdr_requested": String(settings.hdrEnabled),
+                "apple_log_narrowed": String(narrowToLog)
             ])
         }
         if selection.bestAvailableFrameRate < settings.frameRate - 0.01 {

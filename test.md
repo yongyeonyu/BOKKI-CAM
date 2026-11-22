@@ -203,7 +203,7 @@ RELQA1121(유료 출시 전 리뷰·메뉴 스윕)은 작업 트리에 미커밋
 
 [18] 실측(`camera_apple_log_inventory`): Apple Log 지원 포맷 11개 = 1920×1080·1920×1440·3840×2160 `x422` 30/60/120, 4224×2240·4224×3024 `btp2`. Video 기본 포맷은 `420v`(색공간 sRGB만)라 키를 켜도 Log가 적용되지 않음.
 
-- [ ] [18] Log 촬영 자체: 포맷 선택(`isProResOnlyChroma` 필터, `video_color_compatible_format_selected`)이 Log 요청 때 `x422` 포맷을 고르게 해야 한다. 그 포맷은 데이터 출력에서 ProRes만 된다.
+- Log 촬영 자체는 [18]에서 확인(CINEMAVID1122): `-camera.video.appleLog YES -ShotGuideUITestRecordingCodec proRes422`이면 `x422` 1080p가 선택돼 색공간 Apple Log(`active_color_space=3`)로 ProRes 422가 저장됨(10-bit 4:2:2, BT.2020 태그, 프레임이 납작한 Log 화면). 남은 것: Log 전송 함수 태그를 Final Cut/Resolve가 Apple Log로 인식하는지, 4K·60fps·120fps `x422`, HEVC+Log(`btp2` 4224) 경로, 모니터링·룩 굽기는 아래 항목.
 - [ ] [18] 프로브 `-ShotGuideUITestRecordingCodec proRes422`(1080p 요청)가 4032×3024 `420v`에서 `Invalid video codec type - available: hvc1, avc1, jpeg` 오류로 시작 실패. 이번 변경과 무관한지 미확인(Log 키 없이 재현 필요).
 - [ ] [18] Log 모니터링 뷰파인더: Metal 뷰파인더 경로는 10-bit 소스를 받지 않고(`!plan.sixteenBit`) `LiveLUTMetalGrader.plan(for:)`에 4:2:2가 없다. 그레이더의 Log 격자 굽기 코드는 넣었지만 실행된 적 없음. Core Image 경로는 Log 태그를 읽지 못한다.
 - [ ] [18] Log 룩 굽기: ProRes는 라이브 그레이딩 제외(`VideoLookPolicy.gradesLive`)라 지금은 굽기 모드에서 룩이 적용되지 않는다. 구우려면 4:2:2 그레이딩 + 출력 태그 교체(정책은 `recordingPlan`에 있음)가 필요.
@@ -328,3 +328,13 @@ RELQA1121(유료 출시 전 리뷰·메뉴 스윕)은 작업 트리에 미커밋
 - 상태: Multi Photo "Merge"(Wide+Ultra Wide를 이어 붙인 큰 사진 한 장, WIDEBIG1112·MERGE*·MERGEADJ·MERGEZOOM·MERGEAUTO·MERGEPREV·MERGESYNC·DISTTABLE1112·DEVCAL1113 등)는 11/20 사용자 결정(한 번에 찍히는 기능만 유지)으로 메뉴에서 숨김. `MultiPhotoMergeMode.isOffered = false`이면 저장값·런치 인자도 무시하고 항상 off. 코드·Adjust·미리보기 정렬 파일은 그대로 있고 스위치를 `true`로 바꾸면 되살아남. [11][18]에서 Multi Photo 한 번 촬영 시 렌즈별 사진 3장 저장·합성본 없음 확인. 근거(PHOTORES1119): 광각+초광각 동시 촬영은 두 기종 모두 최대 12MP, [18] 단독 렌즈만 48MP.
 - 되살릴 때 남은 일: 이음새(깊이 차이), Adjust 세분화·버튼 44pt, 목표 원 캘리브레이션, 0.5x 보정 끔 연동, 미해결 실기기 확인([18] 배율·MERGEBLK1119, 초광각 검은 바깥은 렌더 메모리 예산 수정 후 [11]만 확인), 렌즈 시차(MERGESYNC1113) 등. 이 앱의 휴면 코드에 대한 기기별 확인은 목록에 두지 않음.
 - 세부 기록: `git show fced24f:test.md`(이 정리 직전 전체 판, 2-1·2-4 Multi Photo·Merge 절)에 항목별 측정·로그 이름·인자(`wide_extended_composition_completed`, `merge_preview_alignment`, `wide_extended_device_check`, `-ShotGuideUITestMergeAdjustPanel`, `BOKKI_TUNE_ZOOM`, `./Scripts/tune_lens_pair_device.sh` 등)가 있다. 되살리기 전에 그 판을 읽는다. 이 정리 뒤의 판에서는 `git log -- test.md`로 찾는다.
+
+### 4-0f. CINEMAVID1122 시네마 7종 영상 경로 (11/22)
+
+코드: 저장 `LiveCinemaFrameRenderer`(긴 변 1440px)·`LiveLUTFrameGrader.cinema`·영상 Light 패널 Step Printing/Shutter Angle 행. 뷰파인더는 `LUTCameraPreviewView.cinemaFrame`이 별도 큐에서 같은 렌더러로 그린다(미커밋 2파일: `CameraLUTPreview`, `+ExposureAndNight`).
+실기기 영상(1080p 30fps 8초, 4개 프리셋 각 1회, 시네마가 든 모든 프레임 처리·드롭 0·30fps): [18] nightStepPrinting 10.0 ms, action45BleachBypass(셔터 45°) 10.4 ms, cyberAnamorphic 10.3 ms, neoNoir 11.4 ms. [11] nightStepPrinting 26.5 ms, 셔터 180°+bleach 17.5 ms. 프로브 주의: `-ShotGuideUITestRecordingCycles 1` 필요, `-ShotGuideUITestLogTail`은 프로브를 돌리지 않음, 저장된 `camera.photo.cinema` JSON이 프리셋보다 먼저라 `-camera.photo.cinema "x"`로 무시시킴.
+
+- [ ] [11][18] 저장된 영상의 시간축 효과를 눈으로: 움직이는 피사체에서 스텝 프린팅 잔상·셔터 앵글 블러(이번 프레임은 정지 장면이라 못 봄. 색 계열 효과가 든 프레임은 확인).
+- [ ] [11][18] 뷰파인더에 시네마가 보이는지, 큐 방식 지연(몇 프레임), 녹화 중 프리뷰 부하.
+- [ ] 4K·60fps에서 시네마 시간(1440 작업본이라 늘지 않을 것으로 예상, 미측정), 발열 가드 `-camera.preview.effectGuardThermal 2`.
+- [ ] 사진 7종 저장 결과·패널 조작을 기기에서. 33 ms를 못 맞출 때 단계적 감소는 미구현.

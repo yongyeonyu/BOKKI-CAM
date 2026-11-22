@@ -220,6 +220,18 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     /// LIGHTVID1114: draws the Light effect over the finished viewfinder picture. Guarded by `renderLock`.
     private var lightRenderer: LiveLightTrailRenderer?
     private var lightRendererKey: (effect: CameraLightEffect, turn: Int)?
+    /// CINEMA1122: the cinema techniques the viewfinder shows, drawn on the camera frame before the look so the
+    /// picture matches the take (the take's renderer is a separate object). Touched on the frame queue only, except
+    /// `cinemaStack`, which `renderLock` guards.
+    private var cinemaStack: CameraCinemaStack?
+    private var cinemaRenderer: LiveCinemaFrameRenderer?
+    private var cinemaRendererKey: (stack: CameraCinemaStack, turn: Int)?
+    private var cinemaPool: CVPixelBufferPool?
+    private var cinemaPoolSignature = ""
+    private let cinemaQueue = DispatchQueue(label: "shotguide.viewfinder.cinema", qos: .userInitiated)
+    private let cinemaState = NSLock()
+    private var cinemaBusy = false
+    private var cinemaOutput: CVPixelBuffer?
     private var viewfinderGraderBuilding: ViewfinderLUTKey?
     private var viewfinderGraderBuiltUptime = 0.0
     private var latestOrientation: CameraOrientationResolution?
@@ -345,6 +357,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     func setLightEffect(_ effect: CameraLightEffect?, turnDegrees: Int) {
         renderLock.lock()
         defer { renderLock.unlock() }
+        cinemaStack = effect?.cinemaStack
         if let key = lightRendererKey, key.effect == effect, key.turn == turnDegrees { return }
         guard let effect else {
             lightRenderer = nil
@@ -651,12 +664,81 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         )
     }
 
+    /// CINEMA1122: the frame with the cinema techniques drawn, or the frame itself when none is on. The draw runs on its
+    /// own queue so the camera callback (which also writes the take's frames) is never held up by it: one frame is drawn
+    /// at a time, the viewfinder shows the latest finished one (a few frames behind), and a frame that arrives while one
+    /// is being drawn is shown as it came. A first version drew inline and pushed the take past 33 ms a frame.
+    private func cinemaFrame(_ source: CVPixelBuffer, from sourceDriver: CameraSensorDriver) -> CVPixelBuffer {
+        renderLock.lock()
+        let stack = cinemaStack
+        renderLock.unlock()
+        guard let stack, !stack.isEmpty else {
+            cinemaState.lock()
+            cinemaOutput = nil
+            cinemaState.unlock()
+            return source
+        }
+        let turn = Int(((sourceDriver.orientationResolutionSnapshot?.previewRotationDegrees ?? 0)
+            .truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360))
+        cinemaState.lock()
+        let ready = cinemaOutput.flatMap {
+            CVPixelBufferGetWidth($0) == CVPixelBufferGetWidth(source) && CVPixelBufferGetHeight($0) == CVPixelBufferGetHeight(source)
+                && CVPixelBufferGetPixelFormatType($0) == CVPixelBufferGetPixelFormatType(source) ? $0 : nil
+        }
+        let start = !cinemaBusy
+        if start { cinemaBusy = true }
+        cinemaState.unlock()
+        if start {
+            cinemaQueue.async { [weak self] in
+                guard let self else { return }
+                let drawn = self.drawCinema(source, stack: stack, turn: turn)
+                self.cinemaState.lock()
+                self.cinemaOutput = drawn
+                self.cinemaBusy = false
+                self.cinemaState.unlock()
+            }
+        }
+        return ready ?? source
+    }
+
+    /// On `cinemaQueue` only.
+    private func drawCinema(_ source: CVPixelBuffer, stack: CameraCinemaStack, turn: Int) -> CVPixelBuffer? {
+        if cinemaRendererKey?.stack != stack || cinemaRendererKey?.turn != turn {
+            let override = Self.effectGuardThermalOverride
+            cinemaRenderer = LiveCinemaFrameRenderer(
+                stack: stack, displayRotationDegrees: Double(turn),
+                thermalState: { override ?? ProcessInfo.processInfo.thermalState })
+            cinemaRendererKey = (stack, turn)
+        }
+        guard let renderer = cinemaRenderer else { return nil }
+        let width = CVPixelBufferGetWidth(source), height = CVPixelBufferGetHeight(source)
+        let format = CVPixelBufferGetPixelFormatType(source)
+        let signature = "\(width)x\(height):\(format)"
+        if cinemaPoolSignature != signature {
+            var created: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, [kCVPixelBufferPoolMinimumBufferCountKey as String: 3] as CFDictionary,
+                [kCVPixelBufferPixelFormatTypeKey as String: format, kCVPixelBufferWidthKey as String: width,
+                 kCVPixelBufferHeightKey as String: height, kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary,
+                &created)
+            cinemaPool = created
+            cinemaPoolSignature = signature
+        }
+        var destination: CVPixelBuffer?
+        guard let cinemaPool,
+              CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+                kCFAllocatorDefault, cinemaPool, [kCVPixelBufferPoolAllocationThresholdKey: 6] as CFDictionary, &destination)
+                == kCVReturnSuccess, let destination else { return nil }
+        CVBufferPropagateAttachments(source, destination)
+        return renderer.render(source: source, destination: destination) ? destination : nil
+    }
+
     private func receive(
-        _ pixelBuffer: CVPixelBuffer,
+        _ capturedBuffer: CVPixelBuffer,
         timestamp: CMTime,
         from sourceDriver: CameraSensorDriver,
         generation: UInt64
     ) {
+        let pixelBuffer = cinemaFrame(capturedBuffer, from: sourceDriver)
         let now = ProcessInfo.processInfo.systemUptime
         let cadence = resolvedCadence(at: now)
         renderLock.lock()
