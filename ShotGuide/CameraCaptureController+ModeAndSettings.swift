@@ -318,8 +318,10 @@ extension CameraCaptureController {
                 "recording": String(isRecording),
                 "available": String(isRequestedModeAvailable)
             ])
+            pendingCreatorSingleSensor = nil
             return
         case .unchanged:
+            pendingCreatorSingleSensor = nil
             return
         case .change:
             break
@@ -332,13 +334,25 @@ extension CameraCaptureController {
         persistModeProfile()
         pendingModeProfile = nil
         clearPendingLaunchRecovery()
+        // VIDPROMPT1122: the prompter turned on from Video opens Creator on one sensor. Set before the lens is
+        // carried over, so Video's lens and zoom come along (they are carried between single-sensor modes only).
+        let creatorSingleSensor = resolvedMode == .creator ? pendingCreatorSingleSensor : nil
+        pendingCreatorSingleSensor = nil
         if modePreferencesEnabled, let profile = CameraModeSettingsStore.shared.profile(for: resolvedMode) {
             pendingModeProfile = profile
             var restored = profile.settings
+            if let creatorSingleSensor { restored.creatorSingleSensor = creatorSingleSensor }
             // UIMIN1017A: the still aspect is global. A profile saved while 4:3 was
             // forced would otherwise undo the user's choice on every mode switch.
             restored.photoAspectRatio = settings.photoAspectRatio
             carryTopBarSettings(from: settings, into: &restored)
+            // VIDPROMPT1122: one sensor needs a physical lens (the same rule as choosing Single Sensor in Creator).
+            if creatorSingleSensor == true,
+               !capability.lenses.contains(where: { $0.id == restored.lensID && !$0.isVirtualDevice }) {
+                let lenses = capability.lenses.filter { $0.position == restored.position && !$0.isVirtualDevice }
+                restored.lensID = (lenses.first { $0.kind == .wide } ?? lenses.first)?.id
+                restored.zoomFactor = 1
+            }
             // TOPSHR1031: the carried LUT wins over a RAW choice stored with the target mode.
             if restored.photoCodec == .raw, selectedLUTIdentifier != "identity" {
                 restored.photoCodec = capability.photoQuality.supportsHEIF ? .heif : .jpeg
@@ -360,6 +374,7 @@ extension CameraCaptureController {
         }
         var updated = settings
         updated.mode = resolvedMode
+        if let creatorSingleSensor { updated.creatorSingleSensor = creatorSingleSensor }
         // PORTRA1003: first-use Portrait starts with its own rendering defaults;
         // persisted profiles still restore every explicit choice above.
         if resolvedMode == .portrait {

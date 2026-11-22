@@ -184,6 +184,23 @@ extension CameraCaptureController {
 
     /// FIX26-1028 (#17): Creator offers PiP and Single Sensor only, so a Speaker or Equal Split
     /// layout saved earlier (or by another mode) is folded back to PiP when Creator is entered.
+    /// VIDPROMPT1122 (user): the prompter is switched on from Video as well as from Multi Camera. From Video
+    /// it opens Creator on one sensor (Video's camera with the script), and Off goes back to where it was
+    /// turned on. The origin is kept in the defaults so Off still returns to Video after a relaunch.
+    func setPrompter(on: Bool) {
+        let originKey = "camera.creator.enteredFromVideo"
+        if on {
+            guard settings.mode != .creator else { return }
+            let fromVideo = !settings.usesMultiCamSession && settings.mode != .dualAspect
+            UserDefaults.standard.set(fromVideo, forKey: originKey)
+            pendingCreatorSingleSensor = fromVideo ? true : nil
+            setMode(.creator)
+        } else {
+            guard settings.mode == .creator else { return }
+            setMode(UserDefaults.standard.bool(forKey: originKey) ? .video : .dualCapture)
+        }
+    }
+
     func enforceCreatorPreviewLayout() {
         guard dualPreviewConfiguration.mode == .speaker || dualPreviewConfiguration.mode == .equalSplit else { return }
         setDualPreviewMode(.pictureInPicture)

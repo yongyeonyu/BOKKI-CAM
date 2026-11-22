@@ -146,6 +146,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @AppStorage("camera.subWidget.landscapeRight.offsetY") private var subWidgetLandscapeRightOffsetY = 0.0
     @GestureState private var subWidgetDrag: CGSize = .zero
     @State var subWidgetMoved = false
+    @State var showingVideoPrompterMenu = false
     @State var subWidgetBaseFrame: CGRect = .zero
     @AppStorage("camera.rideHUD.normalizedX") var rideHUDNormalizedX = 0.70
     @AppStorage("camera.rideHUD.normalizedY") var rideHUDNormalizedY = 0.40

@@ -600,9 +600,7 @@ extension GuideEditorView {
                         creatorPromptPresentation: creatorPromptPresentation,
                         onSelectCreatorPromptPresentation: setCreatorPromptPresentation,
                         prompterAvailable: camera.availableModes.contains(.creator),
-                        onTogglePrompter: {
-                            camera.setMode(camera.settings.mode == .creator ? .dualCapture : .creator)
-                        }
+                        onTogglePrompter: { camera.setPrompter(on: camera.settings.mode != .creator) }
                     )
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { recordSubWidgetFrame($0) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -630,8 +628,10 @@ extension GuideEditorView {
                 // REALTIME1116 (user): Video's GPS HUD switch sits beside Cinematic in the same widget.
                 let videoSubWidgetHasCinematic = camera.availableModes.contains(.cinematic)
                 let videoSubWidgetHasHUD = camera.settings.mode == .video && camera.settings.timeLapseIntervalSeconds <= 0
+                // VIDPROMPT1122 (user): the prompter icon sits beside the HUD in Video, as in Multi Camera.
+                let videoSubWidgetHasPrompter = camera.settings.mode == .video && camera.availableModes.contains(.creator)
                 if [.video, .cinematic].contains(camera.settings.mode),
-                   videoSubWidgetHasCinematic || videoSubWidgetHasHUD, !isCreatorPromptEditing {
+                   videoSubWidgetHasCinematic || videoSubWidgetHasHUD || videoSubWidgetHasPrompter, !isCreatorPromptEditing {
                     let cinematicOn = camera.settings.mode == .cinematic
                     let hudOn = camera.settings.videoRideHUDEnabled
                     HStack(spacing: 0) {
@@ -680,6 +680,44 @@ extension GuideEditorView {
                             .accessibilityLabel("GPS HUD")
                             .accessibilityValue(hudOn ? "on" : "off")
                             .accessibilityIdentifier("shotguide.camera.video.rideHUD")
+                        }
+                        if videoSubWidgetHasPrompter {
+                            Button {
+                                guard !subWidgetMoved else {
+                                    subWidgetMoved = false
+                                    return
+                                }
+                                showingVideoPrompterMenu.toggle()
+                            } label: {
+                                Image(systemName: "text.bubble")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(Color.white)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .cameraInViewMenu(isPresented: $showingVideoPrompterMenu, arrowEdge: .top) {
+                                CameraBoundedScrollContent {
+                                    Text("Prompter")
+                                        .font(.headline)
+                                        .padding(.horizontal, 16)
+                                        .padding(.top, 8)
+                                        .padding(.bottom, 4)
+                                    ForEach([true, false], id: \.self) { on in
+                                        Button {
+                                            if on { camera.setPrompter(on: true) }
+                                            showingVideoPrompterMenu = false
+                                        } label: {
+                                            CameraTopPopoverChoice(title: on ? "On" : "Off", selected: !on)
+                                        }
+                                        .accessibilityIdentifier("shotguide.creator.prompter.\(on ? "on" : "off")")
+                                    }
+                                }
+                                .cameraTopPopoverSurface()
+                            }
+                            .accessibilityLabel("Prompter")
+                            .accessibilityValue("Off")
+                            .accessibilityIdentifier("shotguide.creator.prompter.menu")
                         }
                     }
                     .background(.black.opacity(0.52), in: Capsule())

@@ -809,6 +809,9 @@ final class CameraCaptureController {
     }
     var dualAspectPresentationTask: Task<Void, Never>?
     var deferredCameraControl: DeferredCameraControl?
+    /// VIDPROMPT1122: the Creator layout the next switch into Creator starts on (true = Single Sensor), set
+    /// when the prompter is turned on from Video. Nil keeps the layout Creator was last left on.
+    var pendingCreatorSingleSensor: Bool?
 
     var selectedMode: CameraMode {
         switch deferredCameraControl {
