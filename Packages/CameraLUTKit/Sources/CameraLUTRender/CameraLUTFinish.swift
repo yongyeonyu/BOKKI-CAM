@@ -46,6 +46,14 @@ public struct CameraLUTFinish: Equatable, Sendable, Codable {
         localTone = try c.decodeIfPresent(Double.self, forKey: .localTone) ?? 0
     }
 
+    /// CINEMA1122: the finish with its halation scaled by `factor` (0…1), for a picture that also carries
+    /// `CameraHalation` so the two do not add up (`CameraHalation.finishHalationFactor`).
+    public func softened(halationBy factor: Double) -> CameraLUTFinish {
+        var copy = self
+        copy.halation = halation * min(max(factor.isFinite ? factor : 1, 0), 1)
+        return copy
+    }
+
     public var isEmpty: Bool { vignette <= 0 && bloom <= 0 && halation <= 0 && paper <= 0 && stylize == nil && localTone <= 0 }
 
     /// The finish of a bundled look, keyed by its cube identifier (`shotguide-<file>`). LUTTONE1111: with high

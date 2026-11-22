@@ -36,6 +36,8 @@ struct CameraLightEffectPanel: View {
             .disabled(camera.isRecording)
             .accessibilityIdentifier("shotguide.light.mode")
 
+            ScrollView {
+            VStack(spacing: 14) {
             switch settings.mode {
             case .off:
                 EmptyView()
@@ -66,6 +68,10 @@ struct CameraLightEffectPanel: View {
                                    set: { amount in update { $0.starlight.intensity = amount } }),
                     range: 0...1, step: 0.05)
             }
+            if camera.settings.mode.isPhotoMode { cinemaSection }   // CINEMA1122
+            }
+            }
+            .frame(maxHeight: 300)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
@@ -80,6 +86,97 @@ struct CameraLightEffectPanel: View {
         .onAppear { camera.beginLightPanel() }
         .onDisappear { camera.endLightPanel() }
         .accessibilityIdentifier("shotguide.light.panel")
+    }
+
+    // MARK: CINEMA1122 — Cinema Techniques
+
+    private var cinema: CameraCinemaStack { camera.photoCinema }
+
+    private func updateCinema(_ change: (inout CameraCinemaStack) -> Void) {
+        var value = camera.photoCinema
+        change(&value)
+        camera.setPhotoCinema(value)
+    }
+
+    /// The stack's strengths for the five techniques a still can draw, each with its one discrete choice where the
+    /// technique has one (the filter grade, the stock). Step Printing and Shutter Angle need earlier frames, so they are
+    /// not offered on a still; the presets that include them keep their values for takes.
+    private var cinemaSection: some View {
+        VStack(spacing: 12) {
+            Text(verbatim: "Cinema Techniques")
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(CameraCinemaPreset.allCases, id: \.self) { preset in
+                        let selected = CameraCinemaPreset.matching(cinema) == preset
+                        Button {
+                            camera.setPhotoCinema(selected ? CameraCinemaStack() : preset.stack)
+                        } label: {
+                            Text(verbatim: preset.title)
+                                .font(.footnote.weight(.medium))
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: BokkiHitTarget.minimum)
+                                .background(selected ? Color.yellow : Color.secondary.opacity(0.15), in: Capsule())
+                                .foregroundStyle(selected ? Color.black : Color.primary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(camera.isRecording)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("shotguide.cinema.preset.\(preset.rawValue)")
+                    }
+                }
+            }
+            cinemaRow("Black Pro-Mist", id: "mist", value: cinema.blackProMist.intensity,
+                      set: { v in updateCinema { $0.blackProMist.intensity = v } })
+            if !cinema.blackProMist.isEmpty {
+                Picker("Grade", selection: Binding(get: { cinema.blackProMist.grade },
+                                                   set: { g in updateCinema { $0.blackProMist.grade = g } })) {
+                    ForEach(CameraBlackProMist.Grade.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("shotguide.cinema.mist.grade")
+            }
+            cinemaRow("Halation", id: "halation", value: cinema.halation.intensity,
+                      set: { v in updateCinema { $0.halation.intensity = v } })
+            if !cinema.halation.isEmpty {
+                Picker("Stock", selection: Binding(get: { cinema.halation.stock },
+                                                   set: { s in updateCinema { $0.halation.stock = s } })) {
+                    ForEach(CameraHalation.Stock.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("shotguide.cinema.halation.stock")
+            }
+            cinemaRow("Anamorphic Lens", id: "anamorphic", value: cinema.anamorphic.intensity,
+                      set: { v in updateCinema { $0.anamorphic.intensity = v } })
+            cinemaRow("Kodak 2383 Print", id: "print", value: cinema.print.intensity,
+                      set: { v in updateCinema { $0.print.intensity = v } })
+            cinemaRow("Bleach Bypass", id: "bleach", value: cinema.print.bleachBypass,
+                      set: { v in updateCinema { $0.print.bleachBypass = v } })
+            cinemaRow("Split Diopter", id: "diopter", value: cinema.splitDiopter.intensity,
+                      set: { v in updateCinema { $0.splitDiopter.intensity = v } })
+        }
+        .accessibilityIdentifier("shotguide.cinema.section")
+    }
+
+    private func cinemaRow(_ title: String, id: String, value: Double, set: @escaping (Double) -> Void) -> some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(verbatim: title)
+                Spacer()
+                Text(verbatim: percent(value))
+                    .monospacedDigit()
+                    .accessibilityIdentifier("shotguide.cinema.\(id).value")
+            }
+            Slider(value: Binding(get: { value }, set: set), in: 0...1, step: 0.05)
+                .tint(.yellow)
+                .frame(minHeight: BokkiHitTarget.minimum)
+                .disabled(camera.isRecording)
+                .accessibilityLabel(title)
+                .accessibilityValue(Text(verbatim: percent(value)))
+                .accessibilityIdentifier("shotguide.cinema.\(id)")
+        }
     }
 
     private var still: some View {

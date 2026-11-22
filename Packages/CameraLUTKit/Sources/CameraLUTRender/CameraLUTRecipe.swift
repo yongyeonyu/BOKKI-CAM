@@ -142,6 +142,11 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
     /// two points the move eases across. Empty or all zero is off. The live per-pixel shader (`shaderParameters`) does not
     /// carry it: a look with a curve is drawn by the Core Image kernel or its table.
     public var toneCurve: [Double] = []
+    /// CINEMA1122 (user): the seven cinema techniques saved with the look, non-destructively (nil = none). Not part of the
+    /// look's formula: `isIdentity`, the formula's table and its shader ignore it, and it is drawn by
+    /// `CameraCinemaStack`/`CameraCinemaProcessor` after the look. Omitted from the JSON when nil, so a recipe
+    /// saved before this field reads and writes the same bytes.
+    public var cinema: CameraCinemaStack?
     public static let curvePoints = 7
     public static let curveLimit = 0.5
 
@@ -198,7 +203,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         case bands, baseChroma, tint, warmth, shadowWarmth, highlightWarmth, contrast, shadows, highlights, skinProtection, replacesCube
         case shadowTint, highlightTint, lightnessTwist, chromaTwist, attractors, attractorHue, attractorStrength, chromaDensity, lightnessFlip
         case hueSteps, hueStepOffset, hueStepMask, droppedChroma, stepSharpness, toneSteps, toneBias, toneStepStrength
-        case toneTowardMiddle, foldHue, foldWidth, foldOverlaps, exposure, toneCurve
+        case toneTowardMiddle, foldHue, foldWidth, foldOverlaps, exposure, toneCurve, cinema
     }
 
     public init(from decoder: Decoder) throws {
@@ -237,6 +242,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         foldOverlaps = try c.decodeIfPresent(Bool.self, forKey: .foldOverlaps) ?? false
         exposure = try c.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
         toneCurve = try c.decodeIfPresent([Double].self, forKey: .toneCurve) ?? []
+        cinema = (try? c.decodeIfPresent(CameraCinemaStack.self, forKey: .cinema)).flatMap { $0 }
     }
 
     /// CURVE1120: the curve as the formula reads it: `curvePoints` finite values within ±`curveLimit`.
@@ -265,6 +271,7 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         var plain = self
         plain.replacesCube = false
         if plain.toneCurve.allSatisfy({ $0 == 0 }) { plain.toneCurve = [] }
+        plain.cinema = nil   // CINEMA1122: drawn after the look, not part of the formula
         return plain == CameraLUTRecipe()
     }
 

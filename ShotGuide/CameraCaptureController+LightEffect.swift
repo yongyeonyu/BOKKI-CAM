@@ -23,6 +23,41 @@ extension CameraCaptureController {
         CameraLightEffectSettings(defaults: defaults)
     }
 
+    // MARK: CINEMA1122
+
+    nonisolated static let photoCinemaKey = "camera.photo.cinema"
+    nonisolated static let photoCinemaPresetKey = "camera.photo.cinema.preset"
+
+    nonisolated static func loadPhotoCinema(defaults: UserDefaults = .standard) -> CameraCinemaStack {
+        if let text = defaults.string(forKey: photoCinemaKey), let data = text.data(using: .utf8),
+           let stack = try? JSONDecoder().decode(CameraCinemaStack.self, from: data) {
+            return stack.normalized
+        }
+        if let name = defaults.string(forKey: photoCinemaPresetKey), let preset = CameraCinemaPreset(rawValue: name) {
+            return preset.stack
+        }
+        return CameraCinemaStack()
+    }
+
+    nonisolated static func savePhotoCinema(_ stack: CameraCinemaStack, defaults: UserDefaults = .standard) {
+        guard let data = try? JSONEncoder().encode(stack.normalized), let text = String(data: data, encoding: .utf8) else { return }
+        defaults.set(text, forKey: photoCinemaKey)
+    }
+
+    /// What the Light panel and a still draw: the chosen light effect with the cinema techniques after it.
+    var photoLightAndCinemaEffect: CameraLightEffect? {
+        CameraLightEffect.combined(photoLightEffect.activeEffect, cinema: photoCinema)
+    }
+
+    func setPhotoCinema(_ value: CameraCinemaStack) {
+        let value = value.normalized
+        guard !isRecording, value != photoCinema else { return }
+        photoCinema = value
+        CameraDiagnostics.shared.record("cinema_effect_changed", fields: value.diagnosticFields.merging(
+            ["camera_mode": settings.mode.rawValue]) { current, _ in current })
+        renderLightPanelStill()
+    }
+
     /// Light is offered for stills (never RAW: no processed still is made) and, LIGHTVID1114, for a plain Video take.
     var lightEffectAvailable: Bool {
         (settings.mode.isPhotoMode && settings.photoCodec != .raw) || videoLightEligible(settings)
@@ -55,7 +90,7 @@ extension CameraCaptureController {
     /// The effect a still taken now carries; nil when off, in a video mode, or for RAW.
     func activePhotoLightEffect(codec: CapturePhotoCodec) -> CameraLightEffect? {
         guard settings.mode.isPhotoMode, codec != .raw else { return nil }
-        return photoLightEffect.activeEffect
+        return photoLightAndCinemaEffect   // CINEMA1122
     }
 
     /// LIGHTVID1114: what the viewfinder draws: the effect a Video take started now would record.
@@ -237,7 +272,7 @@ extension CameraCaptureController {
         guard !lightPanelRendering else { return }
         lightPanelRendering = true
         let revision = lightPanelRenderRevision
-        let effect = photoLightEffect.activeEffect
+        let effect = settings.mode.isPhotoMode ? photoLightAndCinemaEffect : photoLightEffect.activeEffect   // CINEMA1122
         Task { [weak self] in
             let image = await Task.detached(priority: .userInitiated) {
                 Self.drawLightPanelStill(source, effect: effect)

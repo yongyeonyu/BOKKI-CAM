@@ -335,7 +335,7 @@ struct CameraLUTPickerView: View {
             HStack(spacing: 14) {
                 Image(systemName: entry.mode == .starlight ? "sparkle" : "rays")
                     .font(.system(size: 30, weight: .medium))
-                    .foregroundStyle(entry.mode == .off ? Color.secondary : Color.yellow)
+                    .foregroundStyle(entry.mode == .off && !entry.cinemaOn ? Color.secondary : Color.yellow)
                     .frame(width: 112, height: 72)
                     .background(.black, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {
@@ -347,7 +347,8 @@ struct CameraLUTPickerView: View {
                             .foregroundStyle(.secondary)
                             .accessibilityLabel("Photo only")
                     }
-                    Text(cameraUIString(entry.available ? "camera.light.\(entry.mode.rawValue)" : "camera.light.photoModesOnly"))
+                    Text(entry.available && entry.mode == .off && entry.cinemaOn
+                         ? "Cinema" : cameraUIString(entry.available ? "camera.light.\(entry.mode.rawValue)" : "camera.light.photoModesOnly"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -388,6 +389,8 @@ struct CameraLUTPickerView: View {
 /// GLOW1114: what the look picker needs for its Light entry.
 struct CameraLightPickerEntry {
     let mode: CameraLightEffectMode
+    /// CINEMA1122: cinema techniques are on (the row says so when Glow and Starlight are off).
+    var cinemaOn = false
     let available: Bool
     let isOpen: Binding<Bool>
     let panel: CameraLightEffectPanel

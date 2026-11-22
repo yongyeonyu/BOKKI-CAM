@@ -15,6 +15,7 @@ import os
 import CoreVideo
 import CameraHardwareKit
 import CameraInteractionKit
+import CameraLUTRender
 import CameraMediaProcessing
 import CameraPreviewKit
 import CameraSessionRuntime
@@ -519,6 +520,16 @@ final class CameraCaptureController {
             guard photoLightEffect != oldValue,
                   Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
             photoLightEffect.save(to: .standard)
+        }
+    }
+    // CINEMA1122: the cinema techniques for saved photos (Pro-Mist, halation, anamorphic, print, split diopter, and the
+    // time effects that only a take can draw). One JSON value; `-camera.photo.cinema <json>` or
+    // `-camera.photo.cinema.preset neoNoir` set it for a run.
+    var photoCinema: CameraCinemaStack = loadPhotoCinema() {
+        didSet {
+            guard photoCinema != oldValue,
+                  Self.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
+            Self.savePhotoCinema(photoCinema)
         }
     }
     /// GLOW1114: the Light panel is open inside the look picker.
