@@ -1,5 +1,6 @@
 import CoreImage
 import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import CameraMediaProcessing
 import CameraLUTCore
@@ -38,5 +39,47 @@ final class CameraAuxiliaryImageDataTests: XCTestCase {
             CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, $0) != nil
         }
         XCTAssertTrue(kept, "the graded still must keep its HDR gain map")
+    }
+
+    // RELREVIEW1122: a look photo is written upright, so its gain map must be turned with it.
+    private let upContext = CIContext()
+
+    func testUprightingTurnsTheGainMapWithThePicture() throws {
+        let landscape = CIImage(color: CIColor(red: 0.5, green: 0.4, blue: 0.3)).cropped(to: CGRect(x: 0, y: 0, width: 128, height: 64))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(try heicWithGainMap(landscape) as CFData, nil))
+        let before = try gainMapSize(source)
+        XCTAssertGreaterThan(before.width, before.height)
+
+        for (orientation, swaps) in [(CGImagePropertyOrientation.right, true), (.left, true), (.down, false), (.up, false)] {
+            let encoded = NSMutableData()
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithData(encoded, UTType.heic.identifier as CFString, 1, nil))
+            let upright = try XCTUnwrap(upContext.createCGImage(landscape.oriented(orientation), from: landscape.oriented(orientation).extent))
+            CGImageDestinationAddImage(destination, upright, [kCGImagePropertyOrientation: 1] as CFDictionary)
+            let copied = CameraAuxiliaryImageData.copy(from: source, to: destination, uprighting: orientation)
+            XCTAssertFalse(copied.isEmpty, "\(orientation)")
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+            let after = try gainMapSize(try XCTUnwrap(CGImageSourceCreateWithData(encoded as CFData, nil)))
+            XCTAssertEqual(after, swaps ? CGSize(width: before.height, height: before.width) : before, "\(orientation)")
+        }
+    }
+
+    private func heicWithGainMap(_ image: CIImage) throws -> Data {
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        let gain = CIImage(color: CIColor(red: 0.8, green: 0.8, blue: 0.8)).cropped(to: image.extent)
+        guard let data = upContext.heifRepresentation(of: image, format: .RGBA8, colorSpace: space, options: [.hdrGainMapImage: gain])
+        else { throw XCTSkip("Core Image cannot write a gain map here") }
+        return data
+    }
+
+    private func gainMapSize(_ source: CGImageSource) throws -> CGSize {
+        for type in [kCGImageAuxiliaryDataTypeHDRGainMap, kCGImageAuxiliaryDataTypeISOGainMap] {
+            if let info = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, type) as? [CFString: Any],
+               let description = info[kCGImageAuxiliaryDataInfoDataDescription] as? [CFString: Any],
+               let width = (description[kCGImagePropertyWidth] as? NSNumber)?.intValue,
+               let height = (description[kCGImagePropertyHeight] as? NSNumber)?.intValue {
+                return CGSize(width: width, height: height)
+            }
+        }
+        throw XCTSkip("no gain map in the encoded file")
     }
 }

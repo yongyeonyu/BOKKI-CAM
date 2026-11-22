@@ -113,8 +113,9 @@ final class PurchaseStore {
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
         if let forced { access = forced; return }
         #endif
-        let now = floor.advance(clock())
-        var next = AccessPolicy.resolve(trialStartedAt: trialStartedAt, unlocked: unlocked, now: now)
+        let deviceClock = clock()
+        let now = floor.advance(deviceClock)
+        var next = AccessPolicy.resolve(trialStartedAt: trialStartedAt, unlocked: unlocked, now: now, deviceClock: deviceClock)
         // Until the App Store has answered once, "no trial" may only mean "not asked yet": do not flash the purchase screen
         // at someone who already owns the unlock.
         if next == .notStarted || next == .expired, !didReadEntitlements { next = .unknown }
@@ -278,4 +279,13 @@ final class KeychainDateStore: @unchecked Sendable {
             _ = SecItemAdd(item as CFDictionary, nil)
         }
     }
+}
+
+/// RELREVIEW1122: whether a new photo or take may start. The camera screen stays up after the trial ends or a purchase is
+/// refunded while a take is still saving (`holdingForCapture`); without this, a restart queued during that save, the Action
+/// button or the Watch remote started the next take anyway. Set only by the app's own store (`ShotGuideApp`), so stores
+/// built in tests do not change it and a camera built without a store keeps working.
+@MainActor
+enum CameraAccessGate {
+    static var allowsNewCapture = true
 }

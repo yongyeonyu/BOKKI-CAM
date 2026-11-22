@@ -330,8 +330,10 @@ extension CameraCaptureController {
             "from": settings.mode.rawValue,
             "to": resolvedMode.rawValue
         ])
-        if resolvedMode == .creator { enforceCreatorPreviewLayout() }
+        // RELREVIEW1122: save the mode being left first. Forcing Creator's PiP before the save wrote PiP into
+        // Multi Camera's profile while its layout stayed Speaker or Split, so the bar and the take disagreed on return.
         persistModeProfile()
+        if resolvedMode == .creator { enforceCreatorPreviewLayout() }
         pendingModeProfile = nil
         clearPendingLaunchRecovery()
         // VIDPROMPT1122: the prompter turned on from Video opens Creator on one sensor. Set before the lens is

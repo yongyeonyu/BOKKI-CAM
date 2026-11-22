@@ -121,6 +121,8 @@ struct ShotGuideApp: App {
             .task { await lockedCaptureImporter.start() }
             .environment(purchases)
             .task { await purchases.load() }
+            // RELREVIEW1122: the camera refuses a new photo or take once use has ended (`CameraAccessGate`).
+            .onChange(of: purchases.allowsUse, initial: true) { _, allowed in CameraAccessGate.allowsNewCapture = allowed }
             // The camera is built only while use is allowed, so a locked app never starts a session; when the trial
             // ends it is released and the purchase screen takes its place.
             .onChange(of: purchases.keepsCameraOpen, initial: true) { _, allowed in

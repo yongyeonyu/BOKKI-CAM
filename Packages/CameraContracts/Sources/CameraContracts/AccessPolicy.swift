@@ -33,11 +33,19 @@ public enum AccessState: Equatable, Sendable {
 public enum AccessPolicy {
     public static let trialLength: TimeInterval = 7 * 24 * 60 * 60
 
+    /// RELREVIEW1122: how far the device clock may read before the trial's start before the start counts as made up.
+    /// A real start is the clock at the moment of the tap, so a clock well before it was set forward for the tap.
+    public static let futureStartTolerance: TimeInterval = 60 * 60
+
     /// An unlock beats everything. Otherwise the trial runs from its start until it is exactly seven days old.
     /// A clock earlier than the start never stretches the trial.
-    public static func resolve(trialStartedAt: Date?, unlocked: Bool, now: Date) -> AccessState {
+    /// RELREVIEW1122: `deviceClock` is the device's own clock before the time floor. A trial started with the clock set
+    /// ahead (2099, say) and the clock then set back would otherwise run until 2099, because the floor keeps 2099; such a
+    /// start is ended instead.
+    public static func resolve(trialStartedAt: Date?, unlocked: Bool, now: Date, deviceClock: Date? = nil) -> AccessState {
         if unlocked { return .unlocked }
         guard let start = trialStartedAt else { return .notStarted }
+        if let deviceClock, deviceClock < start.addingTimeInterval(-futureStartTolerance) { return .expired }
         let end = start.addingTimeInterval(trialLength)
         return max(now, start) < end ? .trial(endsAt: end) : .expired
     }

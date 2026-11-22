@@ -1495,7 +1495,8 @@ actor MultiCamCaptureService {
                 if nightExposureBaselines[id] == nil {
                     nightExposureBaselines[id] = (device.activeFormat, device.activeMaxExposureDuration)
                 }
-                device.activeMaxExposureDuration = CMTime(seconds: ceiling, preferredTimescale: 1_000_000_000)
+                // RELREVIEW1122: clamped on the CMTime (EXPCLAMP1121); the rounded seconds could pass the format's maximum.
+                device.activeMaxExposureDuration = CameraCaptureService.exposureDuration(seconds: ceiling, in: device.activeFormat)
             }
         } else if let baseline = nightExposureBaselines.removeValue(forKey: id) {
             device.activeMaxExposureDuration = baseline.duration

@@ -1521,7 +1521,12 @@ extension CameraCaptureService {
             let keepsHDRMetadata = requested.hdrEnabled && liveGrader == nil && lightRenderer == nil && !drawsHUD
             videoDataOutput.preservesDynamicHDRMetadata = keepsHDRMetadata
             if keepsHDRMetadata { compression[kVTCompressionPropertyKey_PreserveDynamicHDRMetadata as String] = true }
-            if !compression.isEmpty { encodingSettings[AVVideoCompressionPropertiesKey] = compression }
+            // RELREVIEW1122: ProRes takes no compression properties at all (an uncatchable exception in the writer input).
+            if requested.videoCodec == .proRes422 {
+                encodingSettings.removeValue(forKey: AVVideoCompressionPropertiesKey)
+            } else if !compression.isEmpty {
+                encodingSettings[AVVideoCompressionPropertiesKey] = compression
+            }
             // AIRPODS1028: under the AirPods dual route the session audio is a 3-channel
             // aggregate the AAC writer rejects; the AirPods take supplies the movie's audio.
             let movieCarriesCaptureAudio = SingleCameraAudioPolicy.movieCarriesCaptureAudio(

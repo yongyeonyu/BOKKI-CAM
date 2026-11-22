@@ -135,7 +135,8 @@ extension CameraCaptureService {
         }
         guard relax != horizonLowLightRelaxed, (try? device.lockForConfiguration()) != nil else { return }
         let limit = relax ? relaxedLimit : sharpLimit
-        device.activeMaxExposureDuration = CMTime(seconds: limit, preferredTimescale: 1_000_000_000)
+        // RELREVIEW1122: clamped on the CMTime (EXPCLAMP1121); the rounded seconds could pass the format's maximum.
+        device.activeMaxExposureDuration = CameraCaptureService.exposureDuration(seconds: limit, in: device.activeFormat)
         device.unlockForConfiguration()
         horizonLowLightRelaxed = relax
         CameraDiagnostics.shared.record("horizon_low_light_exposure_limit", fields: [
@@ -200,7 +201,8 @@ extension CameraCaptureService {
         if nightExposureBaseline == nil {
             nightExposureBaseline = (device.activeFormat, device.activeMaxExposureDuration)
         }
-        device.activeMaxExposureDuration = CMTime(seconds: ceiling, preferredTimescale: 1_000_000_000)
+        // RELREVIEW1122: clamped on the CMTime (EXPCLAMP1121); the rounded seconds could pass the format's maximum.
+        device.activeMaxExposureDuration = CameraCaptureService.exposureDuration(seconds: ceiling, in: device.activeFormat)
     }
 
     private func evaluateNightScene() {

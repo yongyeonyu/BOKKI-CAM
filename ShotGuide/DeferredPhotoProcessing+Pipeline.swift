@@ -819,7 +819,10 @@ extension DeferredPhotoProcessing {
             if !wantsLUT {
                 // PORTRA1003: keep horizon leveling and other native transforms
                 // while leaving the journal's original bytes/checkpoint intact.
-                let base = job.hasPortraitEffectsConfiguration ? processingInput : original
+                // RELREVIEW1122: every shot, not only Portrait: a Light effect or the software aperture alone
+                // otherwise drew on the untouched still and lost the aspect crop and the leveling (the look
+                // path below already starts from `processingInput`).
+                let base = processingInput
                 if let lightEffect,
                    let lit = await renderer.applyLightEffect(lightEffect, to: base, stampFields: stampFields,
                                                              usesSoftwareRenderer: usesSoftwareRenderer) {

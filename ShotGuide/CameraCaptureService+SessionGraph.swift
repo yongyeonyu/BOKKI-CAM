@@ -1005,7 +1005,8 @@ extension CameraCaptureService {
             let requested = min(1.0 / 240, frameDuration.isFinite && frameDuration > 0 ? frameDuration / 2 : 1.0 / 240)
             let duration = min(max(requested, CMTimeGetSeconds(device.activeFormat.minExposureDuration)),
                                CMTimeGetSeconds(device.activeFormat.maxExposureDuration))
-            device.activeMaxExposureDuration = CMTime(seconds: duration, preferredTimescale: 1_000_000_000)
+            // RELREVIEW1122: clamped on the CMTime (EXPCLAMP1121); the rounded seconds could pass the format's maximum.
+            device.activeMaxExposureDuration = CameraCaptureService.exposureDuration(seconds: duration, in: device.activeFormat)
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1))
                 await self?.recordHorizonExposureReadback(deviceID: device.uniqueID, limit: duration)

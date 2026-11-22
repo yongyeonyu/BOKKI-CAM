@@ -166,8 +166,10 @@ extension CameraCaptureService {
             if session.sessionPreset != saved.preset, session.canSetSessionPreset(saved.preset) {
                 session.sessionPreset = saved.preset
             }
+            // RELREVIEW1122: the graph may have been rebuilt on another lens since `prepare(true)` (recovery, a lens
+            // change); a format of another camera is an uncatchable exception, so restore only the device's own.
             if let format = saved.format, let device = currentVideoInput?.device, device.activeFormat != format,
-               (try? device.lockForConfiguration()) != nil {
+               device.formats.contains(format), (try? device.lockForConfiguration()) != nil {
                 device.activeFormat = format
                 UltraWideGeometricCorrection.applyWhileLocked(device)
                 device.unlockForConfiguration()

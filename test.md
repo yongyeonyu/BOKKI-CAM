@@ -54,6 +54,21 @@ RELQA1121(유료 출시 전 리뷰·메뉴 스윕)은 작업 트리에 미커밋
 
 ## 3. 해야 할 일 — 코드
 
+### 3-0. RELREVIEW1122 출시 전 전체 코드 리뷰 (11/22, 읽기 전용 8영역) · RELFIX1122 수정 (11/23)
+
+확정 P0 없음. 호스트 테스트 7패키지 전부 통과(ShotGuideCameraKit 1096+35, CameraLUTKit 288+7, CameraQualityKit 211(건너뜀 5), CameraContracts 148+42, CameraEngineKit 43+19, CameraOverlayKit 19+47, CameraPreviewKit 29+34). (확인) = 코드를 직접 다시 읽어 확인, 나머지는 리뷰 보고만.
+- RELFIX1122(11/23, 미커밋) 코드 확인된 P1 9건 수정. [18]에서 확인: ProRes 4K30+HDR 녹화 저장(`video_originals_saved`), HEVC 4K30+HDR 저장, 16:9 Glow만 켠 사진이 4032×2268(게인맵 2016×1134)로 크롭 유지, 룩(Kyoto) 사진이 세워 저장(6048×8064, 방향 1, TIFF 방향 1)되고 게인맵도 3024×4032로 함께 회전. 단위 테스트: `AccessPolicyTests`(시계 앞당긴 체험) · `CameraAuxiliaryImageDataTests`(게인맵 회전) 추가, CameraContracts 149/0, CameraQualityKit 163/0(건너뜀 5), `CameraAuxiliaryImageDataTests` 2/0(기존 게인맵 유지 테스트 포함). Debug·Release 빌드 성공. artifact `build/validation/RELFIX1122/`.
+- [ ] RELFIX1122 기기 미확인: 체험 시계 우회 차단(`AccessPolicy.resolve`의 `deviceClock`, 시작보다 1시간 넘게 이른 기기 시계면 만료), 만료 뒤 새 촬영 거절(`CameraAccessGate`, 로그 `capture_rejected` reason `access_ended`), Multi Camera Speaker·Split → 프롬프터 On·Off 후 레이아웃 유지, Multi Camera 프롬프터는 두 센서로 열림, 노출 상한 4곳 `CMTime` clamp, 보정 복원 `formats.contains`. ProRes+HDR 파일의 실제 HDR 메타데이터 유지 여부.
+- [ ] P1 결제(심사): 비구독 앱의 기간 체험은 0원 비소모성 IAP("7-Day Trial")로 만들라는 가이드라인 3.1.1 해석 위험. 결정 필요. 체험 중 About에 구매 버튼 없음(Restore만) (확인) — 추가 여부 결정(UIMIN1017A).
+- [ ] P1 세션: Multi Cam `startRunning()`에 시간 제한 없음(단일 카메라는 FSTALL1026A로 있음). 멈추면 Multi Cam을 못 나옴.
+- [ ] P1 녹화: "처리본만" 영상의 처리가 3회 실패하면 원본이 사진 앱에 안 감(`persistFailure`에 원본 게시 없음, 사진 쪽엔 있음).
+- [ ] P1 녹화: 녹화 중 writer 실패 시 "이미 녹화한 부분은 저장됨" 안내와 달리 이번 실행에 저장 안 됨(다음 실행 정리에서 회수).
+- [ ] P1 녹화: 끝난 테이크 폴더 30초 지연 삭제가 앱 종료·재녹화로 빠지면 다음 실행에 사진 앱에 중복 저장 가능.
+- [ ] P1 사진: `setPreparedPhotoSettingsArray`가 ObjC 예외 보호 없음(`capturePhoto`는 보호됨).
+- [ ] P1 엔진: 시네마 영상은 1440px 작업본을 키워 저장해 4K 전체 해상도 손실, 24·48 MP 사진은 시네마가 조용히 빠지는데 메타데이터엔 남음, `CameraCinemaProcessor.stills`의 `lastReport` 잠금 없는 쓰기(Filter 공유 API), 시네마 GPU 텍스처 풀(장당 약 97 MB×최대 6) 해제 없음, Core Image 대체 경로가 다른 룩(마감·얼굴 보호 없음)으로 그려 깜빡임 가능.
+- [ ] P1 LUT 이름(LUTNOCN1031): 화면 이름은 도시지만 사진 EXIF·영상 메타데이터에 `shotguide-hong_kong_street`·`hong_kong_90s` 식별자가 남고, 번들에 `hong_kong_*.cubebin`·`ATTRIBUTION.md`("Hong Kong") 포함. 식별자 이름 변경(+이전 매핑) 필요.
+- [ ] P2 묶음: 시네마 렌더러에 `GPUForegroundGate` 검사 없음 (확인), 공용 `CVMetalTextureCache` 플러시 호출 0곳, AirPods 녹음 정지가 메인 스레드에서 동기 대기, 저장 형식이 촬영 시점이 아니라 저장 시점 설정을 따름, `videoMirrored`를 자동 미러 해제 없이 설정, `systemPressureState` 미관찰, NaN이 clamp를 통과(토치·줌·초점), 늦게 온 사진이 위치·날짜 없이 저장, 잠금화면 캡처 실패가 조용히 사라짐, 키체인 읽기 실패 시 체험 재시작, PostHog 로그에 익명 ID·세션 ID 포함(개인정보 표기와 불일치), `NSSpeechRecognitionUsageDescription` 없음(필요 여부 미확인), Release에서도 읽히는 숨은 `camera.*` 키 5개, `#if DEBUG` 블록 1개가 어느 빌드에도 안 들어감, 경고창 여러 개 충돌 가능, VoiceOver 라벨(실행 취소·다시 실행, 노출 버튼 라벨·값 뒤바뀜), 지명이 도시가 아닌 LUT(Maldives·Bali·Santorini·Jeju), 결제 재시도 진행 표시 없음.
+
 ### 3-1. 기록·정리
 - [ ] 빌드 144 기록: `CURRENT_PROJECT_VERSION` 143→144 커밋(사용자가 커밋을 요청할 때). 테스터 화면 노출 확인은 4-8.
 - [ ] CURVE1120 → ENGSHARE1102: `CameraLUTRecipe.toneCurve`(밝기 7값) 추가 뒤 BOKKI Filter 빌드 확인(`~/Documents/BOKKI Filter`, Filter 내부 작업은 Filter 채팅). GLOW1114·STAR1114의 `CameraLightStreak`·`CameraStarlight`도 Filter 미반영·빌드 미확인.

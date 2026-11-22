@@ -193,7 +193,8 @@ extension CameraCaptureController {
             guard settings.mode != .creator else { return }
             let fromVideo = !settings.usesMultiCamSession && settings.mode != .dualAspect
             UserDefaults.standard.set(fromVideo, forKey: originKey)
-            pendingCreatorSingleSensor = fromVideo ? true : nil
+            // RELREVIEW1122: from Multi Camera it is two sensors, not whatever the last Creator visit (from Video) kept.
+            pendingCreatorSingleSensor = fromVideo
             setMode(.creator)
         } else {
             guard settings.mode == .creator else { return }
@@ -652,15 +653,19 @@ extension CameraCaptureController {
         }
         // INTERVAL1031: with an interval set, the Photo shutter starts a still every N seconds;
         // pressing it again stops. The loop's own shots skip this check.
-        if !photoIntervalLoop.bypass {
-            if isPhotoIntervalRunning {
-                stopPhotoInterval(reason: "shutter")
-                return
-            }
-            if settings.mode == .photo, settings.photoIntervalSeconds > 0 {
-                startPhotoInterval(source: source)
-                return
-            }
+        if !photoIntervalLoop.bypass, isPhotoIntervalRunning {
+            stopPhotoInterval(reason: "shutter")
+            return
+        }
+        // RELREVIEW1122: stop and cancel above still work; nothing new starts once use has ended.
+        guard CameraAccessGate.allowsNewCapture else {
+            if isPhotoIntervalRunning { stopPhotoInterval(reason: "access_ended") }
+            rejectCapture(for: settings.mode, reason: "access_ended")
+            return
+        }
+        if !photoIntervalLoop.bypass, settings.mode == .photo, settings.photoIntervalSeconds > 0 {
+            startPhotoInterval(source: source)
+            return
         }
         guard !isModeTransitioning else {
             rejectCapture(for: settings.mode, reason: "mode_transitioning")

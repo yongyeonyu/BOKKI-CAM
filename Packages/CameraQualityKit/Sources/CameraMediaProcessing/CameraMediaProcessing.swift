@@ -158,12 +158,20 @@ public struct CameraEncodedImageProcessor: Sendable {
         var properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
             as? [CFString: Any] ?? [:]
         let preservedMetadata = !properties.isEmpty
+        let storedOrientation = (properties[kCGImagePropertyOrientation] as? NSNumber)
+            .flatMap { CGImagePropertyOrientation(rawValue: $0.uint32Value) } ?? .up
         properties[kCGImagePropertyOrientation] = 1
+        // RELREVIEW1122: the TIFF copy of the orientation must agree, or a reader that trusts it turns the picture twice.
+        if var tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+            tiff[kCGImagePropertyTIFFOrientation] = 1
+            properties[kCGImagePropertyTIFFDictionary] = tiff
+        }
         properties[kCGImagePropertyHasAlpha] = false
         properties[kCGImageDestinationLossyCompressionQuality] = 1.0  // PHOTOQ1101 (user: no compression)
         CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
-        // HDRKEEP1101: the look moves no pixel, so the gain map, depth and mattes still line up.
-        CameraAuxiliaryImageData.copy(from: source, to: destination)
+        // HDRKEEP1101: the look moves no pixel, so the gain map, depth and mattes still line up once they are turned
+        // upright with the picture (RELREVIEW1122: `input` was decoded with its orientation applied).
+        CameraAuxiliaryImageData.copy(from: source, to: destination, uprighting: storedOrientation)
         guard CGImageDestinationFinalize(destination) else {
             throw CameraEncodedImageProcessingError.encodingFailed
         }
