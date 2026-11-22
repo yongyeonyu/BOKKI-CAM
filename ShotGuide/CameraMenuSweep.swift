@@ -419,6 +419,10 @@ extension GuideEditorView {
     func recordSweepLayers(surface: CGRect, freePiP: MultiCamFreePiPLayout?, creatorCameraFrame: CGRect,
                            previewFallback: CGRect, promptRect: CGRect, isMultiPhotoSurface: Bool,
                            controlsZ: Double, isPromptEditing: Bool) {}
+
+    /// The Release build has no sweep; the view still names this in `onSweepCloseAll`.
+    @inline(__always)
+    func handleSweepCloseAll() {}
 }
 
 extension View {
