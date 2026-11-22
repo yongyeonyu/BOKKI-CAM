@@ -14,6 +14,28 @@ struct CameraLightEffectPanel: View {
 
     private var settings: CameraLightEffectSettings { camera.photoLightEffect }
 
+    /// LIGHTOFF1122: the segment that is lit. Cinema has no mode of its own in the settings, so an empty
+    /// stack counts as Cinema only while the user has that segment open.
+    private enum Page: Hashable {
+        case off, glow, starlight, cinema
+
+        var lightMode: CameraLightEffectMode {
+            switch self {
+            case .glow: .glow
+            case .starlight: .starlight
+            case .off, .cinema: .off
+            }
+        }
+    }
+    @State private var cinemaPage = false
+    private var page: Page {
+        switch settings.mode {
+        case .glow: .glow
+        case .starlight: .starlight
+        case .off: cinemaPage || !camera.photoCinema.isEmpty ? .cinema : .off
+        }
+    }
+
     private func update(_ change: (inout CameraLightEffectSettings) -> Void) {
         var value = camera.photoLightEffect
         change(&value)
@@ -23,13 +45,21 @@ struct CameraLightEffectPanel: View {
     var body: some View {
         VStack(spacing: 14) {
             still
+            // LIGHTOFF1122 (user): one choice at a time. Off turns off everything on this panel, the cinema
+            // techniques included, and shows no rows below, so the Light row loses its check. The cinema
+            // techniques have their own segment; Glow and Starlight turn them off.
             Picker(cameraUIString("camera.light.title"), selection: Binding(
-                get: { settings.mode },
-                set: { mode in update { $0.mode = mode } }
+                get: { page },
+                set: { choice in
+                    cinemaPage = choice == .cinema
+                    if choice != .cinema { camera.setPhotoCinema(CameraCinemaStack()) }
+                    update { $0.mode = choice.lightMode }
+                }
             )) {
-                Text(cameraUIString("camera.light.off")).tag(CameraLightEffectMode.off)
-                Text(cameraUIString("camera.light.glow")).tag(CameraLightEffectMode.glow)
-                Text(cameraUIString("camera.light.starlight")).tag(CameraLightEffectMode.starlight)
+                Text(cameraUIString("camera.light.off")).tag(Page.off)
+                Text(cameraUIString("camera.light.glow")).tag(Page.glow)
+                Text(cameraUIString("camera.light.starlight")).tag(Page.starlight)
+                if camera.lightEffectAvailable { Text(verbatim: "Cinema").tag(Page.cinema) }
             }
             .pickerStyle(.segmented)
             .frame(minHeight: BokkiHitTarget.minimum)
@@ -68,7 +98,9 @@ struct CameraLightEffectPanel: View {
                                    set: { amount in update { $0.starlight.intensity = amount } }),
                     range: 0...1, step: 0.05)
             }
-            if camera.lightEffectAvailable { cinemaSection }   // CINEMA1122
+            // CINEMA1122 / LIGHTOFF1122: under its own segment; also while techniques saved before the
+            // segment existed are still on next to Glow or Starlight, so nothing is drawn without its rows.
+            if camera.lightEffectAvailable, page == .cinema || !camera.photoCinema.isEmpty { cinemaSection }
             }
             }
             .frame(maxHeight: 300)

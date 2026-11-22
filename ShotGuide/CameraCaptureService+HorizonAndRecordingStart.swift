@@ -710,7 +710,19 @@ extension CameraCaptureService {
                     "focus_stack_frames": String(focusStackPlan.frameCount),
                     "in_flight": String(photoRequests.count)
                 ])
-                photoOutput.capturePhoto(with: photoSettings, delegate: delegate)
+                // RELQA1121: settings the output rejects raise an Objective-C exception, which Swift cannot
+                // catch. The shot fails with an error instead of ending the app.
+                var caught: NSError?
+                let output = photoOutput
+                if !SGRunCatchingObjCException({ output.capturePhoto(with: photoSettings, delegate: delegate) }, &caught) {
+                    CameraDiagnostics.shared.record("photo_capture_exception", fields: [
+                        "request_id": String(photoSettings.uniqueID), "mode": settings.mode.rawValue,
+                        "reason": caught?.localizedDescription ?? "unknown",
+                        "name": (caught?.userInfo["ExceptionName"] as? String) ?? "unknown"
+                    ])
+                    completePhotoCapture(
+                        .failure(CaptureError.captureFailed(caught?.localizedDescription ?? "capturePhoto")), id: requestID)
+                }
             }
         }, onCancel: { [weak self] in
             Task { await self?.cancelPhotoCapture(id: requestID) }
@@ -1664,9 +1676,19 @@ extension CameraCaptureService {
                 lifecycle = .recording
                 return
             }
+            // PRORESREC1122: ProRes on a 4:2:0 camera format has no recommended settings; codec and size are enough.
+            let horizonNativeDimensions = currentVideoInput.map {
+                CMVideoFormatDescriptionGetDimensions($0.device.activeFormat.formatDescription)
+            }
+            let plainProResSettings: [String: Any]? = requested.videoCodec == .proRes422
+                && (horizonNativeDimensions?.width ?? 0) > 0 && (horizonNativeDimensions?.height ?? 0) > 0
+                ? [AVVideoCodecKey: requested.videoCodec.avCodec.rawValue,
+                   AVVideoWidthKey: Int(horizonNativeDimensions?.width ?? 0),
+                   AVVideoHeightKey: Int(horizonNativeDimensions?.height ?? 0)]
+                : nil
             guard let recommendedVideoSettings = try recommendedWriterVideoSettings(
                 for: requested.videoCodec.avCodec
-            ) else {
+            ) ?? plainProResSettings else {
                 throw CaptureError.unsupported("Horizon Lock video codec")
             }
             let videoSettings = qualityAdjustedVideoSettings(

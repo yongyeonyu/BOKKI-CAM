@@ -523,7 +523,8 @@ extension CameraCaptureController {
     }
 
     func setDualSensor(_ lensID: String, pane: MultiCamPreviewPane) {
-        guard !isRecording, !isBusy, !isModeTransitioning else { return }
+        // RELQA1121: a sensor picked while the camera is busy is applied when it is free (`applySettings` defers it).
+        guard !isRecording else { return }
         var updated = settings
         if pane == .front { updated.dualFrontLensID = lensID }
         else { updated.dualBackLensID = lensID }

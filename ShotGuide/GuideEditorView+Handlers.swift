@@ -182,7 +182,6 @@ extension GuideEditorView {
             onRecentCapture: openPhotoLibrary,
             onPauseRecording: camera.toggleRecordingPause,
             onPhotoDuringRecording: camera.capturePhotoDuringRecording,
-            onBurst: { camera.captureBurst() },
             onQuickTake: camera.startQuickTake,
             onCalibrate: {
                 controlsExpanded = false
@@ -200,9 +199,6 @@ extension GuideEditorView {
             lutIconFlag: camera.lutIconFlag,
             showsLUTButton: camera.settings.effectiveVideoStabilizationIntent != .action,
             processingOptions: Bindable(camera).processingOptions,
-            onDualRecordingSettings: { showingDualRecordingSettings = true },
-            onCreatorSettings: { showingCreatorSettings = true },
-            onGuides: {},
             onEdit: { isWaveformEditing.toggle() },
             onResourceStatus: { showingResourceStatus = true },
             onOverlayGridSlot: { selectOverlayGridSlot($0) },
@@ -211,9 +207,7 @@ extension GuideEditorView {
             onOverlaySlotToggle: toggleOverlaySlot,
             onOverlayGridLayerToggle: toggleOverlayGridLayer,
             onOverlayPhotoLayerToggle: toggleOverlayPhotoLayer,
-            onMultiPhotoCompositionFOVChanged: camera.setMultiPhotoCompositionFOV,
             orientationLock: camera.orientationLock,
-            onOrientationLockChanged: camera.setOrientationLock,
             gridMenu: gridMenu,
             videoCaptureCropSize: videoCaptureCropSize,
             photoCaptureCropSize: uprightPhotoCaptureOutputSize,

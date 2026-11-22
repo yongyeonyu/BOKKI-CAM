@@ -150,6 +150,9 @@ extension CameraCaptureController {
     func runMenuSweep() async {
         UISweepRegistry.isRunning = true
         UISweepAccessibility.enable()
+        // A probe that was killed leaves the launch recovery offer on screen. Pressing it restarts the
+        // camera, which cancels this sweep (iPhone 18 Pro Max, 11/22: 17 scenarios ended in one second).
+        clearPendingLaunchRecovery()
         let runID = Self.uitestRunToken ?? UUID().uuidString
         let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("MENUSWEEP1121/\(runID)", isDirectory: true)

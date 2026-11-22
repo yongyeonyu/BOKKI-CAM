@@ -478,8 +478,16 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
         guard let tapFormat = AVAudioFormat(standardFormatWithSampleRate: hardwareFormat.sampleRate, channels: AVAudioChannelCount(channels.count)) else {
             throw RecorderError.unsupportedRoute("Could not create mapped tap format")
         }
-        input.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { [weak self] buffer, time in
-            self?.write(buffer: buffer, time: time, roles: channels.map(\.role))
+        // RELQA1121: a route that changes at this moment makes `installTap` raise an Objective-C exception
+        // (format mismatch), which Swift cannot catch.
+        var caught: NSError?
+        let installed = SGRunCatchingObjCException({
+            input.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { [weak self] buffer, time in
+                self?.write(buffer: buffer, time: time, roles: channels.map(\.role))
+            }
+        }, &caught)
+        guard installed else {
+            throw RecorderError.engine(caught?.localizedDescription ?? "installTap")
         }
         do {
             try newEngine.start()

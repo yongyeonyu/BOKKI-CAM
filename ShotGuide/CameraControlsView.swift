@@ -94,7 +94,6 @@ struct CameraControlsView: View {
     let onRecentCapture: () -> Void
     let onPauseRecording: () -> Void
     let onPhotoDuringRecording: () -> Void
-    let onBurst: () -> Void
     let onQuickTake: () -> Void
     /// CALIB1101: opens the BOKKI Chart calibration card.
     let onCalibrate: () -> Void
@@ -111,9 +110,6 @@ struct CameraControlsView: View {
     /// The selected LUT is kept and applies again when action mode is left.
     var showsLUTButton: Bool = true
     @Binding var processingOptions: CameraProcessingOptions
-    let onDualRecordingSettings: () -> Void
-    let onCreatorSettings: () -> Void
-    let onGuides: () -> Void
     let onEdit: () -> Void
     let onResourceStatus: () -> Void
     let onOverlayGridSlot: (CameraOverlayGridSlot) -> Void
@@ -123,14 +119,12 @@ struct CameraControlsView: View {
     let onOverlayGridLayerToggle: (CameraOverlayGridSlot) -> Void
     let onOverlayPhotoLayerToggle: (CameraOverlayGridSlot) -> Void
     let onSettingsChanged: (ShotGuideCaptureSettings) -> Void
-    let onMultiPhotoCompositionFOVChanged: (MultiPhotoCompositionFOV) -> Void
     let videoCaptureCropSize: CGSize?
     let photoCaptureCropSize: CGSize?
     /// LEVEL100: share of the full raster kept by the leveling crop, shown beside the resolution.
     var photoOutputPercent: Int? = nil
     let multiVideoCapturePixelSizes: [MultiCamPreviewPane: CGSize]
     let orientationLock: CameraOrientationLock
-    let onOrientationLockChanged: (CameraOrientationLock) -> Void
     /// GRIDINVIEW1112: whether the grid menu is open. The camera view keeps it, so it can lift the controls above its
     /// status layers while the menu is open without re-evaluating itself.
     let gridMenu: CameraGridMenuState
@@ -224,7 +218,6 @@ struct CameraControlsView: View {
         onRecentCapture: @escaping () -> Void = {},
         onPauseRecording: @escaping () -> Void = {},
         onPhotoDuringRecording: @escaping () -> Void = {},
-        onBurst: @escaping () -> Void = {},
         onQuickTake: @escaping () -> Void = {},
         onCalibrate: @escaping () -> Void = {},
         onLUT: @escaping () -> Void = {},
@@ -233,9 +226,6 @@ struct CameraControlsView: View {
         lutIconFlag: String? = nil,
         showsLUTButton: Bool = true,
         processingOptions: Binding<CameraProcessingOptions> = .constant(CameraProcessingOptions()),
-        onDualRecordingSettings: @escaping () -> Void = {},
-        onCreatorSettings: @escaping () -> Void = {},
-        onGuides: @escaping () -> Void = {},
         onEdit: @escaping () -> Void = {},
         onResourceStatus: @escaping () -> Void = {},
         onOverlayGridSlot: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
@@ -245,9 +235,7 @@ struct CameraControlsView: View {
         onOverlayGridLayerToggle: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
         onOverlayPhotoLayerToggle: @escaping (CameraOverlayGridSlot) -> Void = { _ in },
         onSettingsChanged: @escaping (ShotGuideCaptureSettings) -> Void = { _ in },
-        onMultiPhotoCompositionFOVChanged: @escaping (MultiPhotoCompositionFOV) -> Void = { _ in },
         orientationLock: CameraOrientationLock = .automatic,
-        onOrientationLockChanged: @escaping (CameraOrientationLock) -> Void = { _ in },
         gridMenu: CameraGridMenuState? = nil,
         videoCaptureCropSize: CGSize? = nil,
         photoCaptureCropSize: CGSize? = nil,
@@ -297,7 +285,6 @@ struct CameraControlsView: View {
         self.onRecentCapture = onRecentCapture
         self.onPauseRecording = onPauseRecording
         self.onPhotoDuringRecording = onPhotoDuringRecording
-        self.onBurst = onBurst
         self.onQuickTake = onQuickTake
         self.onCalibrate = onCalibrate
         self.onLUT = onLUT
@@ -306,9 +293,6 @@ struct CameraControlsView: View {
         self.lutIconFlag = lutIconFlag
         self.showsLUTButton = showsLUTButton
         self._processingOptions = processingOptions
-        self.onDualRecordingSettings = onDualRecordingSettings
-        self.onCreatorSettings = onCreatorSettings
-        self.onGuides = onGuides
         self.onEdit = onEdit
         self.onResourceStatus = onResourceStatus
         self.onOverlayGridSlot = onOverlayGridSlot
@@ -318,7 +302,6 @@ struct CameraControlsView: View {
         self.onOverlayGridLayerToggle = onOverlayGridLayerToggle
         self.onOverlayPhotoLayerToggle = onOverlayPhotoLayerToggle
         self.onSettingsChanged = onSettingsChanged
-        self.onMultiPhotoCompositionFOVChanged = onMultiPhotoCompositionFOVChanged
         self.videoCaptureCropSize = videoCaptureCropSize
         self.photoCaptureCropSize = photoCaptureCropSize
         self.photoOutputPercent = photoOutputPercent
@@ -326,7 +309,6 @@ struct CameraControlsView: View {
         self.onLensStripFrameChanged = onLensStripFrameChanged
         self.onTopBarFrameChanged = onTopBarFrameChanged
         self.orientationLock = orientationLock
-        self.onOrientationLockChanged = onOrientationLockChanged
         self.gridMenu = gridMenu ?? CameraGridMenuState()
     }
 
@@ -473,10 +455,12 @@ struct CameraControlsView: View {
         }
         return SoftwareApertureRenderer.minimumFNumber...SoftwareApertureRenderer.maximumFNumber
     }
+    /// RELQA1121: `mode` is the rail's mode, where Portrait shows as Photo (PORMRG1030), so Portrait is read
+    /// from the settings. With `mode` the slider wrote the software blur value while Portrait drew its own.
     var softwareApertureBinding: Binding<Double> {
         Binding(
             get: {
-                min(max(mode == .portrait && !capability.hardwareApertureStatus.isSupported
+                min(max(settings.mode == .portrait && !capability.hardwareApertureStatus.isSupported
                     ? settings.portraitEffects.sanitizedApertureFNumber
                     : Double(settings.simulatedAperture), softwareApertureRange.lowerBound),
                     softwareApertureRange.upperBound)
@@ -493,12 +477,12 @@ struct CameraControlsView: View {
                 // writes can race an asynchronous format preflight using old settings.
                 var updated = settings
                 if !updated.softwareApertureEnabled,
-                   !(mode == .portrait && !hardware.isSupported) {
+                   !(updated.mode == .portrait && !hardware.isSupported) {
                     alignLensForHardwareAperture(&updated)
                 }
                 updated.simulatedAperture = Float(resolved)
                 updated.softwareApertureEnabled = true
-                if mode == .portrait && !hardware.isSupported {
+                if updated.mode == .portrait && !hardware.isSupported {
                     updated.portraitEffects.apertureFNumber = resolved
                     updated.portraitEffects.backgroundBlurEnabled = true
                 }

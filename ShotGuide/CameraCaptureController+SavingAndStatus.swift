@@ -1099,8 +1099,9 @@ extension CameraCaptureController {
     /// Choosing it also moves to the largest raster that has that aspect natively, so 16:9
     /// records 16:9 sensor pixels instead of a crop of the 4:3 raster.
     func setVideoAspectRatio(_ aspect: CameraAspectRatio) {
-        guard settings.mode == .video, !settings.usesMultiCamSession, !isRecording, !isBusy,
-              !isModeTransitioning, recordingStartTask == nil, recordingFinalizeTask == nil else { return }
+        // RELQA1121: a choice made while the camera is busy is kept; `applySettings` runs it when the camera is free.
+        guard settings.mode == .video, !settings.usesMultiCamSession, !isRecording,
+              recordingStartTask == nil, recordingFinalizeTask == nil else { return }
         var updated = settings
         updated.aspectRatio = aspect
         if let deviceID = capability.activeVideoDeviceID {
@@ -1129,7 +1130,7 @@ extension CameraCaptureController {
     }
 
     func setVideoCaptureFraming(_ value: VideoCaptureFraming) {
-        guard settings.mode == .video, !isRecording, !isBusy, !isModeTransitioning,
+        guard settings.mode == .video, !isRecording,
               recordingStartTask == nil, recordingFinalizeTask == nil else { return }
         var updated = settings
         updated.videoCaptureFraming = value

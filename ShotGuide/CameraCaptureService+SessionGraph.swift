@@ -418,6 +418,15 @@ extension CameraCaptureService {
     /// Check the codec first and turn any exception into a thrown error, so the take fails
     /// with a message instead of crashing.
     func recommendedWriterVideoSettings(for codec: AVVideoCodecType) throws -> [String: Any]? {
+        // PRORESREC1122 (iPhone 18, 11/22: every ProRes take through the writer ended in "Capture failed"):
+        // the data output recommends ProRes settings only on a 4:2:2 camera format, and raises for the usual
+        // 4:2:0 ones. The writer encodes ProRes from either, so the caller builds plain settings (codec and
+        // size) when nil comes back.
+        if codec == .proRes422,
+           !videoDataOutput.availableVideoCodecTypesForAssetWriter(writingTo: .mov).contains(codec) {
+            CameraDiagnostics.shared.record("prores_writer_settings_plain", fields: ["codec": codec.rawValue])
+            return nil
+        }
         let available = videoDataOutput.availableVideoCodecTypes
         guard available.isEmpty || available.contains(codec) else {
             throw CaptureError.unsupported("Video codec \(codec.rawValue)")

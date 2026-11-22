@@ -118,7 +118,6 @@ struct CameraControlsPreview: View {
             isExpanded: $isExpanded,
             onCapture: {},
             onFlipCamera: {},
-            onGuides: {},
             onEdit: {}
         )
         .frame(maxHeight: .infinity)
