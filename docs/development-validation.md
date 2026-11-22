@@ -181,7 +181,7 @@ xcrun devicectl device process launch --device <ID> --terminate-existing com.tap
 ### 영상 Light (LIGHTVID1114)
 
 같은 설정(`camera.photo.light.*`)을 Video 모드의 일반 촬영에 건다. 대상: Video 모드, Horizon Lock 끔, 타임랩스 아님, ProRes 아님,
-기종별 상한 이하(기본 30fps, iPhone 18 Pro·Pro Max 60fps: `DeviceFeatures.videoEffectMaxFrameRate`, `-camera.video.light.maxFrameRate <fps>`로 측정용 변경), LUT가 없거나 촬영 중 적용되는 LUT. 이 조건이면 촬영이
+기종별 상한 이하(기본 30fps, iPhone 14 Pro 이후 60fps: `DeviceFeatures.videoEffectMaxFrameRate`, `-camera.video.light.maxFrameRate <fps>`로 측정용 변경), LUT가 없거나 촬영 중 적용되는 LUT. 이 조건이면 촬영이
 데이터 출력 writer 경로(`shared_video_data_movie_started`)로 가고 `LiveLightTrailRenderer`(Metal, 짧은 변 360px 작업본)가 프레임마다 그린다.
 화면(뷰파인더)도 같은 렌더러로 그린다: Light가 켜지면 프레임 경로(`preview_source`=`data_output`)로 바뀌고, 그려진 화면 위에
 빛줄기를 덧그린다(SDR 화면만; HDR 화면은 그리지 않음).

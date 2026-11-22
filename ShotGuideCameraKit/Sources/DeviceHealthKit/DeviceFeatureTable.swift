@@ -41,7 +41,8 @@ public struct DeviceFeatures: Equatable, Sendable {
 
     /// CINEMA60FPS1122: highest frame rate a Video take draws the Light effect and the cinema techniques at.
     /// iPhone 11 Pro needs 17.5 to 26.5 ms a frame at 30 fps, so it stays at 30. iPhone 18 Pro Max at 4K60 took
-    /// 9.1 to 9.5 ms with no frame undrawn or dropped (2026-11-22, 8 s takes).
+    /// 9.1 to 9.5 ms with no frame undrawn or dropped (2026-11-22, 8 s takes). 60 on A16 and later
+    /// (`DeviceFeatureTable.videoEffect60Models`).
     public var videoEffectMaxFrameRate: Double = 30
 
     public func allowsLiveLUT(frameRate: Double, hasGlow: Bool = false) -> Bool {
@@ -77,8 +78,7 @@ public enum DeviceFeatureTable {
     private static let upTo30Composing = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: true,
                                                         evidence: .newerThanMeasured)
     private static let a20Pro = DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .sameHardware,
-                                               gradesFormulaPerPixel: true, finishesMultiCameraWithoutAsking: true,
-                                               videoEffectMaxFrameRate: 60)
+                                               gradesFormulaPerPixel: true, finishesMultiCameraWithoutAsking: true)
 
     private static let rows: [(models: [String], features: DeviceFeatures)] = [
         // iPhone 11 Pro: a composite never started at any memory budget.
@@ -99,8 +99,7 @@ public enum DeviceFeatureTable {
           "iPhone18,1", "iPhone18,2", "iPhone18,3", "iPhone18,4", "iPhone18,5"], upTo30Composing),
         // iPhone 18 Pro Max is sold under two identifiers; this one was measured.
         (["iPhone19,7"], DeviceFeatures(liveLUTMaxFrameRate: .infinity, composesPiPInRealtime: true, evidence: .measured,
-                                        gradesFormulaPerPixel: true, finishesMultiCameraWithoutAsking: true,
-                                        videoEffectMaxFrameRate: 60)),
+                                        gradesFormulaPerPixel: true, finishesMultiCameraWithoutAsking: true)),
         (["iPhone19,2", "iPhone19,3"], a20Pro),
         // iPhone Duo: the chip of an 18 Pro in a foldable body that has not run any of this.
         (["iPhone19,4"], upTo30)
@@ -111,9 +110,23 @@ public enum DeviceFeatureTable {
     /// until an update. It does not compose Multi Camera while recording. Every iPad and anything else stays off.
     static let unlistedPhone = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: false, evidence: .unmeasured)
 
+    /// CINEMA60FPS1122 (user decision 2026-11-22: iPhone 14 Pro and later): A16 and newer draw the video Light effect
+    /// and the cinema techniques at 60 fps. Only iPhone 18 Pro Max was measured; the others stand on chip class.
+    /// A look at 60 fps still needs `liveLUTMaxFrameRate`, so on a 30 fps row the effect draws only with no look.
+    static let videoEffect60Models: Set<String> = [
+        "iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone15,5", "iPhone16,1", "iPhone16,2",
+        "iPhone17,1", "iPhone17,2", "iPhone17,3", "iPhone17,4", "iPhone17,5",
+        "iPhone18,1", "iPhone18,2", "iPhone18,3", "iPhone18,4", "iPhone18,5",
+        "iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7"
+    ]
+
     public static func features(machineIdentifier: String) -> DeviceFeatures {
-        var features = rows.first(where: { $0.models.contains(machineIdentifier) })?.features
-            ?? (machineIdentifier.hasPrefix("iPhone") ? unlistedPhone : .off)
+        let row = rows.first(where: { $0.models.contains(machineIdentifier) })?.features
+        var features = row ?? (machineIdentifier.hasPrefix("iPhone") ? unlistedPhone : .off)
+        // An iPhone newer than this table is newer than iPhone 14 Pro.
+        if videoEffect60Models.contains(machineIdentifier) || (row == nil && machineIdentifier.hasPrefix("iPhone")) {
+            features.videoEffectMaxFrameRate = 60
+        }
         features.isolatesVoiceLive = machineIdentifier.hasPrefix("iPhone")   // REALTIME1116: A13 and later
         return features
     }

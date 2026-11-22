@@ -86,12 +86,14 @@ final class DeviceFeatureTableTests: XCTestCase {
         }
     }
 
-    // CINEMA60FPS1122: only A20 Pro draws the video Light effect and cinema techniques at 60 fps.
+    // CINEMA60FPS1122: iPhone 14 Pro (A16) and later draw the video Light effect and cinema techniques at 60 fps.
     func testCINEMA60FPS1122VideoEffectFrameRateLimit() {
-        for model in ["iPhone19,2", "iPhone19,3", "iPhone19,7"] {
+        for model in ["iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone16,1", "iPhone17,1", "iPhone17,5", "iPhone18,3",
+                      "iPhone19,2", "iPhone19,3", "iPhone19,4", "iPhone19,7", "iPhone99,1"] {
             XCTAssertEqual(DeviceFeatureTable.features(machineIdentifier: model).videoEffectMaxFrameRate, 60, model)
         }
-        for model in ["iPhone12,3", "iPhone12,8", "iPhone15,4", "iPhone17,1", "iPhone19,4", "iPhone99,1", "iPad13,4"] {
+        for model in ["iPhone12,3", "iPhone12,8", "iPhone13,2", "iPhone14,2", "iPhone14,5", "iPhone14,7", "iPhone14,8",
+                      "iPad13,4"] {
             XCTAssertEqual(DeviceFeatureTable.features(machineIdentifier: model).videoEffectMaxFrameRate, 30, model)
         }
     }
