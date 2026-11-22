@@ -92,6 +92,11 @@ extension CameraCaptureService {
                 CameraDiagnostics.shared.record("light_video_take_finished", fields: [
                     "lit": String(light.lit), "unlit": String(light.unlit)])
             }
+            if let cinema = liveLUTFrameGrader?.cinemaCounts {   // CINEMA1122
+                CameraDiagnostics.shared.record("cinema_video_take_finished", fields: [
+                    "drawn": String(cinema.drawn), "undrawn": String(cinema.undrawn),
+                    "mean_ms": liveLUTFrameGrader?.cinemaAverageMilliseconds.map { String(format: "%.1f", $0) } ?? "none"])
+            }
             processor?.setLiveLUT(nil, intensity: 0)
             liveLUTFrameGrader = nil
             horizonLiveLUTActive = false

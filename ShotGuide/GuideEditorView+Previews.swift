@@ -1043,7 +1043,7 @@ extension GuideEditorView {
                                 // GLOW1114: the one Light entry; its panel is a page of the picker.
                                 lightEntry: CameraLightPickerEntry(
                                     mode: camera.photoLightEffect.mode,
-                                    cinemaOn: !camera.photoCinema.isEmpty && camera.settings.mode.isPhotoMode,   // CINEMA1122
+                                    cinemaOn: !camera.photoCinema.isEmpty,   // CINEMA1122
                                     available: camera.lightEffectAvailable,
                                     isOpen: Binding(get: { camera.isLightPanelOpen },
                                                     set: { camera.setLightPanelOpen($0) }),

@@ -917,11 +917,14 @@ enum LiveLUTPolicy {
 final class LiveLUTFrameGrader: @unchecked Sendable {
     private let grader: LiveLUTMetalGrader?
     private let light: LiveLightTrailRenderer?
+    private let cinema: LiveCinemaFrameRenderer?   // CINEMA1122
     private let lock = NSLock()
     private var graded = 0
     private var missed = 0
     private var lit = 0
     private var unlit = 0
+    private var cinemaDrawn = 0
+    private var cinemaUndrawn = 0
     private var pool: CVPixelBufferPool?
     private var poolSignature: String?
     private var poolFailureGate = PixelBufferPoolFailureGate()
@@ -933,9 +936,11 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
     private var drawnHUD = 0
     private var undrawnHUD = 0
 
-    init(grader: LiveLUTMetalGrader?, light: LiveLightTrailRenderer? = nil, hud: LiveHUDFrameRenderer? = nil) {
+    init(grader: LiveLUTMetalGrader?, light: LiveLightTrailRenderer? = nil, cinema: LiveCinemaFrameRenderer? = nil,
+         hud: LiveHUDFrameRenderer? = nil) {
         self.grader = grader
         self.light = light
+        self.cinema = cinema
         self.hud = hud
     }
 
@@ -947,10 +952,14 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
     /// LIGHTVID1114: frames that took the Light effect, and frames that should have and did not.
     var lightCounts: (lit: Int, unlit: Int)? { light == nil ? nil : lock.withLock { (lit, unlit) } }
 
+    /// CINEMA1122: frames that took the cinema techniques, and frames that should have and did not (the take is not cut).
+    var cinemaAverageMilliseconds: Double? { cinema?.averageMilliseconds }   // CINEMAFPS1122
+    var cinemaCounts: (drawn: Int, undrawn: Int)? { cinema == nil ? nil : lock.withLock { (cinemaDrawn, cinemaUndrawn) } }
+
     /// The frame with the look and the Light effect; a stage that cannot be drawn is skipped and counted.
     func grade(_ sample: CMSampleBuffer) -> CMSampleBuffer {
         guard let source = CMSampleBufferGetImageBuffer(sample) else {
-            lock.withLock { missed += grader == nil ? 0 : 1; unlit += light == nil ? 0 : 1 }
+            lock.withLock { missed += grader == nil ? 0 : 1; unlit += light == nil ? 0 : 1; cinemaUndrawn += cinema == nil ? 0 : 1 }
             return sample
         }
         var current = source
@@ -977,6 +986,20 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
                 }
             } else {
                 lock.withLock { unlit += 1 }
+            }
+        }
+        if let cinema {
+            // CINEMA1122: after the look and the light effect, before the HUD; a frame it cannot draw goes on as it is.
+            if let destination = makeBuffer(like: current) {
+                propagate(from: source, to: destination)
+                if cinema.render(source: current, destination: destination) {
+                    current = destination
+                    lock.withLock { cinemaDrawn += 1 }
+                } else {
+                    lock.withLock { cinemaUndrawn += 1 }
+                }
+            } else {
+                lock.withLock { cinemaUndrawn += 1 }
             }
         }
         if let hud {

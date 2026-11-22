@@ -56,6 +56,11 @@ extension CameraCaptureController {
         CameraDiagnostics.shared.record("cinema_effect_changed", fields: value.diagnosticFields.merging(
             ["camera_mode": settings.mode.rawValue]) { current, _ in current })
         renderLightPanelStill()
+        // A Video take with cinema techniques is written from the data output, like a live-graded one.
+        if settings.mode == .video {
+            if settings.liveLUTRecording != liveLUTRecordingWanted(settings) { applySettings(settings) }
+            refreshPreviewFrameDeliveryAfterControlChange()
+        }
     }
 
     /// Light is offered for stills (never RAW: no processed still is made) and, LIGHTVID1114, for a plain Video take.
@@ -84,7 +89,8 @@ extension CameraCaptureController {
 
     /// LIGHTVID1114: the effect a Video take started now draws on its frames; nil when off or not eligible.
     func activeVideoLightEffect(_ settings: ShotGuideCaptureSettings) -> CameraLightEffect? {
-        videoLightEligible(settings) ? photoLightEffect.activeEffect : nil
+        // CINEMA1122: the cinema techniques ride the same eligibility (plain Video up to 30 fps, no ProRes, no Horizon Lock).
+        videoLightEligible(settings) ? photoLightAndCinemaEffect : nil
     }
 
     /// The effect a still taken now carries; nil when off, in a video mode, or for RAW.
@@ -272,7 +278,7 @@ extension CameraCaptureController {
         guard !lightPanelRendering else { return }
         lightPanelRendering = true
         let revision = lightPanelRenderRevision
-        let effect = settings.mode.isPhotoMode ? photoLightAndCinemaEffect : photoLightEffect.activeEffect   // CINEMA1122
+        let effect = photoLightAndCinemaEffect   // CINEMA1122
         Task { [weak self] in
             let image = await Task.detached(priority: .userInitiated) {
                 Self.drawLightPanelStill(source, effect: effect)

@@ -1,6 +1,7 @@
 import CameraLUTRender
 import CameraMediaProcessing
 import CameraQualityRender
+import CoreImage
 import CoreVideo
 import Foundation
 import Metal
@@ -320,5 +321,81 @@ final class LiveLightTrailRenderer: @unchecked Sendable {
             CVPixelBufferGetWidthOfPlane(buffer, plane), CVPixelBufferGetHeightOfPlane(buffer, plane), plane, &holder
         ) == kCVReturnSuccess, let holder, let texture = CVMetalTextureGetTexture(holder) else { return nil }
         return (texture, holder)
+    }
+}
+
+/// CINEMA1122: draws the cinema techniques on a take's frames on their way to the writer. The frame is turned upright
+/// first (a streak is sideways and a diopter's angle is measured on the picture as watched, not on the sensor raster),
+/// run through one `CameraCinemaProcessor` (it keeps the earlier frames step printing and shutter angle need), and
+/// turned back. The device's thermal state sets the load every frame: `serious` drops the time effects and caps the
+/// blurs, `critical` leaves colour only. A frame that cannot be drawn is written as it came, so the file is never cut.
+final class LiveCinemaFrameRenderer: @unchecked Sendable {
+    private let stack: CameraCinemaStack
+    private let turnDegrees: Double
+    private let processor = CameraCinemaProcessor(temporal: true)
+    private let thermalState: @Sendable () -> ProcessInfo.ThermalState
+
+    /// nil when the stack draws nothing or there is no Metal device. `displayRotationDegrees` is the clockwise turn a
+    /// player applies to the frame (the writer's track transform), as `LiveLightTrailRenderer` takes it.
+    init?(stack: CameraCinemaStack, displayRotationDegrees: Double,
+          thermalState: @escaping @Sendable () -> ProcessInfo.ThermalState = { ProcessInfo.processInfo.thermalState }) {
+        var normalized = stack.normalized
+        // A take keeps its frame size: the scope crop is not drawn (the guide is).
+        if normalized.anamorphic.scope == .crop { normalized.anamorphic.scope = .off }
+        guard !normalized.isEmpty, processor.isAvailable else { return nil }
+        self.stack = normalized
+        let turn = displayRotationDegrees.isFinite ? displayRotationDegrees : 0
+        turnDegrees = (turn.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+        self.thermalState = thermalState
+    }
+
+    /// What the last frame did (for the take's diagnostics).
+    var lastReport: CameraCinemaReport { processor.lastReport }
+
+    /// CINEMAFPS1122: a 12 MP frame took ~170 ms on iPhone 11 Pro (log: 56 of 300 frames drawn, FrameWasLate ~25/s).
+    /// The techniques run on a copy whose long edge is at most this; the result is scaled back to the take's size.
+    static let workingLongEdge: CGFloat = 1440
+    private let timing = NSLock()
+    private var millisecondsTotal = 0.0
+    private var framesTimed = 0
+
+    /// Mean time `render` took per frame this take (for the take's diagnostics); nil before the first frame.
+    var averageMilliseconds: Double? { timing.withLock { framesTimed == 0 ? nil : millisecondsTotal / Double(framesTimed) } }
+
+    /// Draws `source` into `destination` (same size and format). False when nothing was drawn: the caller keeps the frame.
+    func render(source: CVPixelBuffer, destination: CVPixelBuffer) -> Bool {
+        let started = DispatchTime.now().uptimeNanoseconds
+        defer {
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+            timing.withLock { millisecondsTotal += elapsed; framesTimed += 1 }
+        }
+        processor.load = CameraCinemaLoad(thermalState: thermalState())
+        let raster = CIImage(cvPixelBuffer: source)
+        var upright = raster
+        if turnDegrees != 0 {
+            upright = raster.transformed(by: CGAffineTransform(rotationAngle: -turnDegrees * .pi / 180))
+            upright = upright.transformed(by: CGAffineTransform(translationX: -upright.extent.minX, y: -upright.extent.minY))
+        }
+        let fullSize = upright.extent.size
+        var working = upright
+        var upscale: CGAffineTransform?
+        let longEdge = max(fullSize.width, fullSize.height)
+        if longEdge > Self.workingLongEdge {
+            let ratio = Self.workingLongEdge / longEdge
+            let width = max(2, (fullSize.width * ratio).rounded()), height = max(2, (fullSize.height * ratio).rounded())
+            working = upright.transformed(by: CGAffineTransform(scaleX: width / fullSize.width, y: height / fullSize.height))
+            upscale = CGAffineTransform(scaleX: fullSize.width / width, y: fullSize.height / height)
+        }
+        var drawn = processor.process(working, canvas: working.extent, stack: stack)
+        guard !processor.lastReport.steps.isEmpty, processor.lastReport.skipped == nil else { return false }
+        if let upscale { drawn = drawn.samplingLinear().transformed(by: upscale) }
+        var output = drawn
+        if turnDegrees != 0 {
+            output = drawn.transformed(by: CGAffineTransform(rotationAngle: turnDegrees * .pi / 180))
+            output = output.transformed(by: CGAffineTransform(translationX: -output.extent.minX, y: -output.extent.minY))
+        }
+        guard let space = raster.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) else { return false }
+        CameraGPUResources.context(.realtime).render(output, to: destination, bounds: raster.extent, colorSpace: space)
+        return true
     }
 }

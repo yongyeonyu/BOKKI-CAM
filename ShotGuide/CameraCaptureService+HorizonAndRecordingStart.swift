@@ -1484,6 +1484,10 @@ extension CameraCaptureService {
             let lightRenderer = requested.videoCodec == .proRes422 ? nil : liveLightEffect.flatMap {
                 LiveLightTrailRenderer(effect: $0, displayRotationDegrees: Double(effectiveCaptureRotationAngle()))
             }
+            // CINEMA1122: the cinema techniques ride the same frames, after the look and the light effect.
+            let cinemaRenderer = requested.videoCodec == .proRes422 ? nil : liveLightEffect?.cinemaStack.flatMap {
+                LiveCinemaFrameRenderer(stack: $0, displayRotationDegrees: Double(effectiveCaptureRotationAngle()))
+            }
             // OISAU1014A: this helper already removes the data connection's
             // applied rotation. Subtracting again rotates portrait samples twice.
             let remainingAngle = effectiveCaptureRotationAngle()
@@ -1568,8 +1572,8 @@ extension CameraCaptureService {
                     canvasForFrame: { [recorder] in recorder.finalCanvas(for: $0) },
                     hostSeconds: { CMSyncConvertTime($0, from: sourceClock, to: CMClockGetHostTimeClock()).seconds })
             } : nil
-            if liveGrader != nil || lightRenderer != nil || hudRenderer != nil {
-                let frameGrader = LiveLUTFrameGrader(grader: liveGrader, light: lightRenderer, hud: hudRenderer)
+            if liveGrader != nil || lightRenderer != nil || cinemaRenderer != nil || hudRenderer != nil {
+                let frameGrader = LiveLUTFrameGrader(grader: liveGrader, light: lightRenderer, cinema: cinemaRenderer, hud: hudRenderer)
                 liveLUTFrameGrader = frameGrader
                 videoDataMultiplexer.setLiveGrader(frameGrader)
                 horizonLiveLUTActive = liveGrader != nil
@@ -1582,6 +1586,14 @@ extension CameraCaptureService {
                 fields["rotation"] = String(Int(effectiveCaptureRotationAngle()))
                 fields["with_look"] = String(liveGrader != nil)
                 CameraDiagnostics.shared.record("light_video_take_started", fields: fields)
+            }
+            if let stack = liveLightEffect?.cinemaStack {
+                var fields = stack.diagnosticFields
+                fields["drawn"] = String(cinemaRenderer != nil)
+                fields["width"] = String(format.width)
+                fields["height"] = String(format.height)
+                fields["rotation"] = String(Int(effectiveCaptureRotationAngle()))
+                CameraDiagnostics.shared.record("cinema_video_take_started", fields: fields)
             }
             if liveHUDState != nil {
                 CameraDiagnostics.shared.record("hud_video_take_started", fields: [

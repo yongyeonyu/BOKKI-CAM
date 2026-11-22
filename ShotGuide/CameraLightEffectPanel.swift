@@ -68,7 +68,7 @@ struct CameraLightEffectPanel: View {
                                    set: { amount in update { $0.starlight.intensity = amount } }),
                     range: 0...1, step: 0.05)
             }
-            if camera.settings.mode.isPhotoMode { cinemaSection }   // CINEMA1122
+            if camera.lightEffectAvailable { cinemaSection }   // CINEMA1122
             }
             }
             .frame(maxHeight: 300)
@@ -98,9 +98,9 @@ struct CameraLightEffectPanel: View {
         camera.setPhotoCinema(value)
     }
 
-    /// The stack's strengths for the five techniques a still can draw, each with its one discrete choice where the
-    /// technique has one (the filter grade, the stock). Step Printing and Shutter Angle need earlier frames, so they are
-    /// not offered on a still; the presets that include them keep their values for takes.
+    /// The stack's strengths, each with its one discrete choice where the technique has one (the filter grade, the
+    /// stock, the shutter angle). Step Printing and Shutter Angle need earlier frames, so they are offered in Video only;
+    /// the presets that include them keep their values for stills.
     private var cinemaSection: some View {
         VStack(spacing: 12) {
             Text(verbatim: "Cinema Techniques")
@@ -156,6 +156,20 @@ struct CameraLightEffectPanel: View {
                       set: { v in updateCinema { $0.print.bleachBypass = v } })
             cinemaRow("Split Diopter", id: "diopter", value: cinema.splitDiopter.intensity,
                       set: { v in updateCinema { $0.splitDiopter.intensity = v } })
+            if camera.settings.mode == .video {
+                cinemaRow("Step Printing", id: "step", value: cinema.stepPrinting.intensity,
+                          set: { v in updateCinema { $0.stepPrinting.intensity = v } })
+                cinemaRow("Shutter Angle", id: "shutter", value: cinema.shutterAngle.intensity,
+                          set: { v in updateCinema { $0.shutterAngle.intensity = v } })
+                if !cinema.shutterAngle.isEmpty {
+                    Picker("Angle", selection: Binding(get: { cinema.shutterAngle.angle },
+                                                       set: { a in updateCinema { $0.shutterAngle.angle = a } })) {
+                        ForEach(CameraShutterAngle.Angle.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("shotguide.cinema.shutter.angle")
+                }
+            }
         }
         .accessibilityIdentifier("shotguide.cinema.section")
     }

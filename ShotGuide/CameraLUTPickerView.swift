@@ -131,6 +131,9 @@ struct CameraLUTPickerView: View {
                                             Text(displayName(for: item))
                                                 .font(.body.weight(.semibold))
                                                 .foregroundStyle(.primary)
+                                                // ROWTWOLINE1122 (user): the name stays on one line beside its icons.
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.7)
                                             // LUTPIXEL1111 (user): on iPhone 18 Pro, a look whose formula runs per pixel live.
                                             if LiveLUTPolicy.gradesPerPixel(item) {
                                                 Image(systemName: "cpu")
@@ -175,6 +178,8 @@ struct CameraLUTPickerView: View {
                                                  + (profile.focus == CalibrationFocus.skin.rawValue ? " · Skin" : ""))
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.6)
                                         }
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -353,6 +358,12 @@ struct CameraLUTPickerView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // LIGHTCHECK1122 (user): the same yellow check as a selected look when a Light effect is on.
+                if entry.available && (entry.mode != .off || entry.cinemaOn) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.yellow)
+                        .accessibilityHidden(true)
+                }
                 Image(systemName: "chevron.right")
                     .foregroundStyle(.secondary)
             }
