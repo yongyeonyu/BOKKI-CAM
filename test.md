@@ -10,8 +10,8 @@
 
 ## 1. 현재 상태 (2026-11-23)
 
-- main: `0b818a3` RELREVIEW1123 2차 리뷰 수정, `38ffd89` 결제 화면 Privacy 링크·CINEMACOLOR1123, `b1a7cb6` RELFIX1123·INTRING1123·VOICESYNC1123·NIGHT1123·MPMEM1123·RELREVIEW1123(아래 3-0), `f454865` Build 146. 작업 트리 깨끗.
-- TestFlight: 1.0.3 **빌드 146**(`b1a7cb6` 기준, 기록 커밋 `f454865`) 업로드, Delivery `8ea5a0c4-24f1-4e1e-a05c-ab1cb8e2bc23`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/validation/TF146/verification.json`). 테스터 화면 노출은 미확인. 1.0.3 심사에 연결된 빌드는 11/16 기록상 131.
+- main: `b3d8ac5` 액션 아이템 표, `0b818a3` RELREVIEW1123 2차 리뷰 수정, `38ffd89` 결제 화면 Privacy 링크·CINEMACOLOR1123, `b1a7cb6` RELFIX1123·INTRING1123·VOICESYNC1123·NIGHT1123·MPMEM1123·RELREVIEW1123(아래 3-0), `f454865` Build 146. 작업 트리 깨끗.
+- TestFlight: 1.0.3 **빌드 147**(`b3d8ac5` 기준, 146 이후의 결제 화면 Privacy 링크·CINEMACOLOR1123·RELREVIEW1123 2차 수정 포함) 업로드, Delivery `4bfeabd8-e16c-4b3c-9360-54e920bad18f`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/validation/TF147/verification.json`). 테스터 화면 노출은 미확인. 1.0.3 심사에 연결된 빌드는 11/16 기록상 131.
 - 기기: [11] 연결(11/23 수정 빌드 Debug 설치). [18]은 11/23 오전부터 사용자가 회사로 가져감 — [18] 전용 확인은 돌아온 뒤.
 - 단위 테스트(기기 전체, `Scripts/run_device_unit_tests.sh <UDID>`): 11/23 밤샘 [11] 962/0(건너뜀 42), [18] 962/0(건너뜀 36) — 그 뒤 RELREVIEW1123 수정분은 기기 단위 테스트 미실행.
 - 호스트(11/23): ShotGuideCameraKit 실패 0, CameraLUTKit 297/0(건너뜀 22)+3/0, CameraContracts 156/0+42, CameraOverlayKit 19/0+47. CameraQualityKit 164/0(건너뜀 5). RELREVIEW1123 2차 수정 뒤 ShotGuideCameraKit·CameraQualityKit 실패 0, 앱 Debug 빌드 성공(기기 설치·실행 안 함).
