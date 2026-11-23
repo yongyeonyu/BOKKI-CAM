@@ -385,24 +385,9 @@ extension CameraControlsView {
     }
 
     var exposureStatus: some View {
-        ExposureStatusControl(
-            title: settings.exposureControlMode == .manual
-                ? "ISO \(Int(settings.manualISO.rounded()))"
-                : "\(cameraUIString("camera.status.ev")) \(exposureText)",
-            accessibilityValue: "\(cameraUIString("camera.accessibility.exposureValue")) \(exposureText)",
-            binding: exposureBinding,
-            resetAction: { settings.exposureBias = 0; notifySettingsChanged() },
-            supportsManual: capability.supportsManualExposure,
-            mode: Binding(get: { settings.exposureControlMode },
-                          set: { settings.exposureControlMode = $0; notifySettingsChanged() }),
-            isoBinding: manualISOBinding,
-            isoRange: manualISORange,
-            isoReset: {
-                settings.manualISO = min(max(100, capability.minimumISO), capability.maximumISO)
-                notifySettingsChanged()
-            },
-            rotationDegrees: contentRotationDegrees
-        )
+        ExposureStatusHost(
+            settings: $settings, capability: capability,
+            rotationDegrees: contentRotationDegrees, notify: notifySettingsChanged)
     }
 
     private func dualResolution(for side: DualCaptureCameraSide) -> CaptureVideoResolution {
@@ -488,265 +473,281 @@ extension CameraControlsView {
         candidate.zoomFactor = target.minimumZoomFactor
     }
 
-    private var topActionCapsule: some View {
-        // Keep the same top-bar slots across modes. Cinematic uses the inactive
-        // Live Photo slot for aperture, so adding it does not crowd other controls.
-        return EvenlySpacedFittingRow {
-            // EXPICN1031: exposure first, with LUT, focus and white balance to its right.
-            exposureStatus
+    // STACKFIX1123: this row used to be one closure of ~25 controls. Debug builds give such a closure one
+    // enormous stack frame (every control's closures copy the whole view value), and entering Video, which
+    // has the most controls, overflowed the main thread's stack (`___chkstk_darwin`, builds 143 and 145).
+    // Four smaller groups run one after another, so their frames are never alive together.
+    @ViewBuilder private var topSlotsA: some View {
+        // EXPICN1031: exposure first, with LUT, focus and white balance to its right.
+        exposureStatus
 
-            // EXPSHT1031: shutter speed is its own control. A speed switches exposure to
-            // Manual (the ISO stays in the exposure popover); Auto returns to automatic.
-            if capability.supportsManualExposure {
-                CameraTopSelectionMenu(
-                    title: "Shutter",
-                    selected: settings.exposureControlMode == .manual ? settings.manualExposureDurationSeconds : 0,
-                    options: [0] + availableShutterDurations,
-                    optionTitle: shutterTitle,
-                    onSelect: { duration in
-                        if duration > 0 {
-                            settings.manualExposureDurationSeconds = duration
-                            settings.exposureControlMode = .manual
-                        } else {
-                            settings.exposureControlMode = .automatic
-                        }
-                        notifySettingsChanged()
-                    }
-                ) {
-                    Image(systemName: "camera.shutter.button")
-                        .foregroundStyle(settings.exposureControlMode == .manual ? .yellow : .white)
-                        .rotationEffect(.degrees(contentRotationDegrees))
-                }
-                .accessibilityLabel("Shutter")
-                .accessibilityIdentifier("shotguide.camera.exposure.shutter")
-                .accessibilityValue(settings.exposureControlMode == .manual
-                    ? shutterTitle(settings.manualExposureDurationSeconds) : shutterTitle(0))
-            }
-
-            // 7. LUT / color filter (hidden in action mode)
-            if showsLUTButton {
-                Button(action: onLUT) {
-                    LUTRGBIcon(isActive: lutIsActive, tint: lutIconColors, flag: lutIconFlag,
-                               isRAW: mode.isPhotoMode && settings.photoCodec == .raw)
-                        .rotationEffect(.degrees(contentRotationDegrees))
-                }
-                .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
-                .accessibilityIdentifier("shotguide.camera.lut")
-            }
-
-            // 7b. Focus — CINFOC1031: in Cinematic the menu holds the Cinematic focus behavior
-            // (Auto / Tracking / Fixed), which used to sit in the settings panel.
-            if mode == .cinematic {
-                CameraTopSelectionMenu(
-                    title: "Focus",
-                    selected: settings.cinematicFocusBehavior,
-                    options: CaptureCinematicFocusBehavior.allCases,
-                    optionTitle: cinematicFocusTitle,
-                    onSelect: { behavior in
-                        settings.cinematicFocusBehavior = behavior
-                        notifySettingsChanged()
-                    }
-                ) {
-                    Image(systemName: settings.cinematicFocusBehavior == .tracking ? "scope"
-                        : settings.cinematicFocusBehavior == .fixed ? "camera.metering.spot" : "viewfinder")
-                        .foregroundStyle(settings.cinematicFocusBehavior == .automatic ? .white : .yellow)
-                        .rotationEffect(.degrees(contentRotationDegrees))
-                }
-                .accessibilityLabel("Focus")
-                .accessibilityIdentifier("shotguide.camera.focus")
-                .accessibilityValue(cinematicFocusTitle(settings.cinematicFocusBehavior))
-            } else {
+        // EXPSHT1031: shutter speed is its own control. A speed switches exposure to
+        // Manual (the ISO stays in the exposure popover); Auto returns to automatic.
+        if capability.supportsManualExposure {
             CameraTopSelectionMenu(
-                title: "Focus",
-                selected: settings.focusControlMode,
-                options: CaptureFocusControlMode.allCases,
-                optionTitle: { $0 == .automatic ? cameraUIString("camera.value.automatic") : cameraUIString("camera.value.manual") },
-                onSelect: { choice in
-                    settings.focusControlMode = choice
+                title: "Shutter",
+                selected: settings.exposureControlMode == .manual ? settings.manualExposureDurationSeconds : 0,
+                options: [0] + availableShutterDurations,
+                optionTitle: shutterTitle,
+                onSelect: { duration in
+                    if duration > 0 {
+                        settings.manualExposureDurationSeconds = duration
+                        settings.exposureControlMode = .manual
+                    } else {
+                        settings.exposureControlMode = .automatic
+                    }
                     notifySettingsChanged()
                 }
             ) {
-                Image(systemName: settings.focusControlMode == .manual ? "camera.metering.spot" : "viewfinder")
-                    .foregroundStyle(settings.focusControlMode == .manual ? .yellow : .white)
+                Image(systemName: "camera.shutter.button")
+                    .foregroundStyle(settings.exposureControlMode == .manual ? .yellow : .white)
+                    .rotationEffect(.degrees(contentRotationDegrees))
+            }
+            .accessibilityLabel("Shutter")
+            .accessibilityIdentifier("shotguide.camera.exposure.shutter")
+            .accessibilityValue(settings.exposureControlMode == .manual
+                ? shutterTitle(settings.manualExposureDurationSeconds) : shutterTitle(0))
+        }
+
+        // 7. LUT / color filter (hidden in action mode)
+        if showsLUTButton {
+            Button(action: onLUT) {
+                LUTRGBIcon(isActive: lutIsActive, tint: lutIconColors, flag: lutIconFlag,
+                           isRAW: mode.isPhotoMode && settings.photoCodec == .raw)
+                    .rotationEffect(.degrees(contentRotationDegrees))
+            }
+            .accessibilityLabel(cameraUIString("camera.accessibility.colorFilter"))
+            .accessibilityIdentifier("shotguide.camera.lut")
+        }
+
+        // 7b. Focus — CINFOC1031: in Cinematic the menu holds the Cinematic focus behavior
+        // (Auto / Tracking / Fixed), which used to sit in the settings panel.
+        if mode == .cinematic {
+            CameraTopSelectionMenu(
+                title: "Focus",
+                selected: settings.cinematicFocusBehavior,
+                options: CaptureCinematicFocusBehavior.allCases,
+                optionTitle: cinematicFocusTitle,
+                onSelect: { behavior in
+                    settings.cinematicFocusBehavior = behavior
+                    notifySettingsChanged()
+                }
+            ) {
+                Image(systemName: settings.cinematicFocusBehavior == .tracking ? "scope"
+                    : settings.cinematicFocusBehavior == .fixed ? "camera.metering.spot" : "viewfinder")
+                    .foregroundStyle(settings.cinematicFocusBehavior == .automatic ? .white : .yellow)
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
             .accessibilityLabel("Focus")
             .accessibilityIdentifier("shotguide.camera.focus")
-            .bokkiControlStatus(focusStatus,
-                                value: settings.focusControlMode == .manual ? "manual" : "automatic")
-            }
-
-            // 7c. White balance
-            CameraTopSelectionMenu(
-                title: "White Balance",
-                selected: settings.whiteBalanceControlMode,
-                options: CaptureWhiteBalanceControlMode.allCases,
-                optionTitle: whiteBalanceModeTitle,
-                onSelect: { choice in
-                    settings.whiteBalanceControlMode = choice
-                    notifySettingsChanged()
-                }
-            ) {
-                Image(systemName: "circle.lefthalf.filled")
-                    .foregroundStyle(settings.whiteBalanceControlMode != .automatic ? .yellow : .white)
-                    .rotationEffect(.degrees(contentRotationDegrees))
-            }
-            .accessibilityLabel("White Balance")
-            .accessibilityIdentifier("shotguide.camera.whiteBalance")
-            .bokkiControlStatus(whiteBalanceStatus, value: whiteBalanceModeTitle(settings.whiteBalanceControlMode))
-
-            // 1. Flash / torch
-            Button(action: cycleLightMode) {
-                // FLASHICON1108 (user set "On" but the shot was Auto): Auto and On drew the same bolt.
-                Image(systemName: !lightEnabled ? "bolt.slash"
-                    : (!mode.requiresVideoRecording && settings.flashMode == .auto) ? "bolt.badge.automatic.fill" : "bolt.fill")
-                    .rotationEffect(.degrees(contentRotationDegrees))
-            }
-            .accessibilityLabel(lightAccessibilityLabel)
-            .accessibilityIdentifier("shotguide.camera.flash")
-            .bokkiControlStatus(lightStatus)
-
-            // 2. Aperture (Cinematic = hardware simulated aperture; other modes =
-            // APRALL2801 software depth-of-field) + Live Photo where supported.
-            if apertureControlSupported {
-                aperturePopoverButton
-            }
-            if mode != .cinematic {
-                Button {
-                    settings.livePhotoEnabled.toggle()
-                    if settings.livePhotoEnabled, mode.isPhotoMode, settings.horizonLockMode.isEnabled {
-                        settings.horizonLockMode = .off
-                    }
-                    // NATRAW1121: a Live Photo is Apple's processed still, so Natural turns off with it.
-                    if settings.livePhotoEnabled { settings.naturalPhotoChoice = false }
-                    notifySettingsChanged()
-                } label: {
-                    Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
-                        .rotationEffect(.degrees(contentRotationDegrees))
-                }
-                .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
-                .accessibilityIdentifier("shotguide.camera.livePhoto")
-                .bokkiControlStatus(livePhotoStatus)
-            }
-
-            // 3. Timer
-            CameraTopSelectionMenu(
-                title: cameraUIString("camera.control.timer"),
-                selected: Int(settings.timerDuration),
-                options: [0, 3, 10],
-                optionTitle: { seconds in
-                    seconds == 0 ? cameraUIString("camera.value.off")
-                        : "\(seconds)\(cameraUIString("camera.value.seconds"))"
-                },
-                onSelect: { seconds in
-                    settings.timerDuration = TimeInterval(seconds)
-                    notifySettingsChanged()
-                }
-            ) {
-                Image(systemName: "timer")
-                    .foregroundStyle(settings.timerDuration > 0 ? .yellow : .white)
-                    .rotationEffect(.degrees(contentRotationDegrees))
-            }
-            .accessibilityLabel(cameraUIString("camera.control.timer"))
-            .accessibilityIdentifier("shotguide.camera.timer")
-            .bokkiControlStatus(timerStatus, value: settings.timerDuration == 0
-                ? cameraUIString("camera.value.off")
-                : "\(Int(settings.timerDuration))\(cameraUIString("camera.value.seconds"))")
-
-            // 4. Horizon Lock
-            Button {
-                settings.horizonLockMode = settings.horizonLockMode.isEnabled ? .off : .lock360
-                // PHHZLV2801: a Live Photo still cannot be levelled (its paired
-                // movie would no longer match), so photo Horizon Lock turns it off.
-                if settings.horizonLockMode.isEnabled, mode.isPhotoMode { settings.livePhotoEnabled = false }
-                // EXCL1031: Action stabilization and Horizon Lock cannot run together; the one just
-                // chosen wins and the other is switched off with a notice.
-                if settings.horizonLockMode.isEnabled, settings.effectiveVideoStabilizationIntent == .action {
-                    settings.videoStabilizationChoice = VideoStabilizationIntent.on.persistedChoice
-                    CameraUserNotice.post("Action mode turned off for Horizon Lock")
-                }
+            .accessibilityValue(cinematicFocusTitle(settings.cinematicFocusBehavior))
+        } else {
+        CameraTopSelectionMenu(
+            title: "Focus",
+            selected: settings.focusControlMode,
+            options: CaptureFocusControlMode.allCases,
+            optionTitle: { $0 == .automatic ? cameraUIString("camera.value.automatic") : cameraUIString("camera.value.manual") },
+            onSelect: { choice in
+                settings.focusControlMode = choice
                 notifySettingsChanged()
-            } label: {
-                Image(systemName: settings.horizonLockMode.isEnabled ? "level.fill" : "level")
-                    .foregroundStyle(settings.horizonLockMode.isEnabled ? .yellow : .white)
-                    .rotationEffect(.degrees(contentRotationDegrees))
             }
-            .accessibilityLabel("Horizon Lock")
-            .accessibilityIdentifier("shotguide.camera.horizonLock")
-            .bokkiControlStatus(horizonLockStatus,
-                                value: settings.horizonLockMode.isEnabled ? "on" : "off")
+        ) {
+            Image(systemName: settings.focusControlMode == .manual ? "camera.metering.spot" : "viewfinder")
+                .foregroundStyle(settings.focusControlMode == .manual ? .yellow : .white)
+                .rotationEffect(.degrees(contentRotationDegrees))
+        }
+        .accessibilityLabel("Focus")
+        .accessibilityIdentifier("shotguide.camera.focus")
+        .bokkiControlStatus(focusStatus,
+                            value: settings.focusControlMode == .manual ? "manual" : "automatic")
+        }
 
-            // 4b. ACTMODE1024: Off → On → Action → Off in one control. The row
-            // has no room for a second child, so Action is the third state.
+        // 7c. White balance
+        CameraTopSelectionMenu(
+            title: "White Balance",
+            selected: settings.whiteBalanceControlMode,
+            options: CaptureWhiteBalanceControlMode.allCases,
+            optionTitle: whiteBalanceModeTitle,
+            onSelect: { choice in
+                settings.whiteBalanceControlMode = choice
+                notifySettingsChanged()
+            }
+        ) {
+            Image(systemName: "circle.lefthalf.filled")
+                .foregroundStyle(settings.whiteBalanceControlMode != .automatic ? .yellow : .white)
+                .rotationEffect(.degrees(contentRotationDegrees))
+        }
+        .accessibilityLabel("White Balance")
+        .accessibilityIdentifier("shotguide.camera.whiteBalance")
+        .bokkiControlStatus(whiteBalanceStatus, value: whiteBalanceModeTitle(settings.whiteBalanceControlMode))
+    }
+
+    @ViewBuilder private var topSlotsB: some View {
+        // 1. Flash / torch
+        Button(action: cycleLightMode) {
+            // FLASHICON1108 (user set "On" but the shot was Auto): Auto and On drew the same bolt.
+            Image(systemName: !lightEnabled ? "bolt.slash"
+                : (!mode.requiresVideoRecording && settings.flashMode == .auto) ? "bolt.badge.automatic.fill" : "bolt.fill")
+                .rotationEffect(.degrees(contentRotationDegrees))
+        }
+        .accessibilityLabel(lightAccessibilityLabel)
+        .accessibilityIdentifier("shotguide.camera.flash")
+        .bokkiControlStatus(lightStatus)
+
+        // 2. Aperture (Cinematic = hardware simulated aperture; other modes =
+        // APRALL2801 software depth-of-field) + Live Photo where supported.
+        if apertureControlSupported {
+            aperturePopoverButton
+        }
+        if mode != .cinematic {
             Button {
-                settings.videoStabilizationChoice =
-                    settings.effectiveVideoStabilizationIntent.next.persistedChoice
-                if settings.effectiveVideoStabilizationIntent == .action, settings.horizonLockMode.isEnabled {
+                settings.livePhotoEnabled.toggle()
+                if settings.livePhotoEnabled, mode.isPhotoMode, settings.horizonLockMode.isEnabled {
                     settings.horizonLockMode = .off
-                    CameraUserNotice.post("Horizon Lock turned off for Action mode")
                 }
+                // NATRAW1121: a Live Photo is Apple's processed still, so Natural turns off with it.
+                if settings.livePhotoEnabled { settings.naturalPhotoChoice = false }
                 notifySettingsChanged()
             } label: {
-                Image(systemName: stabilizationSymbol)
-                    .foregroundStyle(stabilizationTint)
+                Image(systemName: settings.livePhotoEnabled ? "livephoto" : "livephoto.slash")
                     .rotationEffect(.degrees(contentRotationDegrees))
             }
-            .accessibilityLabel("Stabilization")
-            .accessibilityIdentifier("shotguide.camera.stabilization")
-            .bokkiControlStatus(stabilizationStatus, value: stabilizationAccessibilityValue)
+            .accessibilityLabel(settings.livePhotoEnabled ? cameraUIString("camera.livePhoto.on") : cameraUIString("camera.livePhoto.off"))
+            .accessibilityIdentifier("shotguide.camera.livePhoto")
+            .bokkiControlStatus(livePhotoStatus)
+        }
 
-            // 5. Depth monitor (LiDAR / TrueDepth readback) — DPTMON1018A
-            Button {
-                settings.depthMonitorEnabled.toggle()
+        // 3. Timer
+        CameraTopSelectionMenu(
+            title: cameraUIString("camera.control.timer"),
+            selected: Int(settings.timerDuration),
+            options: [0, 3, 10],
+            optionTitle: { seconds in
+                seconds == 0 ? cameraUIString("camera.value.off")
+                    : "\(seconds)\(cameraUIString("camera.value.seconds"))"
+            },
+            onSelect: { seconds in
+                settings.timerDuration = TimeInterval(seconds)
                 notifySettingsChanged()
-            } label: {
-                Image(systemName: depthMonitorActive ? "cube.transparent.fill" : "cube.transparent")
-                    .foregroundStyle(depthMonitorActive ? .yellow : .white)
-                    .rotationEffect(.degrees(contentRotationDegrees))
             }
-            .accessibilityLabel("Depth monitor")
-            .accessibilityIdentifier("shotguide.camera.depthMonitor")
-            // LIDAR1025: read back what is running, not what is stored.
-            .bokkiControlStatus(depthMonitorStatus, value: depthMonitorActive ? "on" : "off")
+        ) {
+            Image(systemName: "timer")
+                .foregroundStyle(settings.timerDuration > 0 ? .yellow : .white)
+                .rotationEffect(.degrees(contentRotationDegrees))
+        }
+        .accessibilityLabel(cameraUIString("camera.control.timer"))
+        .accessibilityIdentifier("shotguide.camera.timer")
+        .bokkiControlStatus(timerStatus, value: settings.timerDuration == 0
+            ? cameraUIString("camera.value.off")
+            : "\(Int(settings.timerDuration))\(cameraUIString("camera.value.seconds"))")
+    }
 
-            // ACTMODE1024: stabilization occupies the slot EISON1015A had freed,
-            // so EvenlySpacedFittingRow still distributes the same child count.
-            // 6. MICROUTE1026C: the microphone route is a real choice now — Auto,
-            // Front, Rear, System, AirPods, AUX — instead of an Auto/All toggle.
-            // Auto follows the stated priority: AirPods, external microphone,
-            // the built-in source on the camera's side, then the system default.
-            CameraTopSelectionMenu(
-                title: "Microphone",
-                selected: settings.effectiveMicrophoneMode,
-                options: CaptureMicrophoneMode.selectable,
-                optionTitle: { $0.title },
-                onSelect: { choice in
-                    settings.microphoneMode = choice
-                    notifySettingsChanged()
-                },
-                // VOICEOFF1108 (user): Voice Clear runs only with a chosen microphone; this turns it off there too.
-                footer: AnyView(
-                    Toggle("Voice Clear", isOn: Binding(
-                        get: { settings.voiceClearEnabled },
-                        set: { settings.voiceClearEnabled = $0; notifySettingsChanged() }
-                    ))
-                    .disabled(settings.effectiveMicrophoneMode == .auto || isRecording)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .accessibilityIdentifier("shotguide.camera.voiceClear")
-                )
-            ) {
-                Image(systemName: microphoneSymbol)
-                    .foregroundStyle(settings.effectiveMicrophoneMode == .auto ? .white : .yellow)
-                    .rotationEffect(.degrees(contentRotationDegrees))
+    @ViewBuilder private var topSlotsC: some View {
+        // 4. Horizon Lock
+        Button {
+            settings.horizonLockMode = settings.horizonLockMode.isEnabled ? .off : .lock360
+            // PHHZLV2801: a Live Photo still cannot be levelled (its paired
+            // movie would no longer match), so photo Horizon Lock turns it off.
+            if settings.horizonLockMode.isEnabled, mode.isPhotoMode { settings.livePhotoEnabled = false }
+            // EXCL1031: Action stabilization and Horizon Lock cannot run together; the one just
+            // chosen wins and the other is switched off with a notice.
+            if settings.horizonLockMode.isEnabled, settings.effectiveVideoStabilizationIntent == .action {
+                settings.videoStabilizationChoice = VideoStabilizationIntent.on.persistedChoice
+                CameraUserNotice.post("Action mode turned off for Horizon Lock")
             }
-            .accessibilityLabel("Microphone")
-            .accessibilityIdentifier("shotguide.camera.microphoneMode")
-            .bokkiControlStatus(microphoneStatus, value: settings.effectiveMicrophoneMode.title)
+            notifySettingsChanged()
+        } label: {
+            Image(systemName: settings.horizonLockMode.isEnabled ? "level.fill" : "level")
+                .foregroundStyle(settings.horizonLockMode.isEnabled ? .yellow : .white)
+                .rotationEffect(.degrees(contentRotationDegrees))
+        }
+        .accessibilityLabel("Horizon Lock")
+        .accessibilityIdentifier("shotguide.camera.horizonLock")
+        .bokkiControlStatus(horizonLockStatus,
+                            value: settings.horizonLockMode.isEnabled ? "on" : "off")
 
-            // 8. Grid overlay (always available)
-            gridSelectionPopoverButton
+        // 4b. ACTMODE1024: Off → On → Action → Off in one control. The row
+        // has no room for a second child, so Action is the third state.
+        Button {
+            settings.videoStabilizationChoice =
+                settings.effectiveVideoStabilizationIntent.next.persistedChoice
+            if settings.effectiveVideoStabilizationIntent == .action, settings.horizonLockMode.isEnabled {
+                settings.horizonLockMode = .off
+                CameraUserNotice.post("Horizon Lock turned off for Action mode")
+            }
+            notifySettingsChanged()
+        } label: {
+            Image(systemName: stabilizationSymbol)
+                .foregroundStyle(stabilizationTint)
+                .rotationEffect(.degrees(contentRotationDegrees))
+        }
+        .accessibilityLabel("Stabilization")
+        .accessibilityIdentifier("shotguide.camera.stabilization")
+        .bokkiControlStatus(stabilizationStatus, value: stabilizationAccessibilityValue)
 
+        // 5. Depth monitor (LiDAR / TrueDepth readback) — DPTMON1018A
+        Button {
+            settings.depthMonitorEnabled.toggle()
+            notifySettingsChanged()
+        } label: {
+            Image(systemName: depthMonitorActive ? "cube.transparent.fill" : "cube.transparent")
+                .foregroundStyle(depthMonitorActive ? .yellow : .white)
+                .rotationEffect(.degrees(contentRotationDegrees))
+        }
+        .accessibilityLabel("Depth monitor")
+        .accessibilityIdentifier("shotguide.camera.depthMonitor")
+        // LIDAR1025: read back what is running, not what is stored.
+        .bokkiControlStatus(depthMonitorStatus, value: depthMonitorActive ? "on" : "off")
+    }
+
+    @ViewBuilder private var topSlotsD: some View {
+        // ACTMODE1024: stabilization occupies the slot EISON1015A had freed,
+        // so EvenlySpacedFittingRow still distributes the same child count.
+        // 6. MICROUTE1026C: the microphone route is a real choice now — Auto,
+        // Front, Rear, System, AirPods, AUX — instead of an Auto/All toggle.
+        // Auto follows the stated priority: AirPods, external microphone,
+        // the built-in source on the camera's side, then the system default.
+        CameraTopSelectionMenu(
+            title: "Microphone",
+            selected: settings.effectiveMicrophoneMode,
+            options: CaptureMicrophoneMode.selectable,
+            optionTitle: { $0.title },
+            onSelect: { choice in
+                settings.microphoneMode = choice
+                notifySettingsChanged()
+            },
+            // VOICEOFF1108 (user): Voice Clear runs only with a chosen microphone; this turns it off there too.
+            footer: AnyView(
+                Toggle("Voice Clear", isOn: Binding(
+                    get: { settings.voiceClearEnabled },
+                    set: { settings.voiceClearEnabled = $0; notifySettingsChanged() }
+                ))
+                .disabled(settings.effectiveMicrophoneMode == .auto || isRecording)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("shotguide.camera.voiceClear")
+            )
+        ) {
+            Image(systemName: microphoneSymbol)
+                .foregroundStyle(settings.effectiveMicrophoneMode == .auto ? .white : .yellow)
+                .rotationEffect(.degrees(contentRotationDegrees))
+        }
+        .accessibilityLabel("Microphone")
+        .accessibilityIdentifier("shotguide.camera.microphoneMode")
+        .bokkiControlStatus(microphoneStatus, value: settings.effectiveMicrophoneMode.title)
+
+        // 8. Grid overlay (always available)
+        gridSelectionPopoverButton
+    }
+
+    private var topActionCapsule: some View {
+        // Keep the same top-bar slots across modes. Cinematic uses the inactive
+        // Live Photo slot for aperture, so adding it does not crowd other controls.
+        return EvenlySpacedFittingRow {
+            topSlotsA
+            topSlotsB
+            topSlotsC
+            topSlotsD
             // Settings gear moved to the top-trailing Dynamic Island widget
             // (see topBar trailing chip). Removed from the action capsule.
         }

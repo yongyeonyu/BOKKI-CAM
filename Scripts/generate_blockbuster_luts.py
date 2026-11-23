@@ -60,7 +60,7 @@ def hero(r: float, g: float, b: float):
 
 
 def pirate(r: float, g: float, b: float):
-    # LUTBB1031b (user: too close to Hong Kong 90s): no green cast. Stormy steel-blue shadows, sun-bleached
+    # LUTBB1031b (user: too close to the Hanoi look): no green cast. Stormy steel-blue shadows, sun-bleached
     # brown-gold midtones, crimson kept but darkened, foliage bleached toward khaki, overall saturation down,
     # crushed deep blacks.
     r, g, b = (s_curve(c, 0.80, 0.0, 0.96) for c in (r, g, b))

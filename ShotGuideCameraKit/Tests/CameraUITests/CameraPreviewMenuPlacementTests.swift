@@ -53,4 +53,37 @@ final class CameraPreviewMenuPlacementTests: XCTestCase {
         XCTAssertEqual(CameraPreviewMenuPlacement.center(in: CGRect(x: 10, y: 20, width: 48, height: 48)),
                        CGPoint(x: 34, y: 44))
     }
+
+    /// NIGHT1123: iPhone 18 Pro Max sweep — the reader began at 551.6 pt, inside the camera pane, and covered
+    /// the button at 546...590.
+    func testButtonMovesAboveAReaderThatOverlapsThePaneBottom() {
+        let pane = CGRect(x: 0, y: 160, width: 440, height: 434)
+        let reader = CGRect(x: 0, y: 551.6, width: 440, height: 232.4)
+        let area = CameraPreviewMenuPlacement.area(pane, clearOf: reader)
+        XCTAssertEqual(area.maxY, 551.6, accuracy: 0.001)
+        let center = CameraPreviewMenuPlacement.center(in: CGRect(x: 0, y: 0, width: 440, height: 956), availableFrame: area)
+        let control = CGRect(x: center.x - 22, y: center.y - 22, width: 44, height: 44)
+        XCTAssertFalse(control.intersects(reader))
+        XCTAssertTrue(pane.contains(control))
+    }
+
+    func testButtonMovesAboveAReaderThatEndsJustAboveThePaneBottom() {
+        // RELREVIEW1123: a user-placed reader ending 10 pt above the pane bottom still covers the button.
+        let pane = CGRect(x: 0, y: 160, width: 440, height: 434)
+        let reader = CGRect(x: 0, y: 500, width: 440, height: 84)
+        let area = CameraPreviewMenuPlacement.area(pane, clearOf: reader)
+        XCTAssertEqual(area.maxY, 500, accuracy: 0.001)
+        let center = CameraPreviewMenuPlacement.center(in: CGRect(x: 0, y: 0, width: 440, height: 956), availableFrame: area)
+        XCTAssertFalse(CGRect(x: center.x - 22, y: center.y - 22, width: 44, height: 44).intersects(reader))
+    }
+
+    func testPaneIsKeptWhenTheReaderIsElsewhereOrLeavesNoRoom() {
+        let pane = CGRect(x: 0, y: 160, width: 440, height: 434)
+        XCTAssertEqual(CameraPreviewMenuPlacement.area(pane, clearOf: CGRect(x: 0, y: 600, width: 440, height: 200)), pane)
+        XCTAssertEqual(CameraPreviewMenuPlacement.area(pane, clearOf: .zero), pane)
+        // A reader covering nearly the whole pane leaves no room for a 44 pt button: keep the pane.
+        XCTAssertEqual(CameraPreviewMenuPlacement.area(pane, clearOf: CGRect(x: 0, y: 180, width: 440, height: 500)), pane)
+        // A reader at the top (not reaching the pane bottom) is not trimmed here.
+        XCTAssertEqual(CameraPreviewMenuPlacement.area(pane, clearOf: CGRect(x: 0, y: 200, width: 440, height: 100)), pane)
+    }
 }

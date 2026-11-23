@@ -57,6 +57,8 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         let firstSourceSeconds: Double?
         let lastSourceSeconds: Double?
         let selectedIntervalSeconds: Double
+        /// RELFIX1123
+        let failureReported: Bool
     }
 
     private let lock = NSLock()
@@ -88,6 +90,8 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
     private var didFinish = false
     /// PAIDQA1120: called once, off the lock, when the writer stops accepting frames mid-take.
     private var failureHandler: (@Sendable (Error) -> Void)?
+    /// RELFIX1123: the failure reached the handler, whose owner stopped the take there.
+    private var failureReported = false
     /// TLHANG1111: step records for the iPhone 18 interval-shot hang. Set once before the first frame.
     public var trace: (@Sendable (String, [String: String]) -> Void)?
 
@@ -124,12 +128,26 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// RELFIX1123: the mid-take failure already reported to the handler, or nil (for an owner whose observer
+    /// was installed after the report).
+    public var reportedFailureDescription: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return failureReported ? writerFailure?.localizedDescription : nil
+    }
+
+    /// RELFIX1123: in `TimeLapseRecordingSummary.metadata` when the take ended at a writer failure that was
+    /// reported while recording. The movie is then the failed writer's fragmented file (`fragmentInterval`),
+    /// readable up to its last complete fragment; the owner checks it before using it as the take.
+    public static let endedEarlyMetadataKey = "writer_failed_mid_take"
+
     public func append(_ sampleBuffer: CMSampleBuffer) {
         lock.lock()
         var reportFailure: (() -> Void)?
         defer {
             if let failure = writerFailure, !didFinish, let handler = failureHandler {
                 failureHandler = nil
+                failureReported = true
                 reportFailure = { handler(failure) }
             }
             lock.unlock()
@@ -205,6 +223,16 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         ])
 
         if let failure = state.failure {
+            // RELFIX1123: the take was stopped at this failure ("The part already recorded is saved."). A failed
+            // writer keeps its fragments under its own name; they are the take, handed on now instead of only
+            // to the next launch's adoption. A writer that never wrote a frame stays a failed take.
+            if state.failureReported, state.writtenFrameCount > 0, let writer = state.writer, writer.status == .failed {
+                var metadata = summaryMetadata(state, finishStartedAt: finishStartedAt)
+                metadata[Self.endedEarlyMetadataKey] = failure.localizedDescription
+                trace?("timelapse_failed_writer_partial_kept", [
+                    "written_frames": String(state.writtenFrameCount), "reason": failure.localizedDescription])
+                return TimeLapseRecordingSummary(outputURL: outputURL, metadata: metadata)
+            }
             RecordingWriterFinishOwner.cancelPreservingOutput(state.writer)
             throw failure
         }
@@ -234,9 +262,14 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
             throw error
         }
 
+        return TimeLapseRecordingSummary(outputURL: outputURL,
+                                         metadata: summaryMetadata(state, finishStartedAt: finishStartedAt))
+    }
+
+    private func summaryMetadata(_ state: FinishState, finishStartedAt: TimeInterval) -> [String: String] {
         let sourceDuration = max(0, (state.lastSourceSeconds ?? 0) - (state.firstSourceSeconds ?? 0))
         let outputDuration = Double(state.writtenFrameCount) / playbackFrameRate
-        let metadata: [String: String] = [
+        return [
             "capture_duration_seconds": String(sourceDuration),
             "selected_interval_seconds": String(state.selectedIntervalSeconds),
             "playback_frame_rate": String(playbackFrameRate),
@@ -252,7 +285,6 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
                 (ProcessInfo.processInfo.systemUptime - finishStartedAt) * 1_000
             )
         ]
-        return TimeLapseRecordingSummary(outputURL: outputURL, metadata: metadata)
     }
 
     private func beginFinish() throws -> FinishState {
@@ -276,6 +308,7 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
         let firstSourceSeconds = self.firstSourceSeconds
         let lastSourceSeconds = self.lastSourceSeconds
         let selectedIntervalSeconds = self.selectedIntervalSeconds
+        let failureReported = self.failureReported
         lock.unlock()
         return FinishState(
             failure: failure,
@@ -290,7 +323,8 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
             backPressureDropCount: backPressureDropCount,
             firstSourceSeconds: firstSourceSeconds,
             lastSourceSeconds: lastSourceSeconds,
-            selectedIntervalSeconds: selectedIntervalSeconds
+            selectedIntervalSeconds: selectedIntervalSeconds,
+            failureReported: failureReported
         )
     }
 

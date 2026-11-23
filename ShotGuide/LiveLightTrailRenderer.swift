@@ -329,6 +329,10 @@ final class LiveLightTrailRenderer: @unchecked Sendable {
 /// run through one `CameraCinemaProcessor` (it keeps the earlier frames step printing and shutter angle need), and
 /// turned back. The device's thermal state sets the load every frame: `serious` drops the time effects and caps the
 /// blurs, `critical` leaves colour only. A frame that cannot be drawn is written as it came, so the file is never cut.
+///
+/// RELFIX1123 (user: a 4K take keeps its resolution): the processor runs the blur, glow, lens and time layers on a copy
+/// `workingLongEdge` long and keeps the print and the frame's own detail at the take's size; the full-size step is
+/// drawn in the one render that writes the destination, so no full-size GPU wait is added.
 final class LiveCinemaFrameRenderer: @unchecked Sendable {
     private let stack: CameraCinemaStack
     private let turnDegrees: Double
@@ -343,6 +347,7 @@ final class LiveCinemaFrameRenderer: @unchecked Sendable {
         // A take keeps its frame size: the scope crop is not drawn (the guide is).
         if normalized.anamorphic.scope == .crop { normalized.anamorphic.scope = .off }
         guard !normalized.isEmpty, processor.isAvailable else { return nil }
+        processor.spatialLongEdge = Double(Self.workingLongEdge)   // RELFIX1123
         self.stack = normalized
         let turn = displayRotationDegrees.isFinite ? displayRotationDegrees : 0
         turnDegrees = (turn.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
@@ -353,7 +358,8 @@ final class LiveCinemaFrameRenderer: @unchecked Sendable {
     var lastReport: CameraCinemaReport { processor.lastReport }
 
     /// CINEMAFPS1122: a 12 MP frame took ~170 ms on iPhone 11 Pro (log: 56 of 300 frames drawn, FrameWasLate ~25/s).
-    /// The techniques run on a copy whose long edge is at most this; the result is scaled back to the take's size.
+    /// RELFIX1123: the layers that blur or spread light, the lens and the time effects run on a copy whose long edge
+    /// is at most this (`CameraCinemaProcessor.spatialLongEdge`); the print and the detail stay at the take's size.
     static let workingLongEdge: CGFloat = 1440
     private let timing = NSLock()
     private var millisecondsTotal = 0.0
@@ -362,8 +368,17 @@ final class LiveCinemaFrameRenderer: @unchecked Sendable {
     /// Mean time `render` took per frame this take (for the take's diagnostics); nil before the first frame.
     var averageMilliseconds: Double? { timing.withLock { framesTimed == 0 ? nil : millisecondsTotal / Double(framesTimed) } }
 
+    /// RELFIX1123: on a memory warning, the cinema GPU pools (free scratch textures, picture-buffer pools) and the
+    /// app's shared Metal texture cache let go of everything nobody holds; the next frame builds what it needs again.
+    static func releaseGPUMemory() {
+        CameraCinemaProcessor.releaseGPUMemory()
+        CameraGPUResources.shared?.flushTextureCache()
+    }
+
     /// Draws `source` into `destination` (same size and format). False when nothing was drawn: the caller keeps the frame.
     func render(source: CVPixelBuffer, destination: CVPixelBuffer) -> Bool {
+        // RELFIX1123: as the other live renderers, no GPU wait while the app is in the background.
+        guard GPUForegroundGate.allowsGPUWait else { return false }
         let started = DispatchTime.now().uptimeNanoseconds
         defer {
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
@@ -376,19 +391,10 @@ final class LiveCinemaFrameRenderer: @unchecked Sendable {
             upright = raster.transformed(by: CGAffineTransform(rotationAngle: -turnDegrees * .pi / 180))
             upright = upright.transformed(by: CGAffineTransform(translationX: -upright.extent.minX, y: -upright.extent.minY))
         }
-        let fullSize = upright.extent.size
-        var working = upright
-        var upscale: CGAffineTransform?
-        let longEdge = max(fullSize.width, fullSize.height)
-        if longEdge > Self.workingLongEdge {
-            let ratio = Self.workingLongEdge / longEdge
-            let width = max(2, (fullSize.width * ratio).rounded()), height = max(2, (fullSize.height * ratio).rounded())
-            working = upright.transformed(by: CGAffineTransform(scaleX: width / fullSize.width, y: height / fullSize.height))
-            upscale = CGAffineTransform(scaleX: fullSize.width / width, y: fullSize.height / height)
-        }
-        var drawn = processor.process(working, canvas: working.extent, stack: stack)
-        guard !processor.lastReport.steps.isEmpty, processor.lastReport.skipped == nil else { return false }
-        if let upscale { drawn = drawn.samplingLinear().transformed(by: upscale) }
+        // RELFIX1123: the full-size upright frame goes in; the processor reduces only what blurs (see the type's note).
+        let drawn = processor.process(upright, canvas: upright.extent, stack: stack)
+        let report = processor.lastReport
+        guard !report.steps.isEmpty, report.skipped == nil else { return false }
         var output = drawn
         if turnDegrees != 0 {
             output = drawn.transformed(by: CGAffineTransform(rotationAngle: turnDegrees * .pi / 180))

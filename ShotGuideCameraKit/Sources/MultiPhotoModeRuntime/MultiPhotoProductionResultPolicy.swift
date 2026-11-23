@@ -30,6 +30,14 @@ public enum MultiPhotoProductionResultPolicy {
         case rejected
     }
 
+    /// MPMEM1123: on a 4 GB phone (and smaller) the next Multi Photo shutter waits until the previous
+    /// take's photos are processed and saved. iPhone 11 Pro was killed for memory (`vm-pageshortage`,
+    /// 11/23) when a three-lens take was captured while the previous take was still being processed.
+    /// Classes follow `WideExtendedComposition.maximumOutputPixels`: under 5 GiB is the 4 GB class.
+    public static func holdsShutterUntilProcessed(physicalMemory: UInt64) -> Bool {
+        Double(physicalMemory) / 1_073_741_824 < 5
+    }
+
     public static func delivery(
         requestedRoles: [MultiCameraRole],
         capturedRoles: [MultiCameraRole]

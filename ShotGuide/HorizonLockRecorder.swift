@@ -324,6 +324,8 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     }
 
     func finish() async throws -> URL {
+        // RELFIX1123: the writer itself failed (`.failed`) after the take was stopped at that failure.
+        var failedWriterKeepsPartial = false
         let preparation: Result<
             (AVAssetWriter, AVAssetWriterInput, AVAssetWriterInput?),
             Error
@@ -340,7 +342,10 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             }
             flushPendingVideo()
             flushPendingAudio()
-            if let failure { return .failure(failure) }
+            if let failure {
+                failedWriterKeepsPartial = midTakeFailure != nil && writer?.status == .failed && writtenVideoFrames > 0
+                return .failure(failure)
+            }
             guard let writer, let videoInput else {
                 return .failure(HorizonLockRecorderError.missingVideo)
             }
@@ -354,6 +359,9 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             if let recorderError = error as? HorizonLockRecorderError,
                case .alreadyFinished = recorderError {
                 throw error
+            }
+            if failedWriterKeepsPartial, let partial = await keepFailedWriterPartial(reason: error) {
+                return partial
             }
             await cleanupFinishingWriter()
             throw error
@@ -842,6 +850,24 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             "writer_status_after": writer.map { String($0.status.rawValue) } ?? "none",
             "recovery_file": recovery?.lastPathComponent ?? "none"
         ])
+    }
+
+    /// RELFIX1123: the screen said "The part already recorded is saved", but a `.failed` writer threw here and its
+    /// fragments waited for the next launch's adoption. Its fragmented movie (`RecordingMovieFragments`) is
+    /// handed on as the take under the writer's own name, so Stop stages and queues it in this session; the stop
+    /// path makes the self-contained copy for Photos. A file with no readable picture keeps the recovery path.
+    private func keepFailedWriterPartial(reason: Error) async -> URL? {
+        guard await DeferredCaptureProcessing.isCompleteMovie(outputURL) else { return nil }
+        // A failed writer never writes or unlinks again; detaching it leaves the bytes in place (no recovery
+        // link: the take is this one file).
+        let writer = detachWriter()
+        let frames = lock.withLock { writtenVideoFrames }
+        CameraDiagnostics.shared.record(error: reason, event: "RELFIX1123_failed_writer_partial_kept", fields: [
+            "written_video_frames": String(frames),
+            "writer_status": writer.map { String($0.status.rawValue) } ?? "none",
+            "bytes": String(DeferredCaptureProcessing.fileSize(outputURL) ?? 0)
+        ])
+        return outputURL
     }
 
     private func detachWriter() -> AVAssetWriter? {

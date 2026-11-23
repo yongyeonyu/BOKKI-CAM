@@ -284,6 +284,35 @@ final class CameraLUTRecipeTests: XCTestCase {
         XCTAssertEqual(CameraLUTPresets.currentIdentifier("shotguide-summer_platform"), "shotguide-summer_platform")
     }
 
+    // RELLUT1123 (LUTNOCN1031): the two renamed looks lead to their new files, which load under the same names, and no
+    // identifier left in the list names a Chinese city.
+    func testRenamedLooksLeadToTheirNewIdentifiersAndLoad() throws {
+        XCTAssertEqual(CameraLUTPresets.currentIdentifier("shotguide-hong_kong_street"), "shotguide-tokyo_street")
+        XCTAssertEqual(CameraLUTPresets.currentIdentifier("shotguide-hong_kong_90s"), "shotguide-hanoi_90s")
+        let files = Set(CameraLUTPresets.cities.map { "shotguide-" + $0.file })
+        for (old, new) in CameraLUTPresets.renamed {
+            XCTAssertFalse(files.contains(old))
+            XCTAssertTrue(files.contains(new))
+            XCTAssertNil(CameraLUTPresets.merged[old])
+        }
+        let banned = ["hong_kong", "hongkong", "macau", "macao", "beijing", "shanghai", "shenzhen", "guangzhou", "chengdu", "hangzhou"]
+        for file in CameraLUTPresets.cities.map(\.file) {
+            for city in banned { XCTAssertFalse(file.contains(city), file) }
+        }
+        let cubes = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("ShotGuide/LUTs", isDirectory: true)
+        let looks = try CameraLUTPresets.load(cubesIn: cubes)
+        XCTAssertEqual(looks.first { $0.descriptor.identifier == "shotguide-tokyo_street" }?.descriptor.name, "Tokyo")
+        XCTAssertEqual(looks.first { $0.descriptor.identifier == "shotguide-hanoi_90s" }?.descriptor.name, "Hanoi")
+        XCTAssertEqual(looks.first { $0.descriptor.identifier == "shotguide-hanoi_90s" }?.title, "Hanoi")
+        XCTAssertEqual(CameraLUTPresets.flag(forIdentifier: "shotguide-hanoi_90s"), "🇻🇳")
+        XCTAssertEqual(CameraLUTPresets.group(forIdentifier: "shotguide-tokyo_street"), "Cinematic")
+        XCTAssertNotNil(CameraLUTFinish.finish(forIdentifier: "shotguide-tokyo_street"))
+        XCTAssertNotNil(CameraLUTFinish.finish(forIdentifier: "shotguide-hanoi_90s"))
+    }
+
     func testGroupsCoverEveryCityInListOrderAndEachHasAFew() throws {
         let inGroups = CameraLUTPresets.groups.flatMap(\.files)
         XCTAssertEqual(inGroups, CameraLUTPresets.cities.map(\.file))

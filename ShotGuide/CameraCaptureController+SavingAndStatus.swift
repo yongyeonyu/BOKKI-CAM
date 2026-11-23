@@ -500,6 +500,8 @@ extension CameraCaptureController {
                         self?.multiPhotoThumbnails.removeAll(keepingCapacity: false)
                     }
                     self?.handleDualResourcePressure(memoryWarning: true)
+                    // RELFIX1123: the cinema GPU pools and the shared texture cache had no caller to release them.
+                    LiveCinemaFrameRenderer.releaseGPUMemory()
                 }
             },
             notifications.addObserver(

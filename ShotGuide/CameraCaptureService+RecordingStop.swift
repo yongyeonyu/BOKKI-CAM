@@ -286,6 +286,13 @@ extension CameraCaptureService {
             ])
             do {
                 let summary = try await recorder.finish()
+                // RELFIX1123: a take stopped at a writer failure comes back as the failed writer's fragments.
+                // With no readable picture it stays what it was: kept under the recovery name, a failed take.
+                let endedEarly = summary.metadata[TimeLapseRecordingCoordinator.endedEarlyMetadataKey]
+                if let endedEarly, await !DeferredCaptureProcessing.isCompleteMovie(summary.outputURL) {
+                    _ = CaptureCallbackDeadline.preservedIncompleteOutput(at: summary.outputURL)
+                    throw TimeLapseRecordingError.captureFailed(endedEarly)
+                }
                 let croppedURL = await Self.videoAspectCropKeepingOriginal(
                     at: summary.outputURL,
                     aspect: settings.aspectRatio,
@@ -295,7 +302,8 @@ extension CameraCaptureService {
                 metadata.merge(deviceReadback) { _, latest in latest }
                 metadata["hdrEnabled"] = String(settings.hdrEnabled)
                 metadata["stabilization"] = settings.stabilization.rawValue
-                metadata["writerStatus"] = "completed"
+                metadata["writerStatus"] = endedEarly == nil ? "completed" : "failed_mid_take"
+                if let endedEarly { metadata["recordingEndedEarlyByWriterFailure"] = endedEarly }   // RELFIX1123
                 CameraDiagnostics.shared.record("timelapse_recording_finished", fields: metadata)
                 var result = CaptureResult(
                     kind: .video,
@@ -946,6 +954,15 @@ extension CameraCaptureService {
 
     func setRecordingWriterFailureObserver(_ observer: (@Sendable (String) -> Void)?) {
         recordingWriterFailureObserver = observer
+        // RELFIX1123: the controller installs its observer from a Task after the writer has started. A failure
+        // reported before that found no observer and the take ran on to the user's Stop; deliver it now. The
+        // controller ignores a second call for a take that is already stopping.
+        guard let observer, let settings = recordingSettings, lifecycle != .processing else { return }
+        if let timeLapse = timeLapseRecorder {
+            if let message = timeLapse.reportedFailureDescription { observer(message) }
+        } else if settings.mode != .cinematic, let message = horizonLockRecorder?.endedEarlyFailureDescription {
+            observer(message)
+        }
     }
 
     /// RECFAIL1116: hands the take's writer a one-shot failure callback that reaches the screen.
@@ -1036,6 +1053,8 @@ extension CameraCaptureService {
     @discardableResult
     func setZoomFactor(_ zoomFactor: Double) async throws -> CaptureCapability {
         guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
+        // RELFIX1123: NaN passes min/max and AVFoundation raises on a NaN zoom factor.
+        guard zoomFactor.isFinite else { throw CaptureError.unsupported("Zoom factor") }
         zoomOperationGeneration &+= 1
         let operationGeneration = zoomOperationGeneration
         try Task.checkCancellation()
@@ -1441,7 +1460,8 @@ extension CameraCaptureService {
         guard let device = currentVideoInput?.device, device.hasTorch else {
             throw CaptureError.unsupported("Torch")
         }
-        let clamped = min(max(level, 0), 1)
+        // RELFIX1123: NaN passes min/max and reaches setTorchModeOn(level:).
+        let clamped = level.isFinite ? min(max(level, 0), 1) : 0
         CameraDiagnostics.shared.record("torch_call", fields: [
             "source": "single_setTorchLevel", "level": String(clamped), "before_active": String(device.isTorchActive),
             "session_running": String(session.isRunning)

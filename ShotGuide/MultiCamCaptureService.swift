@@ -50,6 +50,10 @@ typealias MultiCamOperationCheckpoint = @Sendable () async throws -> Void
 
 actor MultiCamCaptureService {
     nonisolated let session: AVCaptureMultiCamSession
+    /// RELFIX1123: true once `startRunning()` did not return within the start bound. A thread is
+    /// still inside that session, so nothing may stop, reconfigure or read it again; Multi Camera
+    /// stays off until the app is relaunched instead of freezing the capture actor.
+    private(set) var sessionWedged = false
     nonisolated let frontSensorDriver = CameraSensorDriver(bufferLimit: 1, diagnosticLabel: "multicam_front")
     nonisolated let backSensorDriver = CameraSensorDriver(bufferLimit: 1, diagnosticLabel: "multicam_back")
 
@@ -491,6 +495,7 @@ actor MultiCamCaptureService {
     ) async throws -> DualCaptureCapabilityReport {
         cancelledOperationRestart?.cancel()
         cancelledOperationRestart = nil
+        guard !sessionWedged else { throw Self.wedgedSessionError }
         try await checkpoint()
         let startupBeganAt = ProcessInfo.processInfo.systemUptime
         lastFormatPlanCacheHit = false
@@ -628,8 +633,8 @@ actor MultiCamCaptureService {
             // superseded switch that tears the graph down next, so defer the
             // restart instead of paying for it; if no stop()/reset() claims the
             // graph within the grace period, resume it so the preview is not stranded.
-            if resumesExistingPreview, configured, !session.isRunning {
-                if Task.isCancelled { scheduleRestartAfterCancelledOperation() } else { session.startRunning() }
+            if resumesExistingPreview, !sessionWedged, configured, !session.isRunning {
+                if Task.isCancelled { scheduleRestartAfterCancelledOperation() } else { startSessionBounded(phase: "warm_update_resume") }
             }
         }
         let previousRequestedVideoConfiguration = requestedVideoConfiguration
@@ -710,7 +715,9 @@ actor MultiCamCaptureService {
             throw CaptureError.unsupported(report.reason ?? "The multi-camera cost limit was exceeded.")
         }
         try await checkpoint()
-        if !session.isRunning { session.startRunning() }
+        if !session.isRunning {
+            guard startSessionBounded(phase: "start") else { throw Self.wedgedSessionError }
+        }
         try await checkpoint()
         guard session.isRunning else {
             let resourceCosts = graph.resourceCostSnapshot()
@@ -1001,6 +1008,8 @@ actor MultiCamCaptureService {
     func setZoomFactor(_ displayFactor: Double, side: DualCaptureCameraSide) throws {
         let device = side == .front ? frontInput?.device : backInput?.device
         guard let device else { throw CaptureError.notConfigured }
+        // RELFIX1123: NaN passes min/max and AVFoundation raises on a NaN zoom factor.
+        guard displayFactor.isFinite else { throw CaptureError.unsupported("Zoom factor") }
         let multiplier = max(Double(device.displayVideoZoomFactorMultiplier), 0.01)
         let requestedHardwareFactor = displayFactor / multiplier
         let appliedHardwareFactor = min(
@@ -1033,10 +1042,53 @@ actor MultiCamCaptureService {
 
     private func restartCancelledOperationGraphIfIdle() {
         cancelledOperationRestart = nil
-        guard configured, !session.isRunning, !isRecording, !isFinishingRecording,
+        guard !sessionWedged, configured, !session.isRunning, !isRecording, !isFinishingRecording,
               pendingGraphTeardownCount == 0 else { return }
         CameraDiagnostics.shared.record("multicam_cancelled_operation_graph_resumed")
-        session.startRunning()
+        startSessionBounded(phase: "cancelled_operation_resume")
+    }
+
+    static let wedgedSessionError = CaptureError.configurationFailed(
+        "Multi Camera stopped responding. Close and reopen the app to use it again.")
+
+    /// RELFIX1123: `AVCaptureMultiCamSession.startRunning()` has no timeout and the single-camera
+    /// path already bounds it (FSTALL1026A, `SingleCameraSessionRuntime.startRunning(timeout:)`).
+    /// Each attempt gets its own queue: a wedged attempt parks its thread for good.
+    @discardableResult
+    func startSessionBounded(phase: String) -> Bool {
+        guard !sessionWedged else { return false }
+        if session.isRunning { return true }
+        let session = self.session
+        let semaphore = DispatchSemaphore(value: 0)
+        let attempt = MultiCamStartAttempt()
+        DispatchQueue(label: "com.taption.shotguide.multicam-start-\(UUID().uuidString)", qos: .userInitiated).async {
+            [weak self] in
+            if !session.isRunning { session.startRunning() }
+            // RELREVIEW1123: a start that comes back after the watchdog gave up is stopped (the app already
+            // reported it), and Multi Camera may be opened again instead of staying off until a relaunch.
+            if attempt.finish() {
+                session.stopRunning()
+                Task { await self?.clearWedge(phase: phase) }
+            }
+            semaphore.signal()
+        }
+        // Same bound as `SingleCameraSessionRuntime.startTimeout` (normal start 0.6 s on iPhone 18).
+        let seconds = 4.0
+        guard semaphore.wait(timeout: .now() + seconds) == .success else {
+            guard attempt.timeOut() else { return true }   // it came back just now
+            sessionWedged = true
+            CameraDiagnostics.shared.record("multicam_session_start_watchdog_fired", fields: [
+                "phase": phase, "timeout_ms": String(Int(seconds * 1000)), "session_running": "wedged"
+            ])
+            return false
+        }
+        return true
+    }
+
+    private func clearWedge(phase: String) {
+        guard sessionWedged else { return }
+        sessionWedged = false
+        CameraDiagnostics.shared.record("multicam_session_start_recovered", fields: ["phase": phase])
     }
 
     func stop() async throws {
@@ -1045,6 +1097,8 @@ actor MultiCamCaptureService {
         cancelNightSceneMonitor()
         cancelledOperationRestart?.cancel()
         cancelledOperationRestart = nil
+        // RELFIX1123: stopRunning() on a wedged session waits on the same stuck media service.
+        guard !sessionWedged else { return }
         if isFinishingRecording {
             await withCheckedContinuation { recordingFinalizationWaiters.append($0) }
         }
@@ -1083,6 +1137,8 @@ actor MultiCamCaptureService {
         } catch {
             stopError = error
         }
+        // RELFIX1123: resetting the graph begins a configuration on the wedged session.
+        guard !sessionWedged else { return }
         for connections in previewConnectionAttachments.values {
             graph.detachPreviewConnections(connections)
         }
@@ -1192,6 +1248,8 @@ actor MultiCamCaptureService {
         case .back: backInput?.device
         }
         guard let device else { throw CaptureError.notConfigured }
+        // RELFIX1123: NaN passes min/max; a NaN point of interest raises in AVFoundation.
+        guard devicePoint.x.isFinite, devicePoint.y.isFinite else { throw CaptureError.unsupported("Focus point") }
         let point = CGPoint(
             x: min(max(devicePoint.x, 0), 1),
             y: min(max(devicePoint.y, 0), 1)
@@ -1228,7 +1286,8 @@ actor MultiCamCaptureService {
         }
         guard let device else { throw CaptureError.notConfigured }
         guard device.hasTorch else { throw CaptureError.unsupported("Selected camera torch") }
-        let clamped = min(max(level, 0), 1)
+        // RELFIX1123: NaN passes min/max and reaches setTorchModeOn(level:).
+        let clamped = level.isFinite ? min(max(level, 0), 1) : 0
         CameraDiagnostics.shared.record("torch_call", fields: [
             "source": "multicam_setTorchLevel", "level": String(clamped), "before_active": String(device.isTorchActive)
         ])
@@ -1569,5 +1628,27 @@ actor MultiCamCaptureService {
 
     func makeTakeDirectory() throws -> URL {
         try DualCaptureTakeStorage.makeTakeDirectory()
+    }
+}
+
+/// RELREVIEW1123: who ended a bounded Multi Camera start first, the start itself or the watchdog.
+final class MultiCamStartAttempt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    private var timedOut = false
+
+    /// The start returned. True when the watchdog had already given up on it.
+    func finish() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        finished = true
+        return timedOut
+    }
+
+    /// The watchdog fired. False when the start returned in the meantime.
+    func timeOut() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !finished else { return false }
+        timedOut = true
+        return true
     }
 }

@@ -115,4 +115,23 @@ final class LensStripPolicyTests: XCTestCase {
                                             activePresets: [1, 2, 4, 8], sideLenses: [], fallbackLenses: [])
         XCTAssertEqual(photo, [1, 2, 4, 8])
     }
+
+    // NIGHT1123: iPhone 11 Pro back Portrait reaches 2x (depth caps the zoom); 4x and 8x did nothing.
+    func testBackPortraitStripStopsAtTheActiveCameraReach() {
+        let lenses = [
+            LensStripLens(id: "ultraWide", kind: .ultraWide, isVirtual: false, minimumZoom: 0.5, maximumZoom: 1),
+            LensStripLens(id: "wide", kind: .wide, isVirtual: false, minimumZoom: 1, maximumZoom: 10),
+            LensStripLens(id: "tele", kind: .telephoto, isVirtual: false, minimumZoom: 2, maximumZoom: 10)
+        ]
+        let portrait = LensStripPolicy.presets(mode: .portrait, isFront: false, zoomFactor: 1,
+                                               activePresets: [1, 2], sideLenses: lenses, fallbackLenses: [])
+        XCTAssertEqual(portrait, [1, 2])
+        let photo = LensStripPolicy.presets(mode: .photo, isFront: false, zoomFactor: 1,
+                                            activePresets: [1, 2], sideLenses: lenses, fallbackLenses: [])
+        XCTAssertTrue(photo.contains(8))
+        // No readback yet: the strip is left as it was.
+        let unknown = LensStripPolicy.presets(mode: .portrait, isFront: false, zoomFactor: 1,
+                                              activePresets: [], sideLenses: lenses, fallbackLenses: [])
+        XCTAssertTrue(unknown.contains(8))
+    }
 }

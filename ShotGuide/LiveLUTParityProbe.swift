@@ -72,7 +72,7 @@ enum LiveLUTParityProbe {
             }
             CVPixelBufferUnlockBaseAddress(dark, [])
             CVBufferPropagateAttachments(source, dark)
-            for name in ["shotguide-hero_cinema", "shotguide-oslo_fjord", "shotguide-hong_kong_90s"] {
+            for name in ["shotguide-hero_cinema", "shotguide-oslo_fjord", "shotguide-hanoi_90s"] {
                 for keeps in [true, false] {
                     guard let look = candidates.first(where: { $0.id == name }) else { continue }
                     LiveLUTMetalGrader.keepsNonFiniteForProbe = keeps
@@ -194,7 +194,7 @@ enum LiveLUTParityProbe {
         for format in formats where only.map({ format.name.contains($0) }) ?? true {
             guard let source = makeSource(format, width: 3840, height: 2160, context: context),
                   let destination = makeBuffer(like: source),
-                  let look = looks.first(where: { $0.id == "shotguide-hong_kong_90s" }) ?? looks.first(where: { !$0.isIdentity }),
+                  let look = looks.first(where: { $0.id == "shotguide-hanoi_90s" }) ?? looks.first(where: { !$0.isIdentity }),
                   let grader = LiveLUTMetalGrader(item: look, intensity: 1, sensor: sensor) else { continue }
             let prepareStart = ProcessInfo.processInfo.systemUptime
             _ = grader.render(source: source, destination: destination, faces: faces)

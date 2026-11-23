@@ -107,8 +107,13 @@ extension CameraCaptureController {
             _ = try? await dualAspectLensService.stopRecording()
         } else if usesMultiCam {
             _ = try? await multiCamService.stopRecording()
-        } else {
-            _ = try? await captureService.stopRecording()
+        } else if let clip = try? await captureService.stopRecording(deferPostProcessing: true) {
+            // RELFIX1123: the start was cancelled or failed before it was committed (no take was shown as
+            // recording). Left in tmp, the clip (and a Horizon take's second file) was adopted and saved to
+            // Photos at the next launch. Deferred post-processing: no slow-motion retime of a discarded clip.
+            for url in [clip.fileURL, clip.pairedVideoURL].compactMap({ $0 }) {
+                CameraCaptureService.removeFailedRecording(at: url, stage: "start_not_committed")
+            }
         }
         recordingWantsPhotoLibrarySave = false
     }

@@ -16,10 +16,10 @@ public enum CameraLUTPresetError: Error, Equatable, LocalizedError {
 /// only read them, so the list, the flags and the cube files have one home.
 public enum CameraLUTPresets {
     // LUTCITY1031 (user): the LUT concept is cities — famous cities and capitals, plus resort destinations.
-    // LUTNOCN1031 (user): no Chinese cities, Hong Kong and Macau included. File names stay fixed so a saved
-    // selection survives a rename, which is why `hong_kong_*` files are shown as Hanoi and Tokyo.
+    // LUTNOCN1031 (user): no Chinese cities, Hong Kong and Macau included, in names, files and identifiers alike.
+    // RELLUT1123: a renamed file keeps saved selections through `renamed` below.
     // LUTORDER1031 (user): Seoul first, right after the Apple default.
-    // LUTGROUP1101 (user): grouped by feel. Each look's generator is named in ShotGuide/LUTs/ATTRIBUTION.md.
+    // LUTGROUP1101 (user): grouped by feel. Each look's generator is named in ShotGuide/LUTs-ATTRIBUTION.md.
     static let cities: [(file: String, name: String)] = [
         // Clean and bright
         ("summer_platform", "Seoul"),
@@ -38,8 +38,8 @@ public enum CameraLUTPresets {
         ("hero_cinema", "Los Angeles"),
         ("miami_neon", "Miami"),   // FORMULA1102 (user: dramatic neon at night): a formula with no cube file
         ("prague_dusk", "Prague"),
-        ("hong_kong_street", "Tokyo"),
-        ("hong_kong_90s", "Hanoi"),
+        ("tokyo_street", "Tokyo"),
+        ("hanoi_90s", "Hanoi"),
         ("kyoto_film", "Kyoto"),   // FORMULA1102: a formula with no cube file
         ("zurich_gold", "Zurich"),   // LUTZURICH1102: a formula with no cube file
         ("barcelona_kodachrome", "Barcelona"),
@@ -86,7 +86,7 @@ public enum CameraLUTPresets {
     /// LUTFLAG1031: the flag shown for each city look.
     static let flags: [String: String] = [
         "maldives_vivid": "🇲🇻", "golden_years_film": "🇮🇹", "faded_memories": "🇨🇺", "night_glow": "🇹🇭",
-        "vienna_duotone": "🇦🇹", "summer_platform": "🇰🇷", "jeju_camellia": "🇰🇷", "sapporo_cream": "🇯🇵", "otaru_snow": "🇯🇵", "hong_kong_90s": "🇻🇳", "hong_kong_street": "🇯🇵",
+        "vienna_duotone": "🇦🇹", "summer_platform": "🇰🇷", "jeju_camellia": "🇰🇷", "sapporo_cream": "🇯🇵", "otaru_snow": "🇯🇵", "hanoi_90s": "🇻🇳", "tokyo_street": "🇯🇵",
         "hero_cinema": "🇺🇸", "pirate_gold": "🇫🇷", "oslo_fjord": "🇳🇴",
         "copenhagen_blossom": "🇩🇰", "berlin_gray": "🇩🇪", "prague_dusk": "🇨🇿", "singapore_neon": "🇸🇬",
         "helsinki_blue": "🇫🇮", "reykjavik_mono": "🇮🇸", "istanbul_sepia": "🇹🇷",
@@ -102,7 +102,7 @@ public enum CameraLUTPresets {
     static let groups: [(name: String, files: [String])] = [
         ("Clean", ["summer_platform", "jeju_camellia", "sapporo_cream", "otaru_snow", "santorini_airy", "copenhagen_blossom", "night_glow"]),
         ("Warm", ["golden_years_film", "pirate_gold", "faded_memories", "marrakech_desert"]),
-        ("Cinematic", ["hero_cinema", "miami_neon", "prague_dusk", "hong_kong_street", "hong_kong_90s", "kyoto_film", "zurich_gold",
+        ("Cinematic", ["hero_cinema", "miami_neon", "prague_dusk", "tokyo_street", "hanoi_90s", "kyoto_film", "zurich_gold",
                        "barcelona_kodachrome", "budapest_bleach", "bali_infrared", "sydney_print"]),
         ("Cool", ["maldives_vivid", "nice_azure", "oslo_fjord", "helsinki_blue", "stockholm_night", "tromso_night"]),
         ("Mono", ["berlin_gray", "dublin_green", "vienna_duotone", "istanbul_sepia", "reykjavik_mono",
@@ -126,7 +126,12 @@ public enum CameraLUTPresets {
     /// gets the look it became, not the plain picture.
     static let merged = ["shotguide-lisbon_polaroid": "shotguide-porto_film", "shotguide-quebec_autumn": "shotguide-kyoto_film"]
 
-    public static func currentIdentifier(_ identifier: String) -> String { merged[identifier] ?? identifier }
+    /// RELLUT1123 (user, LUTNOCN1031): looks whose file was renamed so no identifier names a Chinese city. The look
+    /// itself is unchanged; a saved selection, profile, region or queued take that names the old identifier gets it.
+    static let renamed = ["shotguide-hong_kong_street": "shotguide-tokyo_street", "shotguide-hong_kong_90s": "shotguide-hanoi_90s"]
+
+    /// The identifier a stored one stands for today: merged and renamed looks lead to the look they became.
+    public static func currentIdentifier(_ identifier: String) -> String { merged[identifier] ?? renamed[identifier] ?? identifier }
 
     public static func group(forIdentifier identifier: String) -> String? {
         guard identifier.hasPrefix("shotguide-") else { return nil }

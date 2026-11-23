@@ -6,16 +6,22 @@ import StoreKit
 import UIKit
 
 /// PAY1120 (user): 7 days free, then everything stops until the one-time unlock is bought.
-/// One non-consumable product. The trial is not a product and never becomes a charge: it is a start date kept in the
-/// keychain (it survives deleting and reinstalling the app) plus the latest clock reading the app has seen.
+/// One paid non-consumable unlock. RELPAY1123 (user, guideline 3.1.1): the trial is a 0-price non-consumable that never
+/// becomes a charge; its start is the App Store's purchase date. When that product cannot be had (not registered yet,
+/// offline) the trial falls back to a start date the app keeps itself. Either start is kept in the keychain (it survives
+/// deleting and reinstalling the app), the earliest known start wins, and the latest clock reading the app has seen is kept.
 @MainActor @Observable
 final class PurchaseStore {
     /// Must match App Store Connect and `Products.storekit`.
     static let unlockID = "com.taption.shotguide.unlock"
+    /// The free 7-day trial (0-price non-consumable). Never an unlock.
+    static let trialID = "com.taption.shotguide.trial7"
 
     private(set) var access: AccessState = .unknown
     private(set) var unlockProduct: Product?
+    private(set) var trialProduct: Product?
     private(set) var loadingProducts = true
+    private var productLoads = 0
     /// A purchase or a restore is running.
     private(set) var busy = false
     var message: String?
@@ -81,9 +87,17 @@ final class PurchaseStore {
     private static let unreachableMessage = "Could not reach the App Store. Check your connection and try again."
 
     func loadProducts() async {
-        defer { loadingProducts = false }
+        // RELPAY1123: a retry shows its spinner again; overlapping loads (launch and paywall) end it only when both are done.
+        productLoads += 1
+        loadingProducts = true
+        defer {
+            productLoads -= 1
+            loadingProducts = productLoads > 0
+        }
         do {
-            unlockProduct = try await Product.products(for: [Self.unlockID]).first
+            let products = try await Product.products(for: [Self.unlockID, Self.trialID])
+            unlockProduct = products.first { $0.id == Self.unlockID }
+            trialProduct = products.first { $0.id == Self.trialID }
             if unlockProduct == nil {
                 message = "The App Store has nothing to offer right now. Please try again later."
             } else if message == Self.unreachableMessage || message?.hasPrefix("The App Store has nothing") == true {
@@ -95,17 +109,37 @@ final class PurchaseStore {
     }
 
     /// A refunded or revoked purchase is not among the current entitlements, so access goes away.
+    /// RELPAY1123: the trial product's purchase date becomes the trial start (earliest known start wins).
     func refreshEntitlements() async {
-        var owned = false
+        var verified: [StoreEntitlement] = []
         for await result in Transaction.currentEntitlements {
-            if case .verified(let transaction) = result,
-               transaction.productID == Self.unlockID, transaction.revocationDate == nil {
-                owned = true
-            }
+            if case .verified(let transaction) = result { verified.append(Self.entitlement(transaction)) }
         }
-        unlocked = owned
+        let owned = AccessPolicy.entitlements(verified, unlockID: Self.unlockID, trialID: Self.trialID)
+        unlocked = owned.unlocked
+        if let storeStart = owned.trialStart { adoptTrialStart(storeStart) }
         didReadEntitlements = true
         recompute()
+    }
+
+    private static func entitlement(_ transaction: Transaction) -> StoreEntitlement {
+        StoreEntitlement(productID: transaction.productID, purchaseDate: transaction.purchaseDate,
+                         originalPurchaseDate: transaction.originalPurchaseDate,
+                         revoked: transaction.revocationDate != nil)
+    }
+
+    /// Keeps the earliest start in memory and in the keychain. A keychain that cannot be read right now is left alone.
+    /// RELREVIEW1123: a store date ahead of a slow device clock is taken at the clock, or `resolve` would read it as a
+    /// made-up future start and end the trial at once.
+    private func adoptTrialStart(_ storeDate: Date) {
+        let date = min(storeDate, clock())
+        var keychainStart: Date?
+        switch trialStore.read() {
+        case .found(let stored) where stored <= date: keychainStart = stored
+        case .found, .notFound: trialStore.save(date)
+        case .failed: break
+        }
+        trialStartedAt = AccessPolicy.earliestTrialStart([trialStartedAt, keychainStart, date])
     }
 
     /// The state for the clock as it is now. Cheap; the trial's end calls it on time.
@@ -170,14 +204,55 @@ final class PurchaseStore {
 
     // MARK: Trial and buying
 
-    /// Starts the 7 days. Once only: a start date already in the keychain is kept, so a reinstall does not give a new trial.
-    func startTrial() {
+    /// Starts the 7 days. RELPAY1123: through the free trial product when the App Store offers it (its purchase date is the
+    /// start), otherwise with a start date the app keeps itself. Once only: a start already known is kept, so a reinstall
+    /// does not give a new trial.
+    func startTrial() async {
+        guard !busy else { return }
         #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
         forced = nil   // a launch-argument state must not swallow a real tap
         #endif
-        if trialStore.load() == nil { trialStore.save(clock()) }
-        trialStartedAt = trialStore.load() ?? clock()
         message = nil
+        busy = true
+        defer { busy = false }
+        if trialProduct == nil { await loadProducts() }
+        // RELREVIEW1123: a phone that may not buy (Screen Time, no Apple Account) gets the local trial too.
+        guard let product = trialProduct, AppStore.canMakePayments else {
+            // Not registered in App Store Connect yet, or offline: the local trial keeps the app usable.
+            message = nil   // the failed product load's error does not belong beside a running trial
+            startLocalTrial()
+            return
+        }
+        do {
+            switch try await purchaseResult(product) {
+            case .success(.verified(let transaction)):
+                await transaction.finish()
+                if transaction.productID == Self.trialID, transaction.revocationDate == nil {
+                    adoptTrialStart(AccessPolicy.earliestTrialStart([transaction.purchaseDate,
+                                                                     transaction.originalPurchaseDate]) ?? clock())
+                }
+                await refreshEntitlements()
+            case .success(.unverified):
+                message = "The App Store could not verify the free trial."
+            case .pending:
+                message = "Waiting for approval. The free trial starts as soon as it comes through."
+            case .userCancelled:
+                break
+            @unknown default:
+                message = "The free trial did not start. Please try again."
+            }
+        } catch StoreKitError.userCancelled {
+            // The person backed out; nothing to say.
+        } catch {
+            message = "The free trial did not start. Please try again."
+        }
+    }
+
+    /// RELPAY1123 (P2): add only. A keychain read that fails for a moment no longer looks like "no trial yet" and
+    /// overwrites the real start; an item that is already there keeps its date.
+    private func startLocalTrial() {
+        let stored = trialStore.addIfAbsent(clock())
+        trialStartedAt = AccessPolicy.earliestTrialStart([trialStartedAt, stored])
         recompute()
     }
 
@@ -187,13 +262,14 @@ final class PurchaseStore {
         forced = nil
         #endif
         message = nil
+        busy = true
+        defer { busy = false }
+        // RELPAY1123 (P2): no product yet (slow or failed first load): load again and go on to the purchase if it came.
+        if unlockProduct == nil { await loadProducts() }
         guard let product = unlockProduct else {
-            await loadProducts()
             if message == nil { message = "This is not available right now. Please try again later." }
             return
         }
-        busy = true
-        defer { busy = false }
         do {
             switch try await purchaseResult(product) {
             case .success(.verified(let transaction)):
@@ -256,15 +332,56 @@ final class KeychainDateStore: @unchecked Sendable {
                     kSecAttrAccount as String: account]
     }
 
+    /// RELPAY1123 (P2): "nothing stored" and "could not read" are different answers. Only `.notFound` may lead to a write.
+    enum ReadResult: Equatable {
+        case found(Date)
+        case notFound
+        /// The keychain refused or the item could not be decoded (for example before the first unlock after a restart).
+        case failed(OSStatus)
+    }
+
+    func read() -> ReadResult {
+        lock.withLock { readLocked() }
+    }
+
+    /// The stored date, or this run's in-memory value when nothing could be read.
     func load() -> Date? {
+        if case .found(let date) = read() { return date }
+        return lock.withLock { fallback }
+    }
+
+    /// Writes `date` only when no item exists and never replaces one (`errSecDuplicateItem` keeps the stored date).
+    /// Returns the date now in effect: the stored one, the new one, or the new one in memory when the keychain refuses.
+    func addIfAbsent(_ date: Date) -> Date {
         lock.withLock {
-            var query = identity
-            query[kSecReturnData as String] = true
-            var item: CFTypeRef?
-            guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data,
-                  let text = String(data: data, encoding: .utf8), let seconds = Double(text) else { return fallback }
-            return Date(timeIntervalSince1970: seconds)
+            var item = identity
+            item[kSecValueData as String] = Data(String(date.timeIntervalSince1970).utf8)
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            switch SecItemAdd(item as CFDictionary, nil) {
+            case errSecSuccess:
+                fallback = date
+                return date
+            case errSecDuplicateItem:
+                if case .found(let stored) = readLocked() { return stored }
+                return fallback ?? date   // there but unreadable right now: leave it, use this run's value
+            default:
+                if fallback == nil { fallback = date }
+                return fallback ?? date
+            }
         }
+    }
+
+    private func readLocked() -> ReadResult {
+        var query = identity
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status != errSecItemNotFound else { return .notFound }
+        guard status == errSecSuccess else { return .failed(status) }
+        guard let data = item as? Data, let text = String(data: data, encoding: .utf8),
+              let seconds = Double(text) else { return .failed(errSecDecode) }
+        return .found(Date(timeIntervalSince1970: seconds))
     }
 
     func save(_ date: Date) {

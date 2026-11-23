@@ -19,40 +19,40 @@ private let passages = (0..<4).map { index in
     lead.observe(offset: 0, at: 0)
     lead.observe(offset: 5, at: 1)   // 5 characters a second
     #expect(lead.rate == 5)
-    // 5 x 0.8 s latency = 4 characters ahead right after the move.
-    #expect(lead.displayOffset(at: 1, in: passages) == 9)
-    // Half a second later without a new word: 5 x 1.3 = 6.5 -> 7 ahead, into the next passage.
-    #expect(lead.displayOffset(at: 1.5, in: passages) == 12)
+    // 5 x 0.3 s latency = 1.5 -> 2 characters ahead right after the move.
+    #expect(lead.displayOffset(at: 1, in: passages) == 7)
+    // Half a second later without a new word: 5 x 0.8 = 4 ahead.
+    #expect(lead.displayOffset(at: 1.5, in: passages) == 9)
 }
 
 @Test func voiceLeadStopsGrowingWhenTheSpeakerPauses() {
     var lead = TeleprompterVoiceLead()
     lead.observe(offset: 0, at: 0)
     lead.observe(offset: 5, at: 1)
-    // Capped at latency + 1 s of extrapolation: 5 x 1.8 = 9 ahead, however long the pause.
-    #expect(lead.displayOffset(at: 2, in: passages) == 14)
-    #expect(lead.displayOffset(at: 30, in: passages) == 14)
+    // Capped at latency + 0.6 s of extrapolation: 5 x 0.9 = 4.5 -> 5 ahead, however long the pause.
+    #expect(lead.displayOffset(at: 2, in: passages) == 10)
+    #expect(lead.displayOffset(at: 30, in: passages) == 10)
 }
 
-@Test func voiceLeadNeverPassesTwoPassagesAhead() {
+@Test func voiceLeadNeverPassesTheScriptEnd() {
     var lead = TeleprompterVoiceLead()
     lead.observe(offset: 0, at: 0)
-    lead.observe(offset: 25, at: 2.0) // 12.5 characters a second, recognized in passage 2
-    // 25 + 12.5 x 1.8 = 47.5 is past the script; the script ends with passage 3 (at 40).
+    lead.observe(offset: 36, at: 2.0) // 18 characters a second, recognized in the last passage
+    // 36 + 18 x 0.9 = 52.2 is past the script; the script ends with passage 3 (at 40).
     #expect(lead.displayOffset(at: 5, in: passages) == 40)
 }
 
-@Test func voiceLeadStopsTwoPassagesPastTheRecognizedOne() {
+@Test func voiceLeadStopsOnePassagePastTheRecognizedOne() {
     var lead = TeleprompterVoiceLead()
     lead.observe(offset: 0, at: 0)
     lead.observe(offset: 8, at: 1)    // 8 characters a second, recognized in passage 0
-    // 8 + 8 x 1.8 = 22.4 -> 22 is inside passage 2 (the limit, ending at 30), so it is not cut.
-    #expect(lead.displayOffset(at: 5, in: passages) == 22)
+    // 8 + 8 x 0.9 = 15.2 -> 15 is inside passage 1 (the limit, ending at 20), so it is not cut.
+    #expect(lead.displayOffset(at: 5, in: passages) == 15)
     lead.observe(offset: 9, at: 1.1)
-    // Five passages: the limit is two past the recognized one.
+    // Five passages: the limit is one past the recognized one.
     let five = (0..<5).map { TeleprompterPassage(text: "", cues: [], sourceRange: ($0 * 4)..<($0 * 4 + 4)) }
-    // Recognized 9 is in passage 2 (8..<12); two ahead is passage 4, ending at 20.
-    #expect(lead.displayOffset(at: 5, in: five) == 20)
+    // Recognized 9 is in passage 2 (8..<12); one ahead is passage 3, ending at 16.
+    #expect(lead.displayOffset(at: 5, in: five) == 16)
 }
 
 @Test func voiceLeadRestartsTheRateAfterAReread() {

@@ -97,7 +97,8 @@ struct PaywallView: View {
                 .accessibilityIdentifier("shotguide.paywall.unlock")
             }
             if canStartTrial {
-                Button { store.startTrial() } label: { label("Free Trial · 7 Days", filled: false) }
+                // RELPAY1123: buys the free trial product when the App Store offers it, else starts the local trial.
+                Button { Task { await store.startTrial() } } label: { label("Free Trial · 7 Days", filled: false) }
                     .accessibilityIdentifier("shotguide.paywall.trial")
             }
             Button("Restore Purchases") { Task { await store.restore() } }
@@ -144,6 +145,14 @@ struct PurchaseInfoSection: View {
                 .accessibilityIdentifier("shotguide.purchase.status")
             LabeledContent("Price", value: price)
                 .accessibilityIdentifier("shotguide.purchase.price")
+            // RELPAY1123 (user): during the trial the unlock can be bought here too; gone once unlocked.
+            if isTrial {
+                Button(store.unlockProduct.map { "Unlock · \($0.displayPrice)" } ?? "Unlock") {
+                    Task { await store.buyUnlock() }
+                }
+                .disabled(store.busy)
+                .accessibilityIdentifier("shotguide.purchase.unlock")
+            }
             Button("Restore Purchases") { Task { await store.restore() } }
                 .disabled(store.busy)
                 .accessibilityIdentifier("shotguide.purchase.restore")
@@ -161,6 +170,11 @@ struct PurchaseInfoSection: View {
             }
             .accessibilityIdentifier("shotguide.purchase.refund")
         }
+    }
+
+    private var isTrial: Bool {
+        if case .trial = store.access { return true }
+        return false
     }
 
     private var price: String {

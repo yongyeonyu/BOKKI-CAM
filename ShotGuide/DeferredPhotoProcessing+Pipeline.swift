@@ -450,7 +450,9 @@ extension DeferredPhotoProcessing {
         guard let identifier = job.missingLUTIdentifier else { return true }
         do {
             let items = try await CameraLUTLibrary().load()
-            guard let item = items.first(where: { $0.id == identifier }) else {
+            // LUTMERGE1103 / RELLUT1123: a merged or renamed look is found under the identifier it has today.
+            let current = CameraLUTPresets.currentIdentifier(identifier)
+            guard let found = items.first(where: { $0.id == current }) else {
                 job.stage = .blocked
                 job.failures["lut"] = DeferredPhotoProcessingError.missingLUT(
                     identifier
@@ -458,7 +460,17 @@ extension DeferredPhotoProcessing {
                 try? Self.persist(job, at: directory)
                 return false
             }
-            job.lutFile = try Self.persistLUT(item.cube, in: directory)
+            // The job's settings still name the identifier it was queued with, and `loadLUT` checks the stored
+            // cube against them, so the stored copy keeps that name; the metadata written later uses today's.
+            var cube = found.cube
+            if current != identifier {
+                let d = cube.descriptor
+                cube = try CubeLUT(descriptor: LUTDescriptor(identifier: identifier, name: d.name, source: d.source,
+                                                             dimension: d.dimension, size: d.size),
+                                   title: cube.title, domainMinimum: cube.domainMinimum,
+                                   domainMaximum: cube.domainMaximum, values: cube.values)
+            }
+            job.lutFile = try Self.persistLUT(cube, in: directory)
             job.missingLUTIdentifier = nil
             job.failures.removeValue(forKey: "lut")
             try Self.persist(job, at: directory)
@@ -572,7 +584,7 @@ extension DeferredPhotoProcessing {
                     }
                     metadataFields = [
                         "outputRole": "processed",
-                        "lutIdentifier": result.lutIdentifier,
+                        "lutIdentifier": CameraLUTPresets.currentIdentifier(result.lutIdentifier),   // RELLUT1123
                         "lutIntensity": String(result.lutIntensity),
                         "pipeline": "shotguide_deferred_multiphoto_lut"
                     ]
@@ -897,7 +909,7 @@ extension DeferredPhotoProcessing {
             var derivativeMetadata = [
                 "outputRole": "processed",
                 "lutIdentifier": job.regionalLUT?.metadataIdentifier
-                    ?? cube.descriptor.identifier,
+                    ?? CameraLUTPresets.currentIdentifier(cube.descriptor.identifier),   // RELLUT1123
                 "lutIntensity": String(
                     job.regionalLUT?.maximumIntensity ?? intensity
                 ),

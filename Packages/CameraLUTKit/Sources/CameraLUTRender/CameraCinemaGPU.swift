@@ -40,12 +40,17 @@ public enum CameraCinemaLoad: Int, Comparable, Sendable, Codable {
 final class CameraCinemaGPU: @unchecked Sendable {
     /// nil where Metal (or the library) is not available.
     static let shared = CameraCinemaGPU()
-    /// A picture larger than this is left alone: the work buffers are half-float RGBA (8 bytes a pixel).
+    /// The largest picture the one-pass chain draws at its own size: the work buffers are half-float RGBA (8 bytes a
+    /// pixel). RELFIX1123: a larger one (24 and 48 MP stills) takes the processor's reduced path instead of being skipped.
     static let maximumPixels = 16_800_000
 
     let device: MTLDevice
     let queue: MTLCommandQueue
     let ciContext: CIContext
+    /// RELFIX1123: a colour-managed context that writes its working values as they are. The reduced copy of the
+    /// split path is rendered with it from a picture already matched to its own colour space, so the copy holds the
+    /// same encoded values the full-size picture holds when a managed context draws the composite.
+    let managedContext: CIContext
     private let library: MTLLibrary
     private let textureCache: CVMetalTextureCache
     private let lock = NSLock()
@@ -73,6 +78,7 @@ final class CameraCinemaGPU: @unchecked Sendable {
         textureCache = cache
         ciContext = CIContext(mtlCommandQueue: queue, options: [
             .workingColorSpace: NSNull(), .outputColorSpace: NSNull(), .cacheIntermediates: false])
+        managedContext = CIContext(mtlCommandQueue: queue, options: [.outputColorSpace: NSNull(), .cacheIntermediates: false])
     }
 
     func pipeline(_ name: String) -> MTLComputePipelineState? {
@@ -176,6 +182,43 @@ final class CameraCinemaGPU: @unchecked Sendable {
     }
 
     func flushTextureCache() { CVMetalTextureCacheFlush(textureCache, 0) }
+
+    /// RELFIX1123: the pool key of a size, for `trim`.
+    static func sizeKey(_ width: Int, _ height: Int) -> String { key(width, height) }
+
+    /// RELFIX1123: drops the free scratch textures and the picture-buffer pools of these sizes (after a still: its
+    /// sizes are not met again soon, and a 12 MP still left about 100 MB per pooled texture behind). Textures and
+    /// buffers still in use are not touched; they go when their user lets go of them.
+    func trim(sizes: Set<String>) {
+        lock.lock()
+        for size in sizes {
+            freeTextures[size] = nil
+            for prefix in ["in:", "out:"] {
+                if let pool = bufferPools.removeValue(forKey: prefix + size) { CVPixelBufferPoolFlush(pool, .excessBuffers) }
+            }
+        }
+        lock.unlock()
+        flushTextureCache()
+    }
+
+    /// RELFIX1123: drops every free scratch texture and every picture-buffer pool (memory warning, end of a take).
+    func purge() {
+        lock.lock()
+        freeTextures.removeAll()
+        for pool in bufferPools.values { CVPixelBufferPoolFlush(pool, .excessBuffers) }
+        // RELREVIEW1123: output pools are flushed but kept. A writer may still hold up to a dozen of their buffers;
+        // a fresh pool would start its own allocation threshold and double the held memory during a warning.
+        bufferPools = bufferPools.filter { $0.key.hasPrefix("out:") }
+        seenSurfaces.removeAll()
+        lock.unlock()
+        flushTextureCache()
+    }
+
+    /// RELFIX1123: how many scratch textures and buffer pools are kept now (tests).
+    var pooledCounts: (textures: Int, pools: Int) {
+        lock.lock(); defer { lock.unlock() }
+        return (freeTextures.values.reduce(0) { $0 + $1.count }, bufferPools.count)
+    }
 }
 
 /// CINEMA1122: one frame's worth of GPU work: a command buffer, scratch textures taken from the pool and given
@@ -188,6 +231,8 @@ final class CameraCinemaRun {
     private let commands: MTLCommandBuffer
     private var borrowed: [ObjectIdentifier: MTLTexture] = [:]
     private(set) var failed = false
+    /// RELFIX1123: every size this frame took a scratch texture of (a still trims them afterwards).
+    private(set) var sizes = Set<String>()
 
     init?(gpu: CameraCinemaGPU, width: Int, height: Int, state: CameraCinemaTemporalState) {
         guard let commands = gpu.queue.makeCommandBuffer() else { return nil }
@@ -200,6 +245,7 @@ final class CameraCinemaRun {
 
     func texture(_ width: Int, _ height: Int) -> MTLTexture? {
         guard let texture = gpu.takeTexture(width: max(1, width), height: max(1, height)) else { failed = true; return nil }
+        sizes.insert(CameraCinemaGPU.sizeKey(max(1, width), max(1, height)))
         borrowed[ObjectIdentifier(texture)] = texture
         return texture
     }
@@ -310,47 +356,119 @@ public final class CameraCinemaTemporalState: @unchecked Sendable {
 ///
 /// One GPU pass chain per frame: the picture is rendered once into a pooled half-float buffer, every active effect
 /// runs on scratch textures, and the result comes back as a Core Image picture over a pooled buffer. If anything
-/// fails (no Metal, the picture is too large, the pool is at its bound) the picture is returned as it came in.
+/// fails (no Metal, the pool is at its bound) the picture is returned as it came in.
+///
+/// RELFIX1123 (user: a 4K take must keep its resolution): when the picture is larger than `spatialLongEdge` (takes
+/// set it), or larger than `CameraCinemaGPU.maximumPixels` (24 and 48 MP stills), only the layers that blur or spread
+/// light and the time effects run on a reduced copy; the colour stage (print, bleach bypass) and the picture's own
+/// detail stay at full size (`CameraCinemaCompositeKernel`, drawn lazily by whoever renders the result). Other
+/// pictures take the one-pass chain above at their own size, as before.
+///
+/// Thread-safe: the stills processor is shared, so its report and settings are behind a lock and a frame's GPU work
+/// runs under the temporal state's lock.
 public final class CameraCinemaProcessor: @unchecked Sendable {
     /// The processor stills use; it has no earlier frames, so the two temporal effects are off.
     public static let stills = CameraCinemaProcessor(temporal: false)
 
-    public var load: CameraCinemaLoad
+    /// RELFIX1123: the long edge a still above `CameraCinemaGPU.maximumPixels` runs its layers at: the GPU memory of
+    /// a 12 MP still, whatever the still's size.
+    public static let largeStillLongEdge = 4032.0
+
     /// A processor for takes has frame memory; the stills one does not.
     public let isTemporal: Bool
     /// Whether the cinema-scope crop may change the picture's size (stills only: a take keeps its frame size).
     public var allowsCrop: Bool { !isTemporal }
     public let state = CameraCinemaTemporalState()
-    /// What the last frame did, for diagnostics and tests.
-    public private(set) var lastReport = CameraCinemaReport()
 
-    public init(temporal: Bool = true, load: CameraCinemaLoad = .full) {
+    private let lock = NSLock()
+    private var storedLoad: CameraCinemaLoad
+    private var storedSpatialLongEdge: Double?
+    private var storedReport = CameraCinemaReport()
+    /// The largest picture the one-pass chain draws at its own size (tests lower it).
+    let pixelLimit: Int
+    /// The layers' long edge for a picture above `pixelLimit` (tests lower it).
+    let largePictureLongEdge: Double
+
+    public var load: CameraCinemaLoad {
+        get { lock.withLock { storedLoad } }
+        set { lock.withLock { storedLoad = newValue } }
+    }
+
+    /// RELFIX1123: the longest edge the blur, glow, lens and time layers run at; a larger picture runs them on a
+    /// reduced copy and keeps its colour stage and detail at full size. nil (stills) runs everything at full size up to
+    /// `CameraCinemaGPU.maximumPixels`.
+    public var spatialLongEdge: Double? {
+        get { lock.withLock { storedSpatialLongEdge } }
+        set { lock.withLock { storedSpatialLongEdge = newValue } }
+    }
+
+    /// What the last frame did, for diagnostics and tests.
+    public var lastReport: CameraCinemaReport { lock.withLock { storedReport } }
+
+    public convenience init(temporal: Bool = true, load: CameraCinemaLoad = .full) {
+        self.init(temporal: temporal, load: load, pixelLimit: CameraCinemaGPU.maximumPixels,
+                  largePictureLongEdge: Self.largeStillLongEdge)
+    }
+
+    init(temporal: Bool, load: CameraCinemaLoad, pixelLimit: Int, largePictureLongEdge: Double) {
         self.isTemporal = temporal
-        self.load = load
+        storedLoad = load
+        self.pixelLimit = pixelLimit
+        self.largePictureLongEdge = largePictureLongEdge
     }
 
     public var isAvailable: Bool { CameraCinemaGPU.shared != nil }
 
     public func reset() { state.reset() }
 
+    /// RELFIX1123: drops the cinema GPU pools (free scratch textures, picture-buffer pools, the texture cache). Call on a
+    /// memory warning and when a take ends; the next frame builds what it needs again.
+    public static func releaseGPUMemory() { CameraCinemaGPU.shared?.purge() }
+
+    /// RELFIX1123: the reduced size the layers run at for a `width` x `height` picture, or nil when they run at the
+    /// picture's own size. Never above `pixelLimit`, never below 8 pixels a side.
+    static func layerSize(width: Int, height: Int, requestedLongEdge: Double?, pixelLimit: Int,
+                          largePictureLongEdge: Double) -> (width: Int, height: Int)? {
+        guard width > 0, height > 0 else { return nil }
+        let long = Double(max(width, height))
+        var edge: Double?
+        if let requested = requestedLongEdge, requested.isFinite, requested >= 8, long > requested { edge = requested }
+        if width * height > pixelLimit { edge = min(edge ?? largePictureLongEdge, largePictureLongEdge) }
+        guard let edge else { return nil }
+        let ratio = min(edge / long, (Double(pixelLimit) / Double(width * height)).squareRoot())
+        let reduced = (max(8, Int((Double(width) * ratio).rounded(.down))), max(8, Int((Double(height) * ratio).rounded(.down))))
+        return reduced.0 * reduced.1 <= pixelLimit ? reduced : nil
+    }
+
     public func process(_ image: CIImage, canvas: CGRect, stack rawStack: CameraCinemaStack) -> CIImage {
+        let (load, requestedLongEdge) = lock.withLock { (storedLoad, storedSpatialLongEdge) }
         let stack = rawStack.normalized
         let steps = stack.plan(load: load, temporal: isTemporal)
-        lastReport = CameraCinemaReport(steps: steps.map(\.rawValue), load: load)
+        var report = CameraCinemaReport(steps: steps.map(\.rawValue), load: load)
+        defer { lock.withLock { storedReport = report } }
         // An effect that was skipped for load must not leave a stale frame behind.
         if load != .full || !isTemporal { state.reset() }
         let cropped = allowsCrop ? stack.anamorphic.cropRect(for: canvas) : nil
         func finish(_ result: CIImage) -> CIImage { cropped.map { result.cropped(to: $0) } ?? result }
         guard !steps.isEmpty, !canvas.isInfinite, !canvas.isNull else { return finish(image) }
         let width = Int(canvas.width.rounded(.down)), height = Int(canvas.height.rounded(.down))
-        guard width >= 8, height >= 8, width * height <= CameraCinemaGPU.maximumPixels,
-              let gpu = CameraCinemaGPU.shared else {
-            lastReport.skipped = "unavailable"
+        guard width >= 8, height >= 8, let gpu = CameraCinemaGPU.shared else {
+            report.skipped = "unavailable"
             return finish(image)
+        }
+        if width * height > pixelLimit || requestedLongEdge.map({ Double(max(width, height)) > $0 }) == true {
+            guard let layer = Self.layerSize(width: width, height: height, requestedLongEdge: requestedLongEdge,
+                                             pixelLimit: pixelLimit, largePictureLongEdge: largePictureLongEdge) else {
+                report.skipped = "unavailable"
+                return finish(image)
+            }
+            report.layerLongEdge = max(layer.width, layer.height)
+            return finish(processReduced(image, canvas: canvas, layer: layer, steps: steps, stack: stack, load: load,
+                                         gpu: gpu, report: &report) ?? image)
         }
         guard let input = gpu.pictureBuffer(width: width, height: height, held: false),
               let output = gpu.pictureBuffer(width: width, height: height, held: true) else {
-            lastReport.skipped = "pool"
+            report.skipped = "pool"
             return finish(image)
         }
         let source = image.cropped(to: canvas).transformed(by: CGAffineTransform(translationX: -canvas.minX, y: -canvas.minY))
@@ -358,7 +476,7 @@ public final class CameraCinemaProcessor: @unchecked Sendable {
         guard let (inputTexture, inputKeep) = gpu.texture(for: input),
               let (outputTexture, outputKeep) = gpu.texture(for: output),
               let run = CameraCinemaRun(gpu: gpu, width: width, height: height, state: state) else {
-            lastReport.skipped = "texture"
+            report.skipped = "texture"
             return finish(image)
         }
         let ok = state.withLock { () -> Bool in
@@ -377,8 +495,10 @@ public final class CameraCinemaProcessor: @unchecked Sendable {
             return run.finish()
         }
         withExtendedLifetime((inputKeep, outputKeep, input)) {}
+        // RELFIX1123: a still's sizes are not met again soon; its scratch textures and pools go now.
+        if !isTemporal { gpu.trim(sizes: run.sizes.union([CameraCinemaGPU.sizeKey(width, height)])) }
         guard ok else {
-            lastReport.skipped = "gpu"
+            report.skipped = "gpu"
             state.reset()
             return finish(image)
         }
@@ -389,12 +509,124 @@ public final class CameraCinemaProcessor: @unchecked Sendable {
         if CGFloat(width) == canvas.width, CGFloat(height) == canvas.height { return finish(result) }
         return finish(result.composited(over: image.cropped(to: canvas)).cropped(to: canvas))
     }
+
+    /// RELFIX1123: the layers on a reduced copy, the colour stage and the detail at full size. The layers run now (one
+    /// GPU wait at the reduced size); the full-size composite is a Core Image step drawn by whoever renders the result,
+    /// so a take pays no extra wait for it. nil when it could not be drawn (`report.skipped` says why).
+    private func processReduced(_ image: CIImage, canvas: CGRect, layer: (width: Int, height: Int), steps: [CameraCinemaStep],
+                                stack: CameraCinemaStack, load: CameraCinemaLoad, gpu: CameraCinemaGPU,
+                                report: inout CameraCinemaReport) -> CIImage? {
+        guard gpu.pipeline("cinemaComposite") != nil else { report.skipped = "pipeline"; return nil }
+        let layerSteps = steps.filter { !$0.isColour }
+        let space = image.colorSpace
+        // The full-size picture in its own encoding, the values every kernel works on.
+        var full = image.cropped(to: canvas)
+        if let space {
+            guard let matched = full.matchedFromWorkingSpace(to: space) else { report.skipped = "color"; return nil }
+            full = matched
+        }
+        var plan = CameraCinemaCompositeKernel.Plan(canvas: canvas)
+        if steps.contains(.print) {
+            let value = stack.print
+            plan.print = (Float(value.intensity), Float(value.splitTone * max(value.intensity, value.bleachBypass)),
+                          Float(value.bleachBypass))
+        }
+        var inputs = [full]
+        if !layerSteps.isEmpty {
+            let (lw, lh) = layer
+            guard let before = gpu.pictureBuffer(width: lw, height: lh, held: true),
+                  let after = gpu.pictureBuffer(width: lw, height: lh, held: true) else {
+                report.skipped = "pool"
+                return nil
+            }
+            let reduced = full.transformed(by: CGAffineTransform(translationX: -canvas.minX, y: -canvas.minY))
+                .transformed(by: CGAffineTransform(scaleX: CGFloat(lw) / canvas.width, y: CGFloat(lh) / canvas.height))
+            (space == nil ? gpu.ciContext : gpu.managedContext)
+                .render(reduced, to: before, bounds: CGRect(x: 0, y: 0, width: lw, height: lh), colorSpace: nil)
+            guard let (beforeTexture, beforeKeep) = gpu.texture(for: before),
+                  let (afterTexture, afterKeep) = gpu.texture(for: after),
+                  let run = CameraCinemaRun(gpu: gpu, width: lw, height: lh, state: state) else {
+                report.skipped = "texture"
+                return nil
+            }
+            let lastReplacing = layerSteps.lastIndex(where: \.replacesPicture)
+            let timeEffects = layerSteps.contains(.shutterAngle) || layerSteps.contains(.stepPrinting)
+            var drewDiopter = false, drewLens = false
+            let ok = state.withLock { () -> Bool in
+                state.adopt(size: (lw, lh))
+                var current = beforeTexture
+                for (index, step) in layerSteps.enumerated() {
+                    guard let target = run.fullTexture() else { break }
+                    if step.encode(stack, run: run, source: current, destination: target, load: load) {
+                        if current !== beforeTexture { run.release(current) }
+                        current = target
+                        if step == .splitDiopter { drewDiopter = true }
+                        if step == .anamorphic { drewLens = true }
+                    } else {
+                        run.release(target)
+                    }
+                    // After the last layer that replaces the picture: how much full-size detail survives, in alpha.
+                    if index == lastReplacing {
+                        guard let keep = run.fullTexture() else { break }
+                        run.dispatch("cinemaKeep", [beforeTexture, current, keep],
+                                     Self.keepParameters(stack, timeEffects: timeEffects, diopter: drewDiopter, width: lw, height: lh))
+                        if current !== beforeTexture { run.release(current) }
+                        current = keep
+                    }
+                }
+                run.copy(current, to: afterTexture)
+                return run.finish()
+            }
+            withExtendedLifetime((beforeKeep, afterKeep)) {}
+            if !isTemporal { gpu.trim(sizes: run.sizes.union([CameraCinemaGPU.sizeKey(lw, lh)])) }
+            guard ok else {
+                report.skipped = "gpu"
+                state.reset()
+                return nil
+            }
+            let raw: [CIImageOption: Any] = [.colorSpace: NSNull()]
+            inputs.append(CIImage(cvPixelBuffer: after, options: raw))
+            inputs.append(CIImage(cvPixelBuffer: before, options: raw))
+            plan.layerSize = CGSize(width: lw, height: lh)
+            plan.keepInAlpha = lastReplacing != nil
+            if drewLens { plan.setLens(stack.anamorphic, load: load, aspect: Double(lw) / Double(lh)) }
+        }
+        guard var result = try? CameraCinemaCompositeKernel.apply(withExtent: canvas, inputs: inputs,
+                                                                   arguments: plan.arguments) else {
+            report.skipped = "kernel"
+            return nil
+        }
+        if let space {
+            guard let back = result.matchedToWorkingSpace(from: space) else { report.skipped = "color"; return nil }
+            result = back
+        }
+        return result
+    }
+
+    /// RELFIX1123: `cinemaKeep`'s parameters. The diopter's weight is its own kernel's (`CameraSplitDiopter.encode`).
+    static func keepParameters(_ stack: CameraCinemaStack, timeEffects: Bool, diopter: Bool, width: Int, height: Int) -> [Float] {
+        var p: [Float] = [timeEffects ? 1 : 0, 0.008, 0.05, 0, 0, 0, 0, 0, 0, 0]
+        if diopter {
+            let value = stack.splitDiopter.normalized
+            let short = Double(min(width, height))
+            let angle = value.angleDegrees * .pi / 180
+            p[3] = 1
+            p[4] = Float(cos(angle)); p[5] = Float(sin(angle)); p[6] = Float(value.position)
+            p[7] = Float(max(1, value.feather * short)); p[8] = Float(value.intensity)
+            p[9] = value.blurredSide == .far ? 1 : -1
+        }
+        return p
+    }
 }
 
 /// CINEMA1122: what one frame did.
 public struct CameraCinemaReport: Equatable, Sendable {
     public var steps: [String] = []
     public var load: CameraCinemaLoad = .full
-    /// Why the frame went through untouched, when it did: "unavailable", "pool", "texture" or "gpu".
+    /// Why the frame went through untouched, when it did: "unavailable", "pool", "texture", "gpu", and for the reduced
+    /// path (RELFIX1123) "pipeline", "color" or "kernel".
     public var skipped: String?
+    /// RELFIX1123: the long edge the blur, glow, lens and time layers ran at when it was below the picture's own; nil
+    /// when everything ran at full size.
+    public var layerLongEdge: Int?
 }

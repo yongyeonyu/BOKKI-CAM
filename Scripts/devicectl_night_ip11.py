@@ -22,8 +22,9 @@ BUNDLE = "com.taption.shotguide"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "build/validation/IP11NIGHT1101")
 LOCK = os.environ.get("BOKKI_DEVICE_LOCK", f"/tmp/bokki-device-{UDID}.lock")
-MIN_FREE = 20_000_000_000
-REPORT_FILE = {"PERF1011A1": "measurements.json", "IP11OPT001": "measurements.json", "LUTSHOT1101": "shots.json"}
+MIN_FREE = int(os.environ.get("BOKKI_MIN_FREE", "20000000000"))   # NIGHT1123: per device
+REPORT_FILE = {"PERF1011A1": "measurements.json", "IP11OPT001": "measurements.json", "LUTSHOT1101": "shots.json",
+               "REC11T1004": "measurements.json", "SOAK301005": "measurements.json"}   # NIGHT1123: recording probes
 CONTAINER = ["--domain-type", "appDataContainer", "--domain-identifier", BUNDLE]
 
 

@@ -20,6 +20,22 @@ public enum CameraPreviewMenuPlacement {
             : visible.midY
         return CGPoint(x: x, y: y)
     }
+
+    /// NIGHT1123 (menu sweep, iPhone 18 Pro Max, Creator single sensor + overlay with an empty script):
+    /// the reader (zIndex 6) began 16 pt above the bottom of the clear camera pane, so the pane's
+    /// sensor-settings button (zIndex 3) sat under it and real taps opened the script editor instead.
+    /// Trims the pane to the room above a reader that overlaps its bottom, when a whole button still
+    /// fits there; otherwise the pane is kept.
+    public static func area(_ available: CGRect, clearOf obstacle: CGRect) -> CGRect {
+        // RELREVIEW1123: any reader over the button's bottom-trailing spot counts, not only one that reaches the bottom.
+        let button = CGRect(x: available.maxX - controlSize - edgeInset, y: available.maxY - controlSize - edgeInset,
+                            width: controlSize, height: controlSize)
+        guard !obstacle.isEmpty, button.intersects(obstacle),
+              obstacle.minY > available.minY else { return available }
+        let trimmed = CGRect(x: available.minX, y: available.minY,
+                             width: available.width, height: obstacle.minY - available.minY)
+        return trimmed.height >= controlSize + edgeInset * 2 ? trimmed : available
+    }
 }
 
 private extension CGRect {

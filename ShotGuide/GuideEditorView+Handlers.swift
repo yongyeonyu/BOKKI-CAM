@@ -166,6 +166,7 @@ extension GuideEditorView {
                 || (camera.settings.mode == .multiPhoto
                     && !camera.multiPhotoCaptureEnabled)),
             isPhotoIntervalRunning: camera.isPhotoIntervalRunning,
+            photoIntervalStartedAt: camera.photoIntervalStartedAt,
             recordingControlPhase: camera.recordingControlPhase,
             recordingRestartQueued: camera.recordingRestartQueued,
             isCaptureReady: camera.accessState == .ready,

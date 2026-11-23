@@ -1,5 +1,9 @@
 # ShotGuide curated LUTs — LUTSET0908
 
+RELLUT1123: this record lives outside the `ShotGuide/LUTs` folder reference so it is not copied into the app.
+The notice the app ships for the bundled OpenShot / FreshLUTs cubes is in `ShotGuide/OpenSourceNotices.txt`.
+LUTNOCN1031: no look, file or identifier names a Chinese city; one source row below gives the page instead of its title.
+
 Three unmodified 33-point Rec.709 cube files from OpenShot / FreshLUTs are still bundled (five originally).
 Source revision: e8ba8ee612de185e744855869a4e4355a728e7a7
 Source: https://github.com/OpenShot/openshot-qt/tree/e8ba8ee612de185e744855869a4e4355a728e7a7/src/colors
@@ -11,8 +15,8 @@ rows below are kept as the record of the original set.
 
 `summer_platform.cube` ("Seoul", LUTSUM1031) is not from that set: it is generated
 in-house by `Scripts/generate_summer_platform_lut.py` (no third-party LUT data).
-`hong_kong_90s.cube` ("Hanoi"; first named Hong Kong) and `hong_kong_street.cube` ("Tokyo"), LUTHK1031, are likewise
-generated in-house by `Scripts/generate_hong_kong_90s_lut.py`.
+`hanoi_90s.cube` ("Hanoi") and `tokyo_street.cube` ("Tokyo"), LUTHK1031, are likewise
+generated in-house by `Scripts/generate_hanoi_tokyo_luts.py`.
 `hero_cinema.cube` ("Los Angeles") and `pirate_gold.cube` ("Paris"), LUTBB1031, are generated
 in-house by `Scripts/generate_blockbuster_luts.py`.
 `oslo_fjord.cube` ("Oslo", LUTNOR1031) is generated in-house by `Scripts/generate_oslo_lut.py`
@@ -64,7 +68,7 @@ perfect look effortless. Below are the original LUT files which are included in 
 | 213  | Andy                   | CINEMA                             | Rec 709 | Blue     | Neutral  | Cinematic light   | https://freshluts.com/luts/213         | dreamy_cinema.cube             | Cinematic & Blockbuster |
 | 359  | Joas Fickenscher       | Nikon Z6 contrast based..          | Rec 709 | None     | Neutral  | Colorful          | https://freshluts.com/luts/359         | photo_contrast.cube            | Vibrant & Colorful      |
 | 166  | SHAAM WORX             | DIRECTIONS                         | Rec 709 | Green    | Low Key  | Drama             | https://freshluts.com/luts/166         | woodland_drama.cube            | Dark & Moody            |
-| 2426 | Gina                   | Hong Kong 1                        | Rec 709 | Teal     | Neutral  | Cinematic light   | https://freshluts.com/luts/2426        | city_neon_cinema.cube          | Cinematic & Blockbuster |
+| 2426 | Gina                   | (city title, see page)             | Rec 709 | Teal     | Neutral  | Cinematic light   | https://freshluts.com/luts/2426        | city_neon_cinema.cube          | Cinematic & Blockbuster |
 | 178  | SHAAM WORX             | HLG BOSS                           | Rec 709 | Red      | Low Key  | Blockbuster       | https://freshluts.com/luts/178         | bold_red_cinema.cube           | Cinematic & Blockbuster |
 | 153  | SHAAM WORX             | GREEN VINTAGE                      | Rec 709 | Green    | Low Key  | Film emulation    | https://freshluts.com/luts/153         | vintage_green_film.cube        | Film Stock & Vintage    |
 | 160  | SHAAM WORX             | DENOISER SIMPLE                    | Rec 709 | None     | Neutral  | Film emulation    | https://freshluts.com/luts/160         | clean_&_denoise.cube           | Utility & Correction    |

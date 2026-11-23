@@ -322,6 +322,9 @@ struct PostHogDiagnosticsSink: ProductDiagnosticsSink {
             record.attributes = ProductDiagnosticsRedactor.sanitizedAttributes(
                 record.attributes.compactMapValues { $0 as? String ?? String(describing: $0) })
             record.screenName = nil
+            // RELPAY1123: no person or session link on any record.
+            record.distinctId = nil
+            record.sessionId = nil
             return record
         }
         PostHogSDK.shared.setup(config)

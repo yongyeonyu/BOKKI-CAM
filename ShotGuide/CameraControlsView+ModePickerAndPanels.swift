@@ -361,9 +361,15 @@ extension CameraControlsView {
             currentMode: pickerCurrentMode
         )
         if case .selectMode(let committedMode)? = effect {
-            withAnimation(.interactiveSpring(response: 0.2, dampingFraction: 0.9)) {
-                mode = committedMode
-                modePickerCenteredID = committedMode.rawValue
+            // STACKFIX1123: the mode change ran `setMode` and the SwiftUI update it triggers nested inside
+            // this gesture's event stack, which in a Debug build (large -Onone frames) overflowed the
+            // main thread's 1 MB stack (`___chkstk_darwin`, builds 143/145). Starting it from a fresh
+            // run-loop turn leaves that stack out of the chain.
+            DispatchQueue.main.async {
+                withAnimation(.interactiveSpring(response: 0.2, dampingFraction: 0.9)) {
+                    mode = committedMode
+                    modePickerCenteredID = committedMode.rawValue
+                }
             }
         }
         recordModePickerEvent(
@@ -416,6 +422,9 @@ extension CameraControlsView {
             ZStack {
                 ZStack {
                     captureButton
+                    if isPhotoIntervalRunning, photoIntervalShutterSeconds > 0 {
+                        photoIntervalRing(seconds: photoIntervalShutterSeconds)
+                    }
                     shutterModeTitle
                         .frame(
                             width: CameraUIControlMetrics.modeItemWidth,
@@ -429,6 +438,38 @@ extension CameraControlsView {
         }
         .padding(.horizontal, 28)
         .frame(height: 110)
+    }
+
+    /// INTRING1123 (user): Photo with an interval set shows the interval under PHOTO in the shutter.
+    var photoIntervalShutterSeconds: Double {
+        guard mode == .photo, !isRecording else { return 0 }
+        return settings.photoIntervalSeconds
+    }
+
+    static func photoIntervalLabel(_ seconds: Double) -> String {
+        seconds >= 1 || seconds <= 0
+            ? "\(Int(seconds.rounded()))s"
+            : "\(seconds.formatted(.number.precision(.fractionLength(1))))s"
+    }
+
+    /// INTRING1123 (user): while interval photos run, a red arc goes once round the shutter per
+    /// interval (1 s → one turn a second, 10 s → one turn every ten seconds). Same timing as the loop,
+    /// which shoots and then waits `max(1, seconds)`.
+    private func photoIntervalRing(seconds: Double) -> some View {
+        let period = max(1, seconds)
+        return TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+            let start = photoIntervalStartedAt ?? context.date
+            let elapsed = max(0, context.date.timeIntervalSince(start))
+            let progress = elapsed.truncatingRemainder(dividingBy: period) / period
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(Color.red, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .frame(width: CameraUIControlMetrics.videoShutterDiameter,
+                       height: CameraUIControlMetrics.videoShutterDiameter)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var captureButton: some View {
@@ -674,22 +715,28 @@ extension CameraControlsView {
     }
 
     private var shutterModeTitle: some View {
-        Text(recordingControlTitle ?? displayedShutterMode.controlTitle)
-            .font(.system(size: shutterModeTitleFontSize(for: displayedShutterMode), weight: .semibold))
-            .foregroundStyle(
-                displayedShutterMode.usesVideoShutter || isRecording
-                    ? Color.white
-                    : Color.black.opacity(0.78)
-            )
-            .lineLimit(2)
-            .minimumScaleFactor(0.65)
-            .allowsTightening(true)
-            .multilineTextAlignment(.center)
-            .frame(width: CameraUIControlMetrics.modeTextWidth)
-            .rotationEffect(.degrees(contentRotationDegrees))
-            .allowsHitTesting(false)
-            .accessibilityIdentifier(CameraUIAccessibilityID.captureModeLabel)
-            .accessibilityValue(mode.rawValue)
+        VStack(spacing: 1) {
+            Text(recordingControlTitle ?? displayedShutterMode.controlTitle)
+                .font(.system(size: shutterModeTitleFontSize(for: displayedShutterMode), weight: .semibold))
+            if recordingControlTitle == nil, displayedShutterMode == .photo, photoIntervalShutterSeconds > 0 {
+                Text(Self.photoIntervalLabel(photoIntervalShutterSeconds))
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            }
+        }
+        .foregroundStyle(
+            displayedShutterMode.usesVideoShutter || isRecording
+                ? Color.white
+                : Color.black.opacity(0.78)
+        )
+        .lineLimit(2)
+        .minimumScaleFactor(0.65)
+        .allowsTightening(true)
+        .multilineTextAlignment(.center)
+        .frame(width: CameraUIControlMetrics.modeTextWidth)
+        .rotationEffect(.degrees(contentRotationDegrees))
+        .allowsHitTesting(false)
+        .accessibilityIdentifier(CameraUIAccessibilityID.captureModeLabel)
+        .accessibilityValue(mode.rawValue)
     }
 
     private func shutterModeTitleFontSize(for mode: CameraMode) -> CGFloat {

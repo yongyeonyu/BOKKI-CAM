@@ -62,8 +62,17 @@ public enum LensStripPolicy {
             physical: sideLenses.filter { !$0.isVirtual },
             maximumZoom: sideLenses.map(\.maximumZoom).max() ?? 1
         )
-        if !stable.isEmpty { return stable }
-        return mergingPhysicalLenses(existing, lenses: fallbackLenses.filter { !$0.isVirtual })
+        let strip = stable.isEmpty
+            ? mergingPhysicalLenses(existing, lenses: fallbackLenses.filter { !$0.isVirtual })
+            : stable
+        // NIGHT1123 (menu sweep, iPhone 11 Pro): back Portrait delivers depth, which caps the zoom
+        // (2x there). 4x and 8x stayed on the strip and did nothing ("Limited"). Portrait keeps only the
+        // numbers its active camera can reach.
+        if mode == .portrait, let low = activePresets.min(), let reach = activePresets.max() {
+            let reachable = strip.filter { $0 >= low - 0.01 && $0 <= reach + 0.01 }
+            if !reachable.isEmpty { return reachable }
+        }
+        return strip
     }
 
     /// FIX26-1028 (zoom strip): the strip belongs to the camera side, not to the active lens.

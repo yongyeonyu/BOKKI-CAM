@@ -74,7 +74,9 @@ struct ShotGuideApp: App {
             // AUDIT1113 A5: development builds only. Documents is open in the Files app, and the sweep goes by the
             // shape of a name (capitals and digits), so in a customer's hands it could remove their own `TRIP2025`
             // or `GH6-sunset.mov`. A release build writes no reports (the launch flags are compiled out).
-            #if DEBUG
+            // RELFIX1123: `DEBUG` is defined in no build of this app, so this never ran. Test reports
+            // exist only in acceptance builds.
+            #if SHOTGUIDE_RECORDING_ACCEPTANCE
             if !LaunchArguments.hasAnyUITestArgument { CaptureStorageCleanupPolicy.removeTestReports() }
             #endif
             for _ in 0..<30 {

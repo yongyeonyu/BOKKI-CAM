@@ -87,11 +87,13 @@ final class CameraCinemaStackTests: XCTestCase {
         let out = Cinema.read(processor.process(frame.image, canvas: frame.canvas, stack: everything()), 480, 270)
         Cinema.assertClean(out, "critical")
         XCTAssertEqual(processor.lastReport.steps, ["anamorphic", "print"])
-        // The picture cannot be processed (too large): it is returned as it came in.
+        // RELFIX1123: a 24 MP picture (above `CameraCinemaGPU.maximumPixels`) is no longer skipped: its layers run on
+        // a 4032-pixel copy and its colour stage at full size.
         let huge = CIImage(color: .gray).cropped(to: CGRect(x: 0, y: 0, width: 6000, height: 4000))
         let same = processor.process(huge, canvas: huge.extent, stack: everything())
         XCTAssertEqual(same.extent, huge.extent)
-        XCTAssertEqual(processor.lastReport.skipped, "unavailable")
+        XCTAssertNil(processor.lastReport.skipped)
+        XCTAssertEqual(processor.lastReport.layerLongEdge, 4032)
     }
 
     // MARK: Downsample passes and buffer reuse

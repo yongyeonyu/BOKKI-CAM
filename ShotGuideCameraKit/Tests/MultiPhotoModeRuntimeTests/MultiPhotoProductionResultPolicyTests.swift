@@ -3,6 +3,14 @@ import MultiPhotoModeRuntime
 import XCTest
 
 final class MultiPhotoProductionResultPolicyTests: XCTestCase {
+    func testFourGigabytePhonesHoldTheShutterUntilTheTakeIsProcessed() {
+        // iPhone 11 Pro reports about 3.7 GiB; iPhone 18 Pro Max 12 GB.
+        XCTAssertTrue(MultiPhotoProductionResultPolicy.holdsShutterUntilProcessed(physicalMemory: 3_972_000_000))
+        XCTAssertTrue(MultiPhotoProductionResultPolicy.holdsShutterUntilProcessed(physicalMemory: 2_900_000_000))
+        XCTAssertFalse(MultiPhotoProductionResultPolicy.holdsShutterUntilProcessed(physicalMemory: 5_700_000_000))
+        XCTAssertFalse(MultiPhotoProductionResultPolicy.holdsShutterUntilProcessed(physicalMemory: 12_000_000_000))
+    }
+
     func testProductionRoleOrderRemainsRearWideThenTelephotoSequence() {
         XCTAssertEqual(
             MultiPhotoProductionResultPolicy.allowedRoles,

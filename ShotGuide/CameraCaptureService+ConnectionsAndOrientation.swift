@@ -887,11 +887,23 @@ extension CameraCaptureService {
         let started = ProcessInfo.processInfo.systemUptime
         let codec = settings.photoCodec.rawValue
         let mode = settings.mode.rawValue
-        photoOutput.setPreparedPhotoSettingsArray([prepared]) { done, error in
-            CameraDiagnostics.shared.record("photo_settings_prepared", fields: [
-                "mode": mode, "codec": codec, "prepared": String(done),
-                "elapsed_ms": String(format: "%.1f", (ProcessInfo.processInfo.systemUptime - started) * 1000),
-                "error": error?.localizedDescription ?? ""
+        // RELFIX1123: AVFoundation raises an uncatchable-in-Swift exception when a prepared setting
+        // no longer matches the output (format or codec changed under it). Preparing is only a
+        // warm-up, so a refusal is logged and the first shot simply pays the setup cost.
+        let output = photoOutput
+        var caught: NSError?
+        let ok = SGRunCatchingObjCException({
+            output.setPreparedPhotoSettingsArray([prepared]) { done, error in
+                CameraDiagnostics.shared.record("photo_settings_prepared", fields: [
+                    "mode": mode, "codec": codec, "prepared": String(done),
+                    "elapsed_ms": String(format: "%.1f", (ProcessInfo.processInfo.systemUptime - started) * 1000),
+                    "error": error?.localizedDescription ?? ""
+                ])
+            }
+        }, &caught)
+        if !ok {
+            CameraDiagnostics.shared.record("photo_settings_prepare_exception", fields: [
+                "mode": mode, "codec": codec, "reason": caught?.localizedDescription ?? "unknown"
             ])
         }
     }
@@ -1030,7 +1042,8 @@ extension CameraCaptureService {
                     replacement.multichannelAudioMode = .none
                     session.addInput(replacement)
                     currentAudioInputForLayout = replacement
-                } else {
+                } else if session.canAddInput(input) {
+                    // RELFIX1123: addInput without canAddInput raises an uncatchable exception.
                     session.addInput(input)
                 }
                 syncAudioDataOutputLayoutTag()

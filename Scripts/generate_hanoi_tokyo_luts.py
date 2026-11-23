@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Generates the two Hong Kong looks (33-point, Rec.709 in/out) into ShotGuide/LUTSources/.
+"""Generates the Hanoi and Tokyo looks (33-point, Rec.709 in/out) into ShotGuide/LUTSources/.
 
-LUTHK1031c (user: "기존 홍콩 lut도 괜찮았는데 1/2로 나누자"):
-  hong_kong_90s.cube     "Hong Kong" — the 1990s film look (Chungking Express / Fallen Angels era):
-                         a fluorescent green cast through shadows and mids, neon reds, blues muted to teal,
-                         milky black (LUTHK1031 / LUTDIST1031).
-  hong_kong_street.cube  "Tokyo" (renamed by the user: Hong Kong 2 → Japan → Tokyo, LUTCITY1031) — today's street look from the user's reference (Threads @idler.bin,
-                         Hong Kong wedding street set): a red–teal duotone, other hues muted, warm-brown
-                         shadows, matte black (LUTHK1031b).
+LUTHK1031c (user: split the earlier look in two). RELLUT1123 (LUTNOCN1031): files and titles name the cities shown.
+  hanoi_90s.cube     "Hanoi" — a 1990s film look: a fluorescent green cast through shadows and mids, neon reds,
+                     blues muted to teal, milky black (LUTHK1031 / LUTDIST1031).
+  tokyo_street.cube  "Tokyo" (LUTCITY1031) — today's street look tuned by eye on a reference set the user supplied
+                     (Threads @idler.bin): a red–teal duotone, other hues muted, warm-brown shadows, matte black (LUTHK1031b).
 Built from scratch (no third-party LUT), so they carry no licence terms.
 """
 import colorsys
@@ -45,7 +43,7 @@ def s_curve(x: float, amount: float, black: float, white: float) -> float:
 
 
 def film(r: float, g: float, b: float):
-    # Hong Kong: owns hue — a green cast through shadows and mids; mid contrast, milky black.
+    # Hanoi: owns hue — a green cast through shadows and mids; mid contrast, milky black.
     r, g, b = (s_curve(c, 0.55, 0.035, 0.975) for c in (r, g, b))
     h, s, v = colorsys.rgb_to_hsv(r, g, b)
     red = hue_weight(h, s, 5 / 360, 30 / 360)        # neon signs, lipstick, taxis
@@ -100,8 +98,8 @@ def street(r: float, g: float, b: float):
 
 
 LOOKS = {
-    "hong_kong_90s": ("Hong Kong", guard(film)),
-    "hong_kong_street": ("Tokyo", street),
+    "hanoi_90s": ("Hanoi", guard(film)),
+    "tokyo_street": ("Tokyo", street),
 }
 
 

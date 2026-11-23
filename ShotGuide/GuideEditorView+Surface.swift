@@ -1013,12 +1013,21 @@ extension GuideEditorView {
                         menu: AnyView(sensorMenu(for: singleSensorRole)),
                         // CRLAYT1006: full-screen Creator preview continues behind
                         // the reader; its settings button belongs to the clear pane.
+                        // NIGHT1123: and never under the reader, which takes the taps above it.
                         availableFrame: camera.settings.isSingleSensorCreator
-                            ? CGRect(
-                                x: CGFloat(creatorPromptGeometry.camera.x) * proxy.size.width,
-                                y: CGFloat(creatorPromptGeometry.camera.y) * proxy.size.height,
-                                width: CGFloat(creatorPromptGeometry.camera.width) * proxy.size.width,
-                                height: CGFloat(creatorPromptGeometry.camera.height) * proxy.size.height
+                            ? CameraPreviewMenuPlacement.area(
+                                CGRect(
+                                    x: CGFloat(creatorPromptGeometry.camera.x) * proxy.size.width,
+                                    y: CGFloat(creatorPromptGeometry.camera.y) * proxy.size.height,
+                                    width: CGFloat(creatorPromptGeometry.camera.width) * proxy.size.width,
+                                    height: CGFloat(creatorPromptGeometry.camera.height) * proxy.size.height
+                                ),
+                                clearOf: CGRect(
+                                    x: CGFloat(creatorPromptGeometry.prompt.x) * proxy.size.width,
+                                    y: CGFloat(creatorPromptGeometry.prompt.y) * proxy.size.height,
+                                    width: CGFloat(creatorPromptGeometry.prompt.width) * proxy.size.width,
+                                    height: CGFloat(creatorPromptGeometry.prompt.height) * proxy.size.height
+                                )
                             ) : singleMenuFrameAboveLensStrip
                     )
                     .frame(width: proxy.size.width, height: proxy.size.height)

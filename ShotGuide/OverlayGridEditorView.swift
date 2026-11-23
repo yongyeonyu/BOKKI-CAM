@@ -365,8 +365,8 @@ struct OverlayGridEditorView: View {
         toolButton(.freehand)
         shapeMenuButton
         Divider().overlay(.white.opacity(0.22)).frame(height: 32)
-        actionButton("arrow.uturn.backward", identifier: "undo", enabled: !undoHistory.isEmpty, action: undo)
-        actionButton("arrow.uturn.forward", identifier: "redo", enabled: !redoHistory.isEmpty, action: redo)
+        actionButton("arrow.uturn.backward", identifier: "undo", label: "Undo", enabled: !undoHistory.isEmpty, action: undo)
+        actionButton("arrow.uturn.forward", identifier: "redo", label: "Redo", enabled: !redoHistory.isEmpty, action: redo)
     }
 
     /// OVLSEG1111 (user): + and delete beside the selection. A point: + adds one beside it, delete removes it. A line:
@@ -547,6 +547,7 @@ struct OverlayGridEditorView: View {
     private func actionButton(
         _ symbol: String,
         identifier: String,
+        label: String,
         enabled: Bool,
         action: @escaping () -> Void,
         longPressAction: (() -> Void)? = nil
@@ -567,6 +568,8 @@ struct OverlayGridEditorView: View {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             longPressAction()
         })
+        // RELFIX1123: VoiceOver read the SF Symbol name.
+        .accessibilityLabel(label)
         .accessibilityIdentifier("shotguide.camera.overlayGrid.\(identifier)")
     }
 

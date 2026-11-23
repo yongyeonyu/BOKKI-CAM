@@ -213,6 +213,7 @@ extension DeferredCaptureProcessing {
             }
             if !Task.isCancelled {
                 persistFailure(at: journalURL(for: initial), error: error)
+                await publishOriginalsIfProcessingGaveUp(jobID: jobID, error: error)   // RELFIX1123
                 // QPAUSE1031: yielding to capture is a pause, not a failure.
                 if case ProcessingError.resourceConstrained? = error as? ProcessingError {} else {
                     CameraUserNotice.post("Video processing failed")
@@ -298,6 +299,7 @@ extension DeferredCaptureProcessing {
         } catch {
             if Task.isCancelled { throw error }
             persistFailure(at: journalURL(for: job), error: error)
+            await publishOriginalsIfProcessingGaveUp(jobID: jobID, error: error)   // RELFIX1123
             throw error
         }
     }
@@ -323,6 +325,7 @@ extension DeferredCaptureProcessing {
         } catch {
             if Task.isCancelled { throw error }
             persistFailure(at: journalURL(for: job), error: error)
+            await publishOriginalsIfProcessingGaveUp(jobID: jobID, error: error)   // RELFIX1123
             throw error
         }
     }
@@ -419,6 +422,7 @@ extension DeferredCaptureProcessing {
             } catch {
                 if Task.isCancelled { return }
                 persistFailure(at: url, error: error)
+                await publishOriginalsIfProcessingGaveUp(jobID: job.id, error: error)   // RELFIX1123
             }
         }
 
@@ -447,6 +451,7 @@ extension DeferredCaptureProcessing {
                         .appendingPathComponent("deferred-processing.json")
                 ) {
                     persistFailure(at: journalURL(for: migrated), error: error)
+                    await publishOriginalsIfProcessingGaveUp(jobID: migrated.id, error: error)   // RELFIX1123
                 }
             }
         }
@@ -1231,6 +1236,16 @@ extension DeferredCaptureProcessing {
             try retireLegacyJournal(at: legacyURL)
         }
         let journal = journalURL(for: job)
+        // RELFIX1123: written before the journal goes, so a kill or suspension before the 30 s removal never
+        // leaves a journal-less folder that the next launch adopts and saves to Photos a second time.
+        if !job.photoIdentifiers.isEmpty {
+            do {
+                try Self.writeRetiredTake(in: job.directory, jobID: job.id)
+            } catch {
+                CameraDiagnostics.shared.record(error: error, event: "RELFIX1123_retired_marker_write_failed",
+                                                fields: ["job_id": job.id.uuidString])
+            }
+        }
         if fileManager.fileExists(atPath: journal.path) {
             try fileManager.removeItem(at: journal)
         }

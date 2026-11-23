@@ -16,6 +16,21 @@
       "productID" : "com.taption.shotguide.unlock",
       "referenceName" : "BOKKI CAM Unlock",
       "type" : "NonConsumable"
+    },
+    {
+      "displayPrice" : "0.0",
+      "familyShareable" : false,
+      "internalID" : "7C2A5E1002",
+      "localizations" : [
+        {
+          "description" : "Use every BOKKI CAM feature free for 7 days. No charge, no renewal.",
+          "displayName" : "7-Day Trial",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.taption.shotguide.trial7",
+      "referenceName" : "7-Day Trial",
+      "type" : "NonConsumable"
     }
   ],
   "settings" : {

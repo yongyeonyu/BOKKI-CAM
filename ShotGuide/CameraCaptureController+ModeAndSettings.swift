@@ -277,6 +277,10 @@ extension CameraCaptureController {
         state.shotGuideName
     }
 
+    // STACKFIX1123: Debug (-Onone) gives this function a frame of tens of KB; on a mode switch it nests with
+    // three siblings and the SwiftUI layout it triggers, which overflowed the main thread's 1 MB stack
+    // (`___chkstk_darwin`, builds 143/145). Optimising just this function keeps the frame small.
+    @_optimize(speed)
     func setMode(_ mode: CameraMode) {
         guard Self.isEnabledProductMode(mode) else { return }
         if mode != .photo { stopPhotoInterval(reason: "mode_changed") }
@@ -496,6 +500,10 @@ extension CameraCaptureController {
         target.horizonLockMode = current.horizonLockMode
     }
 
+    // STACKFIX1123: Debug (-Onone) gives this function a frame of tens of KB; on a mode switch it nests with
+    // three siblings and the SwiftUI layout it triggers, which overflowed the main thread's 1 MB stack
+    // (`___chkstk_darwin`, builds 143/145). Optimising just this function keeps the frame small.
+    @_optimize(speed)
     func applySettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool = false,
                        restoringModePreferences: Bool = false) {
         guard Self.isEnabledProductMode(updated.mode) else { return }
@@ -935,6 +943,10 @@ extension CameraCaptureController {
         horizonLockPreflightTask = nil
     }
 
+    // STACKFIX1123: Debug (-Onone) gives this function a frame of tens of KB; on a mode switch it nests with
+    // three siblings and the SwiftUI layout it triggers, which overflowed the main thread's 1 MB stack
+    // (`___chkstk_darwin`, builds 143/145). Optimising just this function keeps the frame small.
+    @_optimize(speed)
     private func applyValidatedSettings(_ updated: ShotGuideCaptureSettings, retryMultiCamFormat: Bool) {
         let updated = updated.enforcingAudioPolicy()
         // FMTARG1110: the aspect is not in any format event; an explicit 16:9 request came back 4:3 on iPhone 11.

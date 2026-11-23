@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
+import NaturalLanguage
 import Observation
 import Speech
 
@@ -29,8 +30,8 @@ final class CreatorVoiceFollower {
 
     /// Installs the speech model for the iPhone's language ahead of the first take. Quiet no-op when
     /// the language is unsupported or the model is already there.
-    static func prepareModel() async {
-        guard let recognizer = await Recognizer.make(for: deviceLocale) else { return }
+    static func prepareModel(script: String = "") async {
+        guard let recognizer = await Recognizer.make(for: recognitionLocale(forScript: script)) else { return }
         do {
             guard let request = try await AssetInventory.assetInstallationRequest(supporting: [recognizer.module]) else { return }
             CameraDiagnostics.shared.record("creator_voice_model_prefetch", fields: [
@@ -82,13 +83,13 @@ final class CreatorVoiceFollower {
         }
     }
 
-    func start() {
+    func start(script: String = "") {
         guard runTask == nil else { return }
         generation += 1
         let current = generation
         state = .preparing
         runTask = Task { [weak self] in
-            await self?.run(generation: current)
+            await self?.run(generation: current, script: script)
         }
     }
 
@@ -106,9 +107,9 @@ final class CreatorVoiceFollower {
         if !unsupported { state = .idle }
     }
 
-    private func run(generation current: Int) async {
+    private func run(generation current: Int, script: String) async {
         let started = ProcessInfo.processInfo.systemUptime
-        guard let recognizer = await Recognizer.make(for: Self.deviceLocale) else {
+        guard let recognizer = await Recognizer.make(for: Self.recognitionLocale(forScript: script)) else {
             finish(.unavailable, generation: current, reason: "locale_unsupported", started: started)
             return
         }
@@ -176,6 +177,24 @@ final class CreatorVoiceFollower {
             guard generation == current else { return }
             finish(.unavailable, generation: current, reason: String(describing: error), started: started)
         }
+    }
+
+    /// VOICELANG1123 (user): the recogniser has to hear the language the script is written in. It used the
+    /// iPhone's language, so a Korean script read on an English iPhone was heard as English words
+    /// ("It's had a name, but it's touch given...", 0 matches) and the reader never moved. The script's
+    /// dominant language wins when it is clear; otherwise the iPhone's language is kept.
+    static func recognitionLocale(forScript script: String) -> Locale {
+        let device = deviceLocale
+        let sample = String(script.prefix(2_000))
+        guard sample.count >= 8 else { return device }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(sample)
+        guard let language = recognizer.dominantLanguage,
+              (recognizer.languageHypotheses(withMaximum: 1)[language] ?? 0) >= 0.6 else { return device }
+        if device.language.languageCode?.identifier == language.rawValue.split(separator: "-").first.map(String.init) {
+            return device
+        }
+        return Locale(identifier: language.rawValue)
     }
 
     /// The iPhone's language; Debug acceptance can stand in another with `-ShotGuideUITestVoiceFollowLocale`.

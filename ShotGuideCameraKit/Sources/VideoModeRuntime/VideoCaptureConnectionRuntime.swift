@@ -14,6 +14,9 @@ public enum VideoCaptureConnectionRuntime {
             connection.videoRotationAngle = rotationAngle
         }
         if let mirrored, connection.isVideoMirroringSupported {
+            // RELFIX1123: setting `isVideoMirrored` while automatic mirroring is on raises an
+            // Objective-C exception Swift cannot catch.
+            if connection.automaticallyAdjustsVideoMirroring { connection.automaticallyAdjustsVideoMirroring = false }
             connection.isVideoMirrored = mirrored
         }
         guard let stabilization else { return nil }

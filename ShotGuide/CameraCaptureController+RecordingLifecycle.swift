@@ -237,7 +237,15 @@ extension CameraCaptureController {
                 publishDiagnosticsStatus("Original preserved. Horizon copy failed: " + message)
                 correctionFailureReason = message
             }
-            originals = [staged.url]
+            // RELFIX1123: a take stopped at a writer failure can be the failed writer's fragmented file. As the
+            // launch adoption does, Photos gets a self-contained copy made beside it in the take folder (the
+            // untouched file stays there; the copy is the original only when it reads back complete).
+            let endedEarlyByWriterFailure = native.metadata["recordingEndedEarlyByWriterFailure"] != nil
+            if endedEarlyByWriterFailure {
+                originals = [await DeferredCaptureProcessing.selfContainedMovie(for: staged.url)]
+            } else {
+                originals = [staged.url]
+            }
             // REALTIME1116: the voice isolated while recording waits in the take folder for the voice stage.
             if let liveVoice = LiveVoiceTap.shared.detach() {
                 await keepLiveVoice(liveVoice, in: staged.directory)
@@ -261,7 +269,12 @@ extension CameraCaptureController {
                     native.mode == .cinematic ? "cinematic-horizon.mov" : "horizon.mov")
                 do {
                     try FileManager.default.moveItem(at: derivative, to: destination)
-                    correctedVideoURLs = [destination]
+                    // RELFIX1123: the leveled copy is the one a Horizon writer failure cut short.
+                    if endedEarlyByWriterFailure {
+                        correctedVideoURLs = [await DeferredCaptureProcessing.selfContainedMovie(for: destination)]
+                    } else {
+                        correctedVideoURLs = [destination]
+                    }
                     if AirPodsTrackRecorder.shared.isActive || singleHUD {
                         if let offset = await captureService.recordingCorrectedAudioOffset() {
                             correctedVideoOffsetsFromCommonStart = [offset]

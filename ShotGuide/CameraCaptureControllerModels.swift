@@ -240,6 +240,12 @@ enum CameraUserNotice {
     }
 }
 
+/// MPMEM1123: set when a 4 GB phone's held Multi Photo take has finished processing.
+@MainActor
+final class MultiPhotoHoldFlag {
+    var finished = false
+}
+
 /// EDGE1101: ends a UIKit background task exactly once, whether the work finishes or the system expires it.
 final class MultiPhotoBackgroundTaskBox: @unchecked Sendable {
     var identifier: UIBackgroundTaskIdentifier = .invalid

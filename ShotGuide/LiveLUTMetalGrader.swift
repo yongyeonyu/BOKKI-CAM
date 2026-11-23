@@ -135,6 +135,9 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     private let sensor: CameraLUTSensorContext?
     private let prepared: CameraPreparedLUTCube?
     private let finish: CameraLUTFinish?
+    /// RELFIX1123: what the Core Image fallback (`LiveLUTFrameGrader`) needs to grade a frame as this grader does.
+    var sensorContext: CameraLUTSensorContext? { sensor }
+    var preparedCube: CameraPreparedLUTCube? { prepared }
     private let faceStrength: Double?
     /// LOGFILM1122: the frames are Apple Log code values. Core Image has no such space, so the lattice starts from the
     /// engine's own decode (Log, scene light, highlight shoulder) and the picture leaves as Rec. 2020 SDR.
@@ -967,9 +970,10 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
         }
         var current = source
         if let grader {
+            let faces = grader.liveFaces(in: source)
             if let destination = makeBuffer(like: source),
-               grader.render(source: source, destination: destination, faces: grader.liveFaces(in: source),
-                             faceColors: grader.liveFaceColors) || renderOnCoreImage(grader, source, to: destination) {
+               grader.render(source: source, destination: destination, faces: faces,
+                             faceColors: grader.liveFaceColors) || renderOnCoreImage(grader, source, to: destination, faces: faces) {
                 propagate(from: source, to: destination)
                 current = destination
                 lock.withLock { graded += 1 }
@@ -1050,11 +1054,19 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
     }
 
     /// A frame the GPU pass could not serve still takes the look, so the file has no ungraded frames in it.
-    private func renderOnCoreImage(_ grader: LiveLUTMetalGrader, _ source: CVPixelBuffer, to destination: CVPixelBuffer) -> Bool {
+    /// RELFIX1123: not while the GPU gate is closed (this render waits on the GPU too; the Metal pass refused for that
+    /// reason), and graded as the deferred export grades a take (`CameraLUTVideoProcessor`): the frame's colour
+    /// contract, the grader's prepared cube, the faces and their colours, the sensor context and the look's finish.
+    private func renderOnCoreImage(_ grader: LiveLUTMetalGrader, _ source: CVPixelBuffer, to destination: CVPixelBuffer,
+                                   faces: [CGRect]) -> Bool {
+        guard GPUForegroundGate.allowsGPUWait else { return false }
         let image = CIImage(cvPixelBuffer: source)
         guard let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3),
-              let graded = CameraLUTRenderer.filteredImage(image, item: grader.item, intensity: grader.amount,
-                                                           colorSpace: space) else { return false }
+              let graded = CameraLUTRenderer.filteredImage(
+                image, item: grader.item, intensity: grader.amount,
+                colorContract: CameraVideoColorProfile.read(from: source).colorContract,
+                preparedCubeData: grader.preparedCube, canvas: image.extent, faces: faces,
+                faceColors: faces.isEmpty ? nil : grader.liveFaceColors, sensor: grader.sensorContext) else { return false }
         CameraGPUResources.context(.realtime).render(graded, to: destination, bounds: image.extent, colorSpace: space)
         return true
     }

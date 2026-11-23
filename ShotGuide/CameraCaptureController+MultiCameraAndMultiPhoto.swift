@@ -529,6 +529,8 @@ extension CameraCaptureController {
     }
 
     func focusAndExpose(atDevicePoint devicePoint: CGPoint) {
+        // RELFIX1123: a NaN point (zero-size preview during a layout change) passes the clamps below.
+        guard devicePoint.x.isFinite, devicePoint.y.isFinite else { return }
         let captureGeneration = lifecycleGeneration
         let requestedMode = settings.mode
         Task {
@@ -713,6 +715,8 @@ extension CameraCaptureController {
     private func startPhotoInterval(source: String) {
         let seconds = settings.photoIntervalSeconds
         guard seconds > 0, photoIntervalLoop.task == nil else { return }
+        let anchor = Date()
+        photoIntervalStartedAt = anchor
         isPhotoIntervalRunning = true
         photoIntervalLoop.tally = PhotoIntervalTally()
         publishDiagnosticsStatus("Interval photos every \(Int(seconds.rounded())) s. Press the shutter to stop.")
@@ -731,7 +735,11 @@ extension CameraCaptureController {
                     capture(source: "photo_interval")
                     photoIntervalLoop.bypass = false
                 }
-                let wait = max(1, settings.photoIntervalSeconds)
+                // INTRING1123 (user): wait for the next whole turn of the ring instead of a fixed gap after
+                // the shot, so the time the shot itself takes does not slide it away from 12 o'clock.
+                let period = max(1, settings.photoIntervalSeconds)
+                let turns = (Date().timeIntervalSince(anchor) / period).rounded(.down) + 1
+                let wait = max(0.05, anchor.addingTimeInterval(turns * period).timeIntervalSinceNow)
                 try? await Task.sleep(for: .seconds(wait))
             }
             if let self { finishPhotoInterval(shots: photoIntervalLoop.tally.savedShots, reason: "stopped") }
@@ -754,6 +762,7 @@ extension CameraCaptureController {
         photoIntervalLoop.task?.cancel()
         photoIntervalLoop.task = nil
         isPhotoIntervalRunning = false
+        photoIntervalStartedAt = nil
         // B4/E7: a shot that is only counting down is cancelled; one already exposed finishes by itself.
         if countdown != nil, isBusy {
             invalidateCaptureTask(resetBusy: true)
@@ -769,6 +778,7 @@ extension CameraCaptureController {
         photoIntervalLoop.task = nil
         guard isPhotoIntervalRunning else { return }
         isPhotoIntervalRunning = false
+        photoIntervalStartedAt = nil
         CameraDiagnostics.shared.record("photo_interval_finished", fields: [
             "shots": String(shots), "reason": reason
         ])
@@ -786,6 +796,12 @@ extension CameraCaptureController {
               let payload = nativeResult.photoPayload,
               let depth = payload.depthData,
               nativeResult.metadata["shotguideHorizonLevelledDegrees"] == nil else { return }
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        // NIGHT1123: the review's full-screen cover stops the camera on appear, and stop() cancels the
+        // running acceptance probe (iPhone 18 Pro Max, Portrait x5 failed with CancellationError after
+        // the second shot). Unattended photo runs have nobody to answer the review.
+        if LaunchArguments.has(.uiTestRecordingRepeat) { return }
+        #endif
         let formats: Set<OSType> = [kCVPixelFormatType_DisparityFloat16, kCVPixelFormatType_DisparityFloat32]
         portraitDepthReview = PortraitDepthReview(
             imageData: nativeResult.data ?? payload.imageData,
@@ -1289,6 +1305,11 @@ extension CameraCaptureController {
     private func scheduleSensorRAWReview(for result: CaptureResult, codec: CapturePhotoCodec) {
         guard SensorRAWReviewRenderer.shouldRender(codec: codec, metadata: result.metadata),
               let data = result.data else { return }
+        #if SHOTGUIDE_RECORDING_ACCEPTANCE
+        // NIGHT1123: like the Portrait depth review, this cover stops the camera on appear and so cancels
+        // the unattended probe (iPhone 18 Pro Max, RAW x5 failed with CancellationError after one shot).
+        if LaunchArguments.has(.uiTestRecordingRepeat) { return }
+        #endif
         sensorRAWReviewTask = Task { [weak self] in
             let rendered = await Task.detached(priority: .userInitiated) {
                 SensorRAWReviewRenderer.render(data)
@@ -1574,16 +1595,40 @@ extension CameraCaptureController {
                         metadata: processingMetadata, savedToPhotos: false
                     )
                     multiPhotoCaptureReadbackValue = "state=processing_lut;take_id=" + takeID
-                    schedulePriorityPhotoProcessing(takeID: takeID)
+                    let processing = schedulePriorityPhotoProcessing(takeID: takeID)
                     guard captureTaskCoordinator.finish(if: captureGeneration) else { return }
                     captureOrientationState = nil
                     updateVideoRotation()
                     try validateMultiPhotoCapture(generation: generation)
                     countdown = nil
                     multiPhotoProgress = nil
-                    isBusy = false
+                    // MPMEM1123: a 4 GB phone keeps the shutter busy until this take is processed.
+                    let holdsShutter = MultiPhotoProductionResultPolicy.holdsShutterUntilProcessed(
+                        physicalMemory: ProcessInfo.processInfo.physicalMemory)
+                    if !holdsShutter { isBusy = false }
                     photoLibrarySync.refresh()
                     await restoreMultiPhotoPreviewIfNeeded(generation: generation)
+                    if holdsShutter {
+                        // RELREVIEW1123: the shutter shows why it waits, and never waits longer than 30 s.
+                        multiPhotoProgress = MultiPhotoWorkProgress(
+                            stage: .processing, completed: 0, total: staged.take.assets.count)
+                        let heldAt = Date()
+                        let done = MultiPhotoHoldFlag()
+                        Task { await processing.value; done.finished = true }
+                        while !done.finished, Date().timeIntervalSince(heldAt) < 30,
+                              lifecycleGeneration == generation {
+                            try? await Task.sleep(for: .milliseconds(100))
+                        }
+                        CameraDiagnostics.shared.record("multi_photo_shutter_held_for_processing", fields: [
+                            "take_id": takeID,
+                            "finished": String(done.finished),
+                            "milliseconds": String(Int(Date().timeIntervalSince(heldAt) * 1000))
+                        ])
+                        if lifecycleGeneration == generation {
+                            multiPhotoProgress = nil
+                            isBusy = false
+                        }
+                    }
                     return
                 }
                 guard captureTaskCoordinator.finish(if: captureGeneration) else { return }

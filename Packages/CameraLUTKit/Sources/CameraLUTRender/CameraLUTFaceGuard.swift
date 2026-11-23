@@ -33,7 +33,7 @@ public enum CameraLUTFaceGuard {
         "shotguide-golden_years_film": 0.60,    // Rome (15.8)
         "shotguide-sydney_print": 0.50,         // Sydney (12.8, user)
         "shotguide-faded_memories": 0.50,       // Havana (12.3)
-        "shotguide-hong_kong_90s": 0.60,        // Hanoi (10.9)
+        "shotguide-hanoi_90s": 0.60,        // Hanoi (10.9)
         // Selective colour: the face keeps some colour against the grey (user, Berlin)
         "shotguide-dublin_green": 0.45,         // Dublin (12.2)
         "shotguide-berlin_gray": 0.45,          // Berlin (10.0)

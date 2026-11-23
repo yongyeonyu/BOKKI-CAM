@@ -144,6 +144,44 @@ extension DeferredCaptureProcessing {
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(takeMarkerName))
     }
 
+    // MARK: - RELFIX1123 retired takes
+
+    /// RELFIX1123: left in a take folder when its job is retired (the journal is removed, Photos has the take).
+    /// The working files went only through an in-memory 30 s wait (`scheduleFinishedTakeRemoval`); a suspension or
+    /// kill before it left a folder with no journal and no marker, which the next launch adopted and saved to
+    /// Photos again. Adoption skips a folder with this file, and the storage sweep removes it.
+    static let retiredTakeName = "take-retired.json"
+    /// The sweep leaves a retired folder this long, as `scheduleFinishedTakeRemoval` does: the controller may
+    /// still read the returned URLs for the recent result.
+    static let retiredTakeRemovalDelaySeconds: TimeInterval = 30
+
+    struct RetiredTake: Codable, Sendable {
+        var version = 1
+        var retiredAt = Date()
+        var jobID: UUID
+    }
+
+    nonisolated static func writeRetiredTake(in directory: URL, jobID: UUID) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(RetiredTake(jobID: jobID))
+            .write(to: directory.appendingPathComponent(retiredTakeName), options: .atomic)
+    }
+
+    /// nil when the folder has no retired marker. An unreadable one still means "retired"; its age then counts
+    /// from the file's own modification date.
+    nonisolated static func readRetiredTake(in directory: URL) -> RetiredTake? {
+        let url = directory.appendingPathComponent(retiredTakeName)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let retired = try? decoder.decode(RetiredTake.self, from: data) { return retired }
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+            .flatMap { $0 } ?? .distantPast
+        return RetiredTake(retiredAt: modified, jobID: UUID())
+    }
+
     nonisolated static func stagingRoot() throws -> URL {
         try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil,
                                     create: true).appendingPathComponent("ShotGuide/DualCaptures", isDirectory: true)
@@ -449,6 +487,8 @@ extension DeferredCaptureProcessing {
             guard !fileManager.fileExists(atPath: take.appendingPathComponent("deferred-processing.json").path),
                   !fileManager.fileExists(atPath: take.appendingPathComponent("photo-library-pending.json").path)
             else { continue }
+            // RELFIX1123: a finished take whose folder outlived its removal is in Photos already; the sweep removes it.
+            if readRetiredTake(in: take) != nil { continue }
             let marker = readTakeMarker(in: take)
             if marker?.launchID == environment.launchID { continue }                        // this launch's Stop
             if marker == nil, latestModification(of: take) >= environment.launchedAt { continue } // recording now

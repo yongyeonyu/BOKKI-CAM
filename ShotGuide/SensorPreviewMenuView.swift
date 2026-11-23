@@ -54,6 +54,16 @@ struct SensorIntervalEditor: View {
                         .textFieldStyle(.roundedBorder)
                         .focused($fieldFocused)
                         .onSubmit(commitText)
+                        // INTKEY1123 (user): the number pad has no return key. "Enter" applies the value and
+                        // closes the keyboard.
+                        .toolbar {
+                            ToolbarItemGroup(placement: .keyboard) {
+                                Spacer()
+                                Button("Enter", action: commitText)
+                                    .font(.body.weight(.semibold))
+                                    .accessibilityIdentifier("shotguide.sensorMenu.interval.enter")
+                            }
+                        }
                         .accessibilityIdentifier("shotguide.sensorMenu.interval.field")
                     Button("Set", action: commitText).font(.subheadline.weight(.semibold))
                 }

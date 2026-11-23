@@ -91,8 +91,8 @@ public struct CameraLUTFinish: Equatable, Sendable, Codable {
         "shotguide-miami_neon": CameraLUTFinish(vignette: 0.25, bloom: 0.8, halation: 0.5),   // Miami
         "shotguide-prague_dusk": CameraLUTFinish(vignette: 0.30, bloom: 0.10),                // Prague
         "shotguide-singapore_neon": CameraLUTFinish(vignette: 0.20, bloom: 0.30),             // Singapore
-        "shotguide-hong_kong_street": CameraLUTFinish(bloom: 0.25),                           // Tokyo
-        "shotguide-hong_kong_90s": CameraLUTFinish(vignette: 0.20, bloom: 0.15, halation: 0.30), // Hanoi
+        "shotguide-tokyo_street": CameraLUTFinish(bloom: 0.25),                           // Tokyo
+        "shotguide-hanoi_90s": CameraLUTFinish(vignette: 0.20, bloom: 0.15, halation: 0.30), // Hanoi
         "shotguide-dubai_cyber": CameraLUTFinish(vignette: 0.20, bloom: 0.35),                // Dubai
         // Clean and bright
         "shotguide-santorini_airy": CameraLUTFinish(bloom: 0.25),                             // Santorini

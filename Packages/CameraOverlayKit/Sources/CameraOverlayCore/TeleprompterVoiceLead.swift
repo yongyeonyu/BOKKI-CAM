@@ -1,21 +1,23 @@
 import Foundation
 
-/// VOICELEAD1120: speech recognition reports a word about a second after it is said, so a prompter that
-/// shows the recognized position is always a beat behind the speaker. This keeps the reading position
+/// VOICELEAD1120: speech recognition reports a word a moment after it is said, so a prompter that
+/// shows the recognized position is a beat behind the speaker. This keeps the reading position a little
 /// ahead by the speaker's own pace: recognized offset + speaking rate x (latency + time since the last
-/// move), and never more than two passages past the recognized one.
+/// move), and never past the passage after the recognized one.
+/// VOICESYNC1123: with volatile and fast results the recognized offset already matches the spoken
+/// position within about half a second (iPhone 18 Pro Max, Korean TTS at 6.4 characters a second over
+/// 23 s), while the old 0.8 s + 1 s lead and two passages ahead put the shown line 1.3-2.6 s early.
+/// The lead now only covers the gap between result bursts.
 /// Pure and bounded (a fixed number of rate samples); the reader feeds it every recognition result.
 public struct TeleprompterVoiceLead: Sendable {
-    /// Recognition delay measured on iPhone 18 Pro Max (ko/en, 120-260 wpm): 0.1-1.5 s, mean about 0.9 s.
-    /// Results arrive in bursts about a second apart; the reader re-evaluates the lead between them, so
-    /// the base stays below the mean (1.2 s with no re-evaluation measured no better than 0.8 s).
-    public static let latency: TimeInterval = 0.8
+    /// Delay between a spoken word and its volatile result (VOICESYNC1123: about 0-0.5 s).
+    public static let latency: TimeInterval = 0.3
     /// After this long without a recognized move the speaker has paused: the lead stops growing.
-    public static let extrapolationLimit: TimeInterval = 1.0
+    public static let extrapolationLimit: TimeInterval = 0.6
     /// The rate needs at least this much speech before the lead turns on.
     static let minimumRateSpan: TimeInterval = 0.6
-    /// Short passages (about a second of English each) need room for a full second of lead.
-    static let passagesAhead = 2
+    /// The shown line is at most the one after the line being spoken.
+    static let passagesAhead = 1
     /// The rate looks back this far, so a change of pace shows within a few seconds.
     static let rateWindow: TimeInterval = 4.0
     static let sampleLimit = 32
@@ -62,7 +64,7 @@ public struct TeleprompterVoiceLead: Sendable {
     }
 
     /// Source offset the reader should show at `time`: ahead of the recognized offset, but never past
-    /// the end of the second passage after the one being spoken.
+    /// the end of the passage after the one being spoken.
     public func displayOffset(at time: TimeInterval, in passages: [TeleprompterPassage]) -> Int {
         guard let rate, let last = samples.last, !passages.isEmpty else { return recognizedOffset }
         let since = min(Self.extrapolationLimit, max(0, time - last.time))

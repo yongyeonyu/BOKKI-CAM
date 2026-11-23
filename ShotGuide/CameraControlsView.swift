@@ -75,6 +75,8 @@ struct CameraControlsView: View {
     let isCaptureDisabled: Bool
     /// INTERVAL1120: while interval photos run the shutter looks like a recording one: red ring and a stop square.
     let isPhotoIntervalRunning: Bool
+    /// INTRING1123: start of the running interval; the shutter ring turns once per interval from here.
+    let photoIntervalStartedAt: Date?
     let recordingControlPhase: RecordingControlPhase
     let recordingRestartQueued: Bool
     let isCaptureReady: Bool
@@ -202,6 +204,7 @@ struct CameraControlsView: View {
         recentResult: CaptureResult? = nil,
         isCaptureDisabled: Bool = false,
         isPhotoIntervalRunning: Bool = false,
+        photoIntervalStartedAt: Date? = nil,
         recordingControlPhase: RecordingControlPhase = .idle,
         recordingRestartQueued: Bool = false,
         isCaptureReady: Bool = false,
@@ -269,6 +272,7 @@ struct CameraControlsView: View {
         self.recentResult = recentResult
         self.isCaptureDisabled = isCaptureDisabled
         self.isPhotoIntervalRunning = isPhotoIntervalRunning
+        self.photoIntervalStartedAt = photoIntervalStartedAt
         self.recordingControlPhase = recordingControlPhase
         self.recordingRestartQueued = recordingRestartQueued
         self.isCaptureReady = isCaptureReady

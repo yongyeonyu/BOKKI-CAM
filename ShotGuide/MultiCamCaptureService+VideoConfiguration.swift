@@ -245,6 +245,7 @@ extension MultiCamCaptureService {
         cancelledOperationRestart?.cancel()
         cancelledOperationRestart = nil
         try await checkpoint()
+        guard !sessionWedged else { throw Self.wedgedSessionError }
         guard !isRecording, !isFinishingRecording, pendingGraphTeardownCount == 0,
               let front = frontInput?.device,
               let back = backInput?.device else { throw CaptureError.notConfigured }
@@ -256,8 +257,8 @@ extension MultiCamCaptureService {
             backQueue.sync { }
         }
         defer {
-            if resumesPreview, configured, !session.isRunning {
-                if Task.isCancelled { scheduleRestartAfterCancelledOperation() } else { session.startRunning() }
+            if resumesPreview, !sessionWedged, configured, !session.isRunning {
+                if Task.isCancelled { scheduleRestartAfterCancelledOperation() } else { startSessionBounded(phase: "video_configuration_resume") }
             }
         }
         // MCRES1029B: "Automatic" stays at 1080p on iPhone 11-class phones (policy + tests in

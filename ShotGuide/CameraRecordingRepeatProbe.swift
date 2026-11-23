@@ -1,5 +1,6 @@
 #if SHOTGUIDE_RECORDING_ACCEPTANCE
 import CameraMediaProcessing
+import enum CameraLUTRender.CameraLUTPresets
 import CameraHardwareKit
 import Foundation
 import CameraCore
@@ -440,7 +441,8 @@ final class CameraRecordingRepeatProbe {
                         self.camera.availableLUTs.contains { !$0.isIdentity && $0.cube.descriptor.dimension == .threeD }
                     }
                     // LUTRECIPE1102: `-ShotGuideUITestRecordingLook <id>` picks the look to time.
-                    let asked = argument(.uiTestRecordingLook)
+                    // RELREVIEW1123: an old queue may still name a renamed look.
+                    let asked = argument(.uiTestRecordingLook).map(CameraLUTPresets.currentIdentifier)
                     guard let lut = camera.availableLUTs.first(where: {
                         !$0.isIdentity && $0.cube.descriptor.dimension == .threeD && (asked == nil || $0.id == asked)
                     }) else { throw error("Color-effect acceptance requires an installed 3D LUT") }
@@ -1197,7 +1199,27 @@ final class CameraRecordingRepeatProbe {
                 // preserve the requested effects and verify the durable job's full contract.
                 var outputReadback: DeferredPhotoProcessing.LongRunPhotoReadback?
                 try await wait("photo_\(index)_composition_saved", timeout: 600) {
-                    outputReadback = try await DeferredPhotoProcessing.shared.longRunPhotoReadback(takeID: id)
+                    do {
+                        outputReadback = try await DeferredPhotoProcessing.shared.longRunPhotoReadback(takeID: id)
+                    } catch DeferredPhotoProcessingError.missingJob {
+                        // NIGHT1123 (iPhone 11 Pro, Portrait x5): `removeFinishedJobs()` may reclaim a completed job
+                        // whose files are all in Photos before this read. The capture result still lists the saved
+                        // Photos IDs; the saved-asset checks below read those back from Photos.
+                        let metadata = self.camera.recentResult?.metadata ?? [:]
+                        let saved = { (key: String) in (metadata[key] ?? "").split(separator: ";").map(String.init) }
+                        guard self.mode != .multiPhoto,   // Multi Photo's composition contract needs the job itself
+                              metadata["processingJobID"] == id, metadata["processingState"] == "complete",
+                              !saved("originalPhotoLibraryIdentifiers").isEmpty else {
+                            throw self.error("Photo job \(id) is gone before its outputs were confirmed")
+                        }
+                        outputReadback = DeferredPhotoProcessing.LongRunPhotoReadback(
+                            identifiers: Array(Set(saved("originalPhotoLibraryIdentifiers") + saved("photoLibraryIdentifiers"))).sorted(),
+                            originals: saved("originalPhotoLibraryIdentifiers"), derivatives: saved("photoLibraryIdentifiers"),
+                            capturedAt: self.camera.recentResult?.capturedAt ?? Date(), fullContractCompleted: true,
+                            unavailableCompositionReason: nil)
+                        await self.add("photo_job_reclaimed_before_readback", cycle: index, start: start,
+                                  fields: ["processing_job_id": id])
+                    }
                     if outputReadback != nil { return true }
                     let queue = await DeferredPhotoProcessing.shared.queueSnapshot()
                     if let item = queue.first(where: { $0.id == "photo:" + id }), item.canStart {

@@ -476,10 +476,12 @@ extension CameraCaptureController {
         CaptureIdleScheduler.schedule()
     }
 
-    func schedulePriorityPhotoProcessing(takeID: String) {
+    /// MPMEM1123: returns the task so a 4 GB phone's Multi Photo shutter can wait for it.
+    @discardableResult
+    func schedulePriorityPhotoProcessing(takeID: String) -> Task<Void, Never> {
         let pending = recentResult?.metadata["processingJobID"] == takeID ? recentResult : nil
         let taskID = UUID()
-        priorityProcessingTasks[taskID] = Task(priority: .userInitiated) { [weak self] in
+        let task = Task(priority: .userInitiated) { [weak self] in
             defer {
                 self?.priorityProcessingTasks.removeValue(forKey: taskID)
                 CaptureIdleScheduler.schedule()
@@ -671,6 +673,8 @@ extension CameraCaptureController {
                 self?.publishError(error)
             }
         }
+        priorityProcessingTasks[taskID] = task
+        return task
     }
 
     // RECSP1015A: decoding an album cover must not hold the capture graph lease.

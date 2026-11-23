@@ -51,6 +51,42 @@ public enum AccessPolicy {
     }
 }
 
+/// RELPAY1123: one verified App Store transaction, reduced to what access needs. The app builds these from
+/// `Transaction.currentEntitlements` so the decision below stays free of StoreKit.
+public struct StoreEntitlement: Equatable, Sendable {
+    public var productID: String
+    public var purchaseDate: Date
+    public var originalPurchaseDate: Date?
+    public var revoked: Bool
+
+    public init(productID: String, purchaseDate: Date, originalPurchaseDate: Date? = nil, revoked: Bool = false) {
+        self.productID = productID
+        self.purchaseDate = purchaseDate
+        self.originalPurchaseDate = originalPurchaseDate
+        self.revoked = revoked
+    }
+}
+
+extension AccessPolicy {
+    /// RELPAY1123: what the App Store's transactions grant. Only the unlock product unlocks; the free trial product
+    /// (a 0-price non-consumable, guideline 3.1.1) only gives a start date: the earliest purchase date of its
+    /// unrevoked transactions. A revoked transaction counts for nothing.
+    public static func entitlements(_ transactions: [StoreEntitlement], unlockID: String,
+                                    trialID: String) -> (unlocked: Bool, trialStart: Date?) {
+        let live = transactions.filter { !$0.revoked }
+        let unlocked = live.contains { $0.productID == unlockID }
+        let trialDates = live.filter { $0.productID == trialID && $0.productID != unlockID }
+            .flatMap { [$0.purchaseDate, $0.originalPurchaseDate] }
+        return (unlocked, earliestTrialStart(trialDates))
+    }
+
+    /// RELPAY1123: the trial start when several sources know one (the App Store's trial purchase, the keychain, this run):
+    /// the earliest wins, so a second source can never restart or lengthen a trial.
+    public static func earliestTrialStart(_ candidates: [Date?]) -> Date? {
+        candidates.compactMap { $0 }.min()
+    }
+}
+
 extension AccessPolicy {
     /// Whether the camera screen may stay up. A take that is running when the trial ends (or a purchase is refunded) is never
     /// cut: it is saved to its end and only then does the lock appear, so only the next start is blocked.

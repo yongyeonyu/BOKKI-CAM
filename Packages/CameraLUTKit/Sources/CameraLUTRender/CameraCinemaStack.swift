@@ -9,6 +9,15 @@ import Metal
 enum CameraCinemaStep: String, CaseIterable {
     case shutterAngle, stepPrinting, splitDiopter, anamorphic, blackProMist, halation, print
 
+    /// RELFIX1123: per-pixel colour only (no neighbour is read), so it runs at the picture's full size on the reduced
+    /// path (`CameraCinemaProcessor.spatialLongEdge`). Every other step blurs, spreads light, warps or reads earlier
+    /// frames and runs on the reduced copy.
+    var isColour: Bool { self == .print }
+
+    /// RELFIX1123: replaces the picture where it draws (a motion blur, a held frame, an out-of-focus side), so the
+    /// full-size picture's own detail must fade there; the light layers only add to it.
+    var replacesPicture: Bool { self == .shutterAngle || self == .stepPrinting || self == .splitDiopter }
+
     func encode(_ stack: CameraCinemaStack, run: CameraCinemaRun, source: MTLTexture, destination: MTLTexture,
                 load: CameraCinemaLoad) -> Bool {
         switch self {

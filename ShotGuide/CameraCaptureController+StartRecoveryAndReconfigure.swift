@@ -259,6 +259,10 @@ extension CameraCaptureController {
         CameraLaunchJournal.clearRecovery()
     }
 
+    // STACKFIX1123: Debug (-Onone) gives this function a frame of tens of KB; on a mode switch it nests with
+    // three siblings and the SwiftUI layout it triggers, which overflowed the main thread's 1 MB stack
+    // (`___chkstk_darwin`, builds 143/145). Optimising just this function keeps the frame small.
+    @_optimize(speed)
     func applySettings(_ updated: ShotGuideCaptureSettings, requiresReconfiguration: Bool) {
         guard Self.isEnabledProductMode(updated.mode) else { return }
         if requiresReconfiguration, startupTask != nil, accessState != .ready {

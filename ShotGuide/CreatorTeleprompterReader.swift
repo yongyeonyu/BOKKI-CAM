@@ -262,9 +262,9 @@ struct CreatorTeleprompterReader: View {
         .accessibilityIdentifier("shotguide.creator.reader")
         .accessibilityValue(playback.isFinished ? "Finished"
             : (voiceFollowing ? "Following Voice" : (playback.isPlaying ? "Playing" : "Paused")))
-        .task(id: followsVoice) {
-            // Fetch the speech model for the iPhone's language before the first take, not during it.
-            if followsVoice { await CreatorVoiceFollower.prepareModel() }
+        .task(id: "\(followsVoice)\(script.count)") {
+            // Fetch the speech model for the script's language before the first take, not during it.
+            if followsVoice { await CreatorVoiceFollower.prepareModel(script: script) }
         }
         .task(id: voiceFollowing) {
             // VOICELEAD1120: recognition results come in bursts about a second apart; between them the
@@ -409,7 +409,7 @@ struct CreatorTeleprompterReader: View {
         playback.pause()
         resyncVoice(skippingCurrentPhrase: false)
         voiceFollower.onTranscript = { text, isFinal in handleTranscript(text, isFinal: isFinal) }
-        voiceFollower.start()
+        voiceFollower.start(script: script)
         recordAction("voice_start")
     }
 

@@ -657,7 +657,10 @@ extension DeferredCaptureProcessing {
             }
             return true
         } catch {
-            if !Task.isCancelled { persistFailure(at: journalURL(for: job), error: error) }
+            if !Task.isCancelled {
+                persistFailure(at: journalURL(for: job), error: error)
+                await publishOriginalsIfProcessingGaveUp(jobID: job.id, error: error)   // RELFIX1123
+            }
             throw error
         }
     }
@@ -743,8 +746,12 @@ extension DeferredCaptureProcessing {
     /// Takes the job as it finished: by now the queue has retired its journal.
     private func removeFinishedTake(_ job: DeferredCaptureJob) async {
         let id = job.id
-        guard !CameraProcessingActivity.shared.isCaptureActive, !isQueueJobBusy(id),
-              job.idleCompleted, !job.photoIdentifiers.isEmpty,
+        // RELFIX1123: recording or a busy job only postpones the removal; it used to wait for the next launch.
+        if job.idleCompleted, CameraProcessingActivity.shared.isCaptureActive || isQueueJobBusy(id) {
+            scheduleFinishedTakeRemoval(job)
+            return
+        }
+        guard job.idleCompleted, !job.photoIdentifiers.isEmpty,
               let root = try? appSupportShotGuideRoot(),
               job.directory.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/") else { return }
         let directory = job.directory
@@ -813,6 +820,14 @@ extension DeferredCaptureProcessing {
             let job = hasJournal ? try? loadJob(at: journal) : nil
             // AUDIT1113 A2: a marker written by this launch belongs to a Stop still in progress.
             let marker = hasJournal ? nil : Self.readTakeMarker(in: take)
+            // RELFIX1123: a retired take (Photos has it) whose 30 s removal never ran goes at this sweep.
+            let retired = hasJournal ? nil : Self.readRetiredTake(in: take)
+            if let retired {
+                let settled = now.timeIntervalSince(retired.retiredAt) >= retiredTakeRemovalDelaySeconds
+                entries.append(.init(url: take, kind: settled && !busy.contains(retired.jobID) ? .removable : .keep,
+                                     jobID: retired.jobID, bytes: Self.storageBytes(at: take, fileManager: fileManager)))
+                continue
+            }
             let kind = CaptureStorageCleanupPolicy.classify(
                 hasJournal: hasJournal, journalReadable: job != nil,
                 isBusy: job.map { busy.contains($0.id) } ?? (marker?.launchID == CaptureProcessingCrashGuard.currentLaunchID),
@@ -1020,6 +1035,43 @@ extension DeferredCaptureProcessing {
             }
         }
         try? writeJournal(job)
+    }
+
+    /// RELFIX1123: a final-only take ("Processed only") whose render keeps failing had its original only in app
+    /// storage once the automatic retries (`CaptureProcessingRetryState.maximumAttempts`) were used up or the
+    /// failure was permanent. The untouched originals then go to Photos once, as a parked job's do
+    /// (`saveUntouchedOriginalsBeforeParking`) and a still's do (`publishOriginalIfRetriesExhausted`). A manual
+    /// Retry still renders the processed file afterwards. Call after `persistFailure`.
+    func publishOriginalsIfProcessingGaveUp(jobID: UUID, error: Error) async {
+        guard !Task.isCancelled, !(error is CancellationError) else { return }
+        var permanent = false
+        if let processingError = error as? ProcessingError {
+            switch processingError {
+            // A pause for capture or resources is not a failure; without Photos access the save cannot succeed.
+            case .resourceConstrained, .photoLibraryPermissionRequired: return
+            case .permanent: permanent = true
+            default: break
+            }
+        }
+        guard permanent || !autoRetryAttempts.canRetry(jobID),
+              var job = loadNewJob(withID: jobID), !job.publishesOriginalsToPhotos,
+              !job.idleCompleted, !job.awaitsFinishApproval else { return }
+        var fields = ["job_id": jobID.uuidString, "permanent": String(permanent),
+                      "attempts": String(autoRetryAttempts.count(for: jobID))]
+        job.publishOriginalToPhotos = true
+        do {
+            try writeJournal(job)
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "RELFIX1123_failed_job_original_flag_write_failed",
+                                            fields: fields)
+            return
+        }
+        do {
+            fields["originals_saved"] = String(try await saveOriginals(jobID: jobID).count)
+        } catch {
+            fields["original_save_error"] = String(describing: error)
+        }
+        CameraDiagnostics.shared.record("RELFIX1123_failed_job_original_published", fields: fields)
     }
 
     func existingNewJournal(forLegacyURL url: URL) -> URL? {

@@ -54,7 +54,7 @@ iPhone 18 Pro and Pro Max only (`DeviceFeatures.gradesFormulaPerPixel`). The app
 
 On iPhone 11 Pro, one face adds about 6 ms per 1080p frame on the GPU and about 15 ms per 4K frame. Frames with no face add nothing.
 
-LUTMERGE1103: Lisbon is now Porto and Quebec is now Kyoto; `CameraLUTPresets.currentIdentifier` carries saved selections and queued takes across. LUT names are all cities and never Chinese cities, Hong Kong and Macau included (`LUTNOCN1031`).
+LUTMERGE1103: Lisbon is now Porto and Quebec is now Kyoto; `CameraLUTPresets.currentIdentifier` carries saved selections and queued takes across. LUT names are all cities and never Chinese cities, Hong Kong and Macau included (`LUTNOCN1031`). RELLUT1123: the same holds for file names and identifiers; `CameraLUTPresets.renamed` carries the two renamed looks (now `tokyo_street`, `hanoi_90s`) across.
 
 ## Berlin and skin
 

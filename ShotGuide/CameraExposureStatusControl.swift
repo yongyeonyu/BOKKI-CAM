@@ -95,8 +95,10 @@ struct ExposureStatusControl: View {
             }
             .cameraTopPopoverSurface()
         }
-        .accessibilityLabel(accessibilityValue)
-        .accessibilityValue(title)
+        // RELFIX1123: the name and the reading were swapped, and in Manual the label still read
+        // the EV value while the button showed ISO. The label names the control; the value reads it.
+        .accessibilityLabel("Exposure")
+        .accessibilityValue(supportsManual && mode.wrappedValue == .manual ? title : accessibilityValue)
         .accessibilityIdentifier("shotguide.camera.exposureStatus")
     }
 
@@ -121,5 +123,57 @@ struct CameraControlsPreview: View {
             onEdit: {}
         )
         .frame(maxHeight: .infinity)
+    }
+}
+
+/// STACKFIX1123: the top bar's exposure button used to be built inside `CameraControlsView`, whose
+/// closures each copied the whole (very large) view value. In a Debug build every copy sits in the
+/// same stack frame, and entering Video (more top-bar items) overflowed the main thread's stack
+/// (`EXC_BAD_ACCESS` in `exposureStatus.getter`, builds 143 and 145). This host holds only what the
+/// button needs, so the view value is captured once, by `notify`.
+struct ExposureStatusHost: View {
+    @Binding var settings: ShotGuideCaptureSettings
+    let capability: CaptureCapability
+    let rotationDegrees: Double
+    let notify: () -> Void
+
+    private var exposureText: String {
+        let value = settings.clampedExposure
+        if value == 0 { return "0" }
+        return value > 0 ? "+\(value.formatted(.number.precision(.fractionLength(1))))" : value.formatted(.number.precision(.fractionLength(1)))
+    }
+
+    private var isoRange: ClosedRange<Double> {
+        let minimum = Double(capability.minimumISO)
+        let maximum = Double(capability.maximumISO)
+        return minimum.isFinite && maximum.isFinite && minimum > 0 && maximum >= minimum
+            ? minimum...max(minimum + 1, maximum)
+            : 25...3_200
+    }
+
+    var body: some View {
+        let range = isoRange
+        ExposureStatusControl(
+            title: settings.exposureControlMode == .manual
+                ? "ISO \(Int(settings.manualISO.rounded()))"
+                : "\(cameraUIString("camera.status.ev")) \(exposureText)",
+            accessibilityValue: "\(cameraUIString("camera.accessibility.exposureValue")) \(exposureText)",
+            binding: Binding(
+                get: { settings.clampedExposure },
+                set: { settings.exposureBias = Float($0); notify() }),
+            resetAction: { settings.exposureBias = 0; notify() },
+            supportsManual: capability.supportsManualExposure,
+            mode: Binding(get: { settings.exposureControlMode },
+                          set: { settings.exposureControlMode = $0; notify() }),
+            isoBinding: Binding(
+                get: { min(max(Double(settings.manualISO), range.lowerBound), range.upperBound) },
+                set: { settings.manualISO = Float($0); notify() }),
+            isoRange: range,
+            isoReset: {
+                settings.manualISO = min(max(100, capability.minimumISO), capability.maximumISO)
+                notify()
+            },
+            rotationDegrees: rotationDegrees
+        )
     }
 }
