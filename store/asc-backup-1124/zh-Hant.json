@@ -1,0 +1,19 @@
+{
+ "version": {
+  "description": "BOKKI CAM 是為 YouTuber 和 Vlogger 打造的 iPhone 相機。水平鎖定、多鏡頭、拍攝提詞器、構圖參考線、HUD 資訊、麥克風設定和 LUT 色彩，盡在一個 App。\n\n水平鎖定\n根據裝置方向進行水平校正，協助構圖。此功能適用於支援的裝置和模式，校正可能裁切部分畫面。\n\n多鏡頭\n使用支援的前後鏡頭組合和子母畫面，同時記錄自己與場景。可用鏡頭組合因裝置而異。\n\n提詞器\n輸入腳本，在 Creator 模式的拍攝畫面中查看。讓台詞靠近鏡頭，準備你的 Vlog 或簡報影片。\n\n構圖參考線與 HUD\n使用畫面比例和構圖參考線安排場景。在拍攝畫面查看基於 GPS 的速度、海拔、距離、配速及裝置動態資訊。顯示內容取決於所選 HUD、裝置及授予的權限。\n\n麥克風設定與 LUT\n在支援的拍攝模式中選擇 Auto / All 設定。可用輸入和音訊設定取決於裝置及拍攝設定。選擇 LUT 並調整強度，塑造畫面色彩。對預覽和拍攝結果的套用因模式及處理路徑而異。\n\n麥克風設定（Auto / All）與 AirPods 錄音\nAuto 使用鏡頭朝向一側的內建麥克風，All 在支援的裝置上以立體聲錄音，兩者都不會降低影片解析度。連接 AirPods 時，會將 AirPods 的聲音另存為與影片同名的 WAV 檔案（「檔案」App > BOKKI CAM > AirPods Audio）。\n\n光效\nGlow 為路燈、招牌和車尾燈加上光跡，Starlight 加上星芒。可調整角度、長度和強度。適用於照片和最高 30 fps 的標準影片，可用情況因裝置和模式而異。\n\nMULTI PHOTO\n使用 iPhone 的後置鏡頭同時拍攝，並將每個鏡頭儲存為單獨的照片。Merge 可將廣角和超廣角照片合成為一張更大的照片。可用鏡頭因裝置而異。\n\n深度監看\n在配備 LiDAR 或 TrueDepth 的裝置上，可在相機預覽中查看深度資訊。沒有該硬體的裝置不會顯示。\n\n拍攝照片和影片，並儲存到照片圖庫。\n僅適用於 iPhone，需要 iOS 26 或以上版本。\n功能、鏡頭組合、解析度、影格率及處理結果因裝置、模式和資源狀況而異。\n\n隱私權政策: https://bokkiyaw.com/privacy/cam/\n支援: https://bokkiyaw.com/support/cam/",
+  "locale": "zh-Hant",
+  "keywords": "相機,影片,自拍,水平鎖定,多鏡頭,提詞器,LUT",
+  "marketingUrl": "https://bokkiyaw.com/products/cam/",
+  "promotionalText": "水平鎖定、多鏡頭、提詞器、構圖參考線、HUD、LUT 色彩，以及 Glow 和 Starlight 光效。用 BOKKI CAM 記錄你的下一個故事。",
+  "supportUrl": "https://bokkiyaw.com/support/cam/",
+  "whatsNew": null
+ },
+ "info": {
+  "locale": "zh-Hant",
+  "name": "BOKKI CAM - 多鏡頭相機",
+  "subtitle": "水平鎖定、提詞器與 LUT 色彩",
+  "privacyPolicyUrl": "https://bokkiyaw.com/privacy/cam/",
+  "privacyChoicesUrl": null,
+  "privacyPolicyText": null
+ }
+}

@@ -1,0 +1,19 @@
+{
+ "version": {
+  "description": "BOKKI CAM is an iPhone camera for YouTubers and vloggers.\nBring your story into frame with horizon lock, multi-camera capture, an on-screen teleprompter, framing guides, HUD information, microphone selection and LUT color.\n\nHORIZON LOCK\nCompose with horizon correction based on device orientation. Available on supported devices and modes; correction may crop part of the frame.\n\nMULTI-CAMERA\nCapture yourself and the scene with supported front and rear camera combinations and picture-in-picture layouts. Available camera combinations vary by device.\n\nTELEPROMPTER\nEnter your script and keep it in view in Creator mode. Prepare your next vlog or presentation with your words close to the camera.\n\nFRAMING GUIDES\nCompose with aspect ratios and framing guides. Choose a frame that fits the story you want to tell.\n\nCAMERA HUD\nView GPS-based speed, altitude, distance and pace, along with device motion information in the capture screen. Displayed information depends on the selected HUD, device and permissions you grant.\n\nMICROPHONE: AUTO / ALL\nAuto follows the built-in microphone on the side the camera faces, so your voice stays clear. All records in stereo on supported devices to pick up the surroundings; wind noise removal and audio zoom apply only where the device supports them. Neither choice lowers your video resolution.\n\nAIRPODS RECORDING FILE\nConnect AirPods and record: the AirPods microphone is also saved as a separate WAV file named like your video. Find it in the Files app under BOKKI CAM > AirPods Audio.\n\nLUT COLOR\nSelect a LUT and adjust its intensity to shape your look. Application to the preview and captured output varies with the selected mode and processing path.\n\nLIGHT EFFECT\nAdd light trails to lamps, signs and tail lights with Glow, or star-shaped rays with Starlight. Set the angle, length and intensity. Available for photos and for standard video up to 30 fps; availability varies by device and mode.\n\nMULTI PHOTO\nShoot with the rear lenses of your iPhone at the same moment and keep each lens as its own photo. Merge joins the wide and ultra-wide shots into one larger picture. Available lenses vary by device.\n\nDEPTH MONITOR\nOn devices with LiDAR or TrueDepth, view depth information in the camera preview. It is not shown on devices without that hardware.\n\nCapture photos and videos and save them to your photo library.\niPhone only. Requires iOS 26 or later.\nFeature availability, lens combinations, resolution, frame rate and processing results vary by device, mode and available resources.\n\nPrivacy Policy: https://bokkiyaw.com/privacy/cam/\nSupport: https://bokkiyaw.com/support/cam/",
+  "locale": "en-US",
+  "keywords": "camera,horizon lock,multicam,vlog,vlogger,youtuber,video,dual camera,selfie,framing",
+  "marketingUrl": "https://bokkiyaw.com/products/cam/",
+  "promotionalText": "Horizon lock, multi-camera, teleprompter, framing guides, HUD, LUT color, and Glow and Starlight light effects. Capture your next story with BOKKI CAM.",
+  "supportUrl": "https://bokkiyaw.com/support/cam/",
+  "whatsNew": null
+ },
+ "info": {
+  "locale": "en-US",
+  "name": "BOKKI CAM",
+  "subtitle": "Horizon Lock & Multi-Cam",
+  "privacyPolicyUrl": "https://bokkiyaw.com/privacy/cam/",
+  "privacyChoicesUrl": null,
+  "privacyPolicyText": null
+ }
+}

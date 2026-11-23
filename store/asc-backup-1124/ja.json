@@ -1,0 +1,19 @@
+{
+ "version": {
+  "description": "YouTuberとVloggerのためのiPhoneカメラ、BOKKI CAM。水平ロック、マルチカメラ、撮影用プロンプター、構図ガイド、HUD、マイク設定、LUTをひとつのアプリで。\n\n水平ロック\n端末の傾きに基づく水平補正で構図を整えます。対応する端末とモードで利用でき、補正により画面の一部が切り取られる場合があります。\n\nマルチカメラ\n対応する前面・背面カメラの組み合わせとピクチャ・イン・ピクチャで、自分と風景を一緒に撮影できます。利用できる組み合わせは端末によって異なります。\n\n撮影用プロンプター\n台本を入力し、Creatorモードの撮影画面で確認できます。Vlogやプレゼンテーションの言葉をカメラの近くに。\n\n構図ガイドとHUD\nアスペクト比と構図ガイドで画面を整えます。撮影画面にGPSに基づく速度、高度、距離、ペースや端末の動きに関する情報を表示できます。表示内容は選択したHUD、端末、許可した権限によって異なります。\n\nマイク設定とLUT\n対応する撮影モードでAuto / Allの設定を選択できます。入力と音声構成は端末と撮影設定によって異なります。LUTと強度を選び、色を調整できます。プレビューと撮影結果への適用はモードと処理経路によって異なります。\n\nマイク設定（Auto / All）とAirPods録音\nAutoはカメラが向いている側の内蔵マイクを使い、All は対応端末でステレオ録音します。解像度は下がりません。AirPods接続時は、AirPodsの音声を動画と同じ名前のWAVファイルとして別に保存します（ファイルApp > BOKKI CAM > AirPods Audio）。\n\nライトエフェクト\nGlowは街灯や看板、テールランプに光の尾を、Starlightは星形の光条を加えます。角度、長さ、強さを調整できます。写真と30fpsまでの標準ビデオで利用でき、対応状況は端末とモードによって異なります。\n\nMULTI PHOTO\niPhoneの背面レンズで同時に撮影し、レンズごとに1枚の写真として保存します。Mergeは広角と超広角の写真を1枚の大きな写真にまとめます。利用できるレンズは端末によって異なります。\n\n深度モニター\nLiDARまたはTrueDepthを搭載した端末では、カメラのプレビューに深度情報を表示できます。搭載していない端末では表示されません。\n\n写真と動画を撮影し、写真ライブラリに保存できます。\niPhone専用。iOS 26以降が必要です。\n機能、レンズの組み合わせ、解像度、フレームレート、処理結果は端末、モード、リソース状況によって異なります。\n\nプライバシーポリシー: https://bokkiyaw.com/privacy/cam/\nサポート: https://bokkiyaw.com/support/cam/",
+  "locale": "ja",
+  "keywords": "カメラ,動画,自撮り,水平,マルチカメラ,プロンプター,LUT",
+  "marketingUrl": "https://bokkiyaw.com/products/cam/",
+  "promotionalText": "水平ロック、マルチカメラ、プロンプター、構図ガイド、HUD、LUT、光の効果 Glow と Starlight。BOKKI CAMで次のストーリーを撮影しましょう。",
+  "supportUrl": "https://bokkiyaw.com/support/cam/",
+  "whatsNew": null
+ },
+ "info": {
+  "locale": "ja",
+  "name": "BOKKI CAM - マルチカメラ",
+  "subtitle": "水平ロック・撮影用プロンプター",
+  "privacyPolicyUrl": "https://bokkiyaw.com/privacy/cam/",
+  "privacyChoicesUrl": null,
+  "privacyPolicyText": null
+ }
+}

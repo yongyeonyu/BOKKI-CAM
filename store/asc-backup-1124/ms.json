@@ -1,0 +1,19 @@
+{
+ "version": {
+  "description": "BOKKI CAM ialah kamera iPhone untuk YouTuber dan vlogger. Kunci ufuk, multikamera, teleprompter, panduan komposisi, HUD, tetapan mikrofon dan warna LUT dalam satu aplikasi.\n\nKUNCI UFUK\nSusun bingkai dengan pembetulan ufuk berdasarkan orientasi peranti. Tersedia pada peranti dan mod yang disokong; pembetulan boleh memangkas sebahagian bingkai.\n\nMULTIKAMERA\nRakam diri anda dan pemandangan menggunakan gabungan kamera hadapan dan belakang serta susun atur gambar dalam gambar yang disokong. Gabungan kamera yang tersedia berbeza mengikut peranti.\n\nTELEPROMPTER\nMasukkan skrip dan lihat pada skrin rakaman mod Creator. Sediakan vlog atau pembentangan dengan kata-kata anda dekat dengan kamera.\n\nPANDUAN KOMPOSISI DAN HUD\nSusun bingkai dengan nisbah aspek dan panduan komposisi. Lihat kelajuan, altitud, jarak dan pace berasaskan GPS serta maklumat gerakan peranti pada skrin rakaman. Maklumat yang dipaparkan bergantung pada HUD yang dipilih, peranti dan kebenaran anda.\n\nMIKROFON DAN LUT\nPilih tetapan Auto / All dalam mod yang disokong. Input dan konfigurasi audio bergantung pada peranti dan tetapan rakaman. Pilih LUT dan laraskan keamatan untuk membentuk warna. Penggunaan pada pratonton dan hasil bergantung pada mod dan laluan pemprosesan.\n\nMIKROFON (AUTO / ALL) DAN FAIL AIRPODS\nAuto mengikut mikrofon terbina dalam di sisi yang dihadap kamera; All merakam stereo pada peranti yang disokong. Kedua-duanya tidak merendahkan resolusi video. Apabila AirPods disambungkan, bunyi AirPods turut disimpan sebagai fail WAV berasingan dengan nama sama seperti video (app Fail > BOKKI CAM > AirPods Audio).\n\nKESAN CAHAYA\nGlow menambah jejak cahaya pada lampu, papan tanda dan lampu belakang kenderaan; Starlight menambah sinar berbentuk bintang. Laraskan sudut, panjang dan keamatan. Tersedia untuk foto dan video standard sehingga 30 fps; ketersediaan berbeza mengikut peranti dan mod.\n\nMULTI PHOTO\nAmbil gambar dengan lensa belakang iPhone pada masa yang sama dan simpan setiap lensa sebagai foto tersendiri. Merge menggabungkan foto lebar dan ultra lebar menjadi satu gambar yang lebih besar. Lensa yang tersedia berbeza mengikut peranti.\n\nMONITOR KEDALAMAN\nPada peranti dengan LiDAR atau TrueDepth, lihat maklumat kedalaman dalam pratonton kamera. Tidak dipaparkan pada peranti tanpa perkakasan tersebut.\n\nAmbil foto dan video, kemudian simpan ke pustaka foto.\nUntuk iPhone sahaja. Memerlukan iOS 26 atau lebih baharu.\nCiri, gabungan lensa, resolusi, kadar bingkai dan hasil pemprosesan berbeza mengikut peranti, mod dan keadaan sumber.\n\nDasar Privasi: https://bokkiyaw.com/privacy/cam/\nSokongan: https://bokkiyaw.com/support/cam/",
+  "locale": "ms",
+  "keywords": "kamera,video,vlog,swafoto,multikamera,teleprompter,ufuk,LUT",
+  "marketingUrl": "https://bokkiyaw.com/products/cam/",
+  "promotionalText": "Kunci ufuk, multikamera, teleprompter, panduan komposisi, HUD, warna LUT, serta kesan cahaya Glow dan Starlight. Rakam kisah seterusnya dengan BOKKI CAM.",
+  "supportUrl": "https://bokkiyaw.com/support/cam/",
+  "whatsNew": null
+ },
+ "info": {
+  "locale": "ms",
+  "name": "BOKKI CAM: Kamera Multi",
+  "subtitle": "Kunci ufuk & teleprompter",
+  "privacyPolicyUrl": "https://bokkiyaw.com/privacy/cam/",
+  "privacyChoicesUrl": null,
+  "privacyPolicyText": null
+ }
+}

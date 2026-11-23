@@ -1,0 +1,19 @@
+{
+ "version": {
+  "description": "BOKKI CAM adalah kamera iPhone untuk YouTuber dan vlogger. Kunci horizon, multikamera, teleprompter, panduan komposisi, HUD, pengaturan mikrofon, dan warna LUT dalam satu aplikasi.\n\nKUNCI HORIZON\nAtur komposisi dengan koreksi horizon berdasarkan orientasi perangkat. Tersedia pada perangkat dan mode yang didukung; koreksi dapat memotong sebagian bingkai.\n\nMULTIKAMERA\nRekam diri Anda dan pemandangan dengan kombinasi kamera depan dan belakang serta tata letak gambar dalam gambar yang didukung. Kombinasi kamera yang tersedia berbeda menurut perangkat.\n\nTELEPROMPTER\nMasukkan naskah dan lihat di layar perekaman mode Creator. Siapkan vlog atau presentasi dengan kata-kata Anda dekat kamera.\n\nPANDUAN KOMPOSISI DAN HUD\nAtur bingkai dengan rasio aspek dan panduan komposisi. Lihat kecepatan, ketinggian, jarak, dan pace berbasis GPS, serta informasi gerak perangkat di layar perekaman. Informasi yang tampil bergantung pada HUD yang dipilih, perangkat, dan izin Anda.\n\nMIKROFON DAN LUT\nPilih pengaturan Auto / All pada mode yang didukung. Input dan konfigurasi audio bergantung pada perangkat dan pengaturan perekaman. Pilih LUT dan atur intensitasnya untuk membentuk warna. Penerapan pada pratinjau dan hasil bergantung pada mode dan jalur pemrosesan.\n\nMIKROFON (AUTO / ALL) DAN FILE AIRPODS\nAuto mengikuti mikrofon bawaan di sisi yang dihadap kamera; All merekam stereo pada perangkat yang didukung. Keduanya tidak menurunkan resolusi video. Saat AirPods tersambung, suara AirPods juga disimpan sebagai file WAV terpisah dengan nama sama seperti video (app File > BOKKI CAM > AirPods Audio).\n\nEFEK CAHAYA\nGlow menambahkan jejak cahaya pada lampu, papan nama, dan lampu belakang kendaraan; Starlight menambahkan sinar berbentuk bintang. Atur sudut, panjang, dan intensitasnya. Tersedia untuk foto dan video standar hingga 30 fps; ketersediaan berbeda menurut perangkat dan mode.\n\nMULTI PHOTO\nPotret dengan lensa belakang iPhone pada saat yang sama dan simpan tiap lensa sebagai foto tersendiri. Merge menggabungkan foto lebar dan ultra lebar menjadi satu gambar yang lebih besar. Lensa yang tersedia berbeda menurut perangkat.\n\nMONITOR KEDALAMAN\nPada perangkat dengan LiDAR atau TrueDepth, lihat informasi kedalaman di pratinjau kamera. Tidak ditampilkan pada perangkat tanpa perangkat keras tersebut.\n\nAmbil foto dan video, lalu simpan ke perpustakaan foto.\nKhusus iPhone. Memerlukan iOS 26 atau lebih baru.\nFitur, kombinasi lensa, resolusi, frame rate, dan hasil pemrosesan berbeda menurut perangkat, mode, dan kondisi sumber daya.\n\nKebijakan Privasi: https://bokkiyaw.com/privacy/cam/\nDukungan: https://bokkiyaw.com/support/cam/",
+  "locale": "id",
+  "keywords": "kamera,video,vlog,swafoto,multikamera,teleprompter,horizon,LUT",
+  "marketingUrl": "https://bokkiyaw.com/products/cam/",
+  "promotionalText": "Kunci horizon, multikamera, teleprompter, panduan komposisi, HUD, warna LUT, serta efek cahaya Glow dan Starlight. Rekam cerita berikutnya dengan BOKKI CAM.",
+  "supportUrl": "https://bokkiyaw.com/support/cam/",
+  "whatsNew": null
+ },
+ "info": {
+  "locale": "id",
+  "name": "BOKKI CAM: Kamera Multi",
+  "subtitle": "Kunci horizon & teleprompter",
+  "privacyPolicyUrl": "https://bokkiyaw.com/privacy/cam/",
+  "privacyChoicesUrl": null,
+  "privacyPolicyText": null
+ }
+}

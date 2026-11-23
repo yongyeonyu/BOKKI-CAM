@@ -1,0 +1,19 @@
+{
+ "version": {
+  "description": "BOKKI CAM là ứng dụng camera iPhone dành cho YouTuber và vlogger. Khóa đường chân trời, đa camera, máy nhắc chữ, hướng dẫn bố cục, HUD, cài đặt micrô và màu LUT trong một ứng dụng.\n\nKHÓA ĐƯỜNG CHÂN TRỜI\nBố cục với hiệu chỉnh đường chân trời dựa trên hướng thiết bị. Khả dụng trên thiết bị và chế độ được hỗ trợ; hiệu chỉnh có thể cắt một phần khung hình.\n\nĐA CAMERA\nGhi lại bạn và cảnh vật bằng tổ hợp camera trước, sau và bố cục hình trong hình được hỗ trợ. Tổ hợp camera khả dụng tùy thiết bị.\n\nMÁY NHẮC CHỮ\nNhập kịch bản và xem trên màn hình quay của chế độ Creator. Chuẩn bị vlog hoặc bài thuyết trình với lời thoại gần camera.\n\nHƯỚNG DẪN BỐ CỤC VÀ HUD\nBố cục bằng tỉ lệ khung hình và hướng dẫn. Xem tốc độ, độ cao, khoảng cách, nhịp độ dựa trên GPS cùng thông tin chuyển động thiết bị trên màn hình quay. Nội dung hiển thị tùy HUD đã chọn, thiết bị và quyền bạn cấp.\n\nMICRÔ VÀ LUT\nChọn cài đặt Auto / All trong chế độ được hỗ trợ. Đầu vào và cấu hình âm thanh tùy thiết bị và cài đặt quay. Chọn LUT và chỉnh cường độ để tạo màu sắc. Việc áp dụng vào bản xem trước và kết quả tùy chế độ và đường xử lý.\n\nMICRÔ (AUTO / ALL) VÀ GHI ÂM AIRPODS\nAuto dùng micrô trong ở phía camera hướng tới; All ghi âm thanh nổi trên thiết bị được hỗ trợ. Cả hai đều không làm giảm độ phân giải video. Khi kết nối AirPods, âm thanh từ AirPods được lưu riêng thành tệp WAV cùng tên với video (ứng dụng Tệp > BOKKI CAM > AirPods Audio).\n\nHIỆU ỨNG ÁNH SÁNG\nGlow thêm vệt sáng cho đèn đường, biển hiệu và đèn hậu; Starlight thêm tia sáng hình sao. Chỉnh góc, độ dài và cường độ. Dùng được cho ảnh và video tiêu chuẩn đến 30 fps; khả dụng tùy thiết bị và chế độ.\n\nMULTI PHOTO\nChụp cùng lúc bằng các ống kính sau của iPhone và lưu mỗi ống kính thành một ảnh riêng. Merge ghép ảnh góc rộng và siêu rộng thành một ảnh lớn hơn. Ống kính khả dụng tùy thiết bị.\n\nMÀN HÌNH ĐỘ SÂU\nTrên thiết bị có LiDAR hoặc TrueDepth, xem thông tin độ sâu trong bản xem trước camera. Không hiển thị trên thiết bị không có phần cứng này.\n\nChụp ảnh, quay video và lưu vào thư viện ảnh.\nChỉ dành cho iPhone. Yêu cầu iOS 26 trở lên.\nTính năng, tổ hợp ống kính, độ phân giải, tốc độ khung hình và kết quả xử lý tùy thiết bị, chế độ và điều kiện tài nguyên.\n\nChính sách quyền riêng tư: https://bokkiyaw.com/privacy/cam/\nHỗ trợ: https://bokkiyaw.com/support/cam/",
+  "locale": "vi",
+  "keywords": "camera,video,vlog,selfie,đa camera,máy nhắc chữ,LUT",
+  "marketingUrl": "https://bokkiyaw.com/products/cam/",
+  "promotionalText": "Khóa đường chân trời, đa camera, máy nhắc chữ, hướng dẫn bố cục, HUD, màu LUT và hiệu ứng ánh sáng Glow, Starlight. Ghi lại câu chuyện tiếp theo với BOKKI CAM.",
+  "supportUrl": "https://bokkiyaw.com/support/cam/",
+  "whatsNew": null
+ },
+ "info": {
+  "locale": "vi",
+  "name": "BOKKI CAM: Máy ảnh đa camera",
+  "subtitle": "Khóa đường chân trời & LUT",
+  "privacyPolicyUrl": "https://bokkiyaw.com/privacy/cam/",
+  "privacyChoicesUrl": null,
+  "privacyPolicyText": null
+ }
+}
