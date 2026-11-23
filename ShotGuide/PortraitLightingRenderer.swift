@@ -428,13 +428,14 @@ struct PortraitDepthReviewView: View {
     @State private var luts: [CameraLUTItem] = []
     @State private var subjectLUT: CameraLUTItem?
     @State private var backgroundLUT: CameraLUTItem?
-    private let source: PortraitDepthPreviewSource?
+    /// RELREVIEW1123: built once on first appear (a View's init runs on every redraw, and the source decodes the depth
+    /// and, without a matte, runs a person segmentation).
+    @State private var source: PortraitDepthPreviewSource?
 
     init(review: PortraitDepthReview, onDone: @escaping () -> Void) {
         self.review = review
         self.onDone = onDone
         _fNumber = State(initialValue: min(max(review.initialFNumber, 1.4), 16))
-        source = PortraitDepthPreviewSource(review: review)
     }
 
     var body: some View {
@@ -491,6 +492,7 @@ struct PortraitDepthReviewView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
+            if source == nil { source = PortraitDepthPreviewSource(review: review) }
             schedulePreview()
             Task {
                 luts = ((try? await CameraLUTLibrary().load()) ?? []).filter { !$0.isIdentity }

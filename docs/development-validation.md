@@ -250,3 +250,4 @@ Scripts/run_host_tests.sh
 - AVAudioEngine 오프라인 렌더링에서는 `scheduleBuffer`의 async 버전을 쓰면 안 된다(영원히 반환하지 않는다).
 
 패키지 테스트가 설명 없이 실패하면 `.build`를 지우고 다시 돌립니다(낡은 산출물 때문에 맞는 코드가 실패한 적이 있다).
+- 시네마 사진 런치 인자(CINEMACOLOR1123): `-camera.photo.cinema`의 JSON 값은 기기에서 plist로 해석돼 무시되고 옛 프리셋이 남을 수 있으니 `'<string>{...}</string>'`로 준다. 실제로 적용된 단계는 로그 `cinema_still_report`(`steps`, `skipped`, `cinema_*` 값)로 확인한다.

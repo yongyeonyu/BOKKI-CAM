@@ -23,7 +23,7 @@ public enum AuxiliaryImageGeometry {
     ]
 
     /// Values, not colours: no colour management on the way in or out.
-    nonisolated(unsafe) private static let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
+    nonisolated(unsafe) private static let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull(), .cacheIntermediates: false])
 
     /// Adds `source`'s auxiliary images to `destination` (after `CGImageDestinationAddImage`),
     /// transformed by `geometry`. `geometry` receives an image in the picture's pixel space
