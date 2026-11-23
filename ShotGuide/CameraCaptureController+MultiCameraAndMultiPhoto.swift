@@ -1608,7 +1608,8 @@ extension CameraCaptureController {
                     if !holdsShutter { isBusy = false }
                     photoLibrarySync.refresh()
                     await restoreMultiPhotoPreviewIfNeeded(generation: generation)
-                    if holdsShutter {
+                    // RELREVIEW1123: a mode change or backgrounding during the restore already cleared the progress.
+                    if holdsShutter, lifecycleGeneration == generation {
                         // RELREVIEW1123: the shutter shows why it waits, and never waits longer than 30 s.
                         multiPhotoProgress = MultiPhotoWorkProgress(
                             stage: .processing, completed: 0, total: staged.take.assets.count)

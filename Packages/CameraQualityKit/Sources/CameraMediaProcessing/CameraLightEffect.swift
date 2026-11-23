@@ -90,7 +90,8 @@ public enum CameraLightEffect: Equatable, Sendable, Codable {
         streak?.trailPlan ?? star?.trailPlan
     }
 
-    static let stillUntaggedSpace = CGColorSpace(name: CGColorSpace.sRGB)
+    /// Extended sRGB: the same encoded values, but Display P3 colours and highlights above 1 are not clipped.
+    static let stillUntaggedSpace = CGColorSpace(name: CGColorSpace.extendedSRGB)
 
     /// The effect on an upright picture; `canvas` is the picture's frame.
     public func apply(to image: CIImage, canvas: CGRect) -> CIImage {

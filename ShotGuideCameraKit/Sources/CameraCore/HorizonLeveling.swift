@@ -94,6 +94,8 @@ public enum HorizonLeveling {
     /// Level an encoded still image (JPEG/HEIF `Data`) by `rollRadians`.
     /// Returns nil if the image cannot be decoded/encoded; callers fall back to
     /// the unleveled bytes.
+    nonisolated(unsafe) private static let levelContext = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
+
     public static func level(
         _ data: Data,
         rollRadians: Double,
@@ -117,8 +119,9 @@ public enum HorizonLeveling {
         let cropRect = outputCropRect(width: image.width, height: image.height, rollRadians: rollRadians,
                                       fixedCropRadians: fixedCropRadians)
 
-        let context = CIContext(options: [.useSoftwareRenderer: false])
-        guard let outputCG = context.createCGImage(rotated, from: cropRect) else { return nil }
+        // RELREVIEW1123: one shared context without cached intermediates; a new context per photo kept its own
+        // full-resolution caches (three in a row for a Multi Photo take on a 4 GB phone).
+        guard let outputCG = levelContext.createCGImage(rotated, from: cropRect) else { return nil }
         let output = NSMutableData()
         let type = outputFormat == .jpeg ? UTType.jpeg.identifier : UTType.heic.identifier
         guard let destination = CGImageDestinationCreateWithData(output, type as CFString, 1, nil) else { return nil }

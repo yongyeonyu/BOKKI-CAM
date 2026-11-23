@@ -422,6 +422,7 @@ struct PortraitDepthReviewView: View {
     @State private var fNumber: Double
     @State private var preview: UIImage?
     @State private var renderTask: Task<Void, Never>?
+    @State private var previewPending = false
     @State private var saving = false
     @State private var status: String?
     @State private var luts: [CameraLUTItem] = []
@@ -519,18 +520,24 @@ struct PortraitDepthReviewView: View {
         .accessibilityIdentifier("shotguide.portrait.review.lut")
     }
 
+    /// RELREVIEW1123: one render at a time. Cancelling the outer task never stopped the detached render, so a
+    /// dragged slider stacked depth-blur renders on the GPU (4 GB phones). The latest values are drawn after.
     private func schedulePreview() {
-        renderTask?.cancel()
+        guard let source else { return }
+        guard renderTask == nil else { previewPending = true; return }
         let value = fNumber
         let subject = subjectLUT
         let background = backgroundLUT
-        guard let source else { return }
         renderTask = Task {
             let image = await Task.detached(priority: .userInitiated) {
                 source.render(fNumber: value, subject: subject, background: background)
             }.value
-            guard !Task.isCancelled, let image else { return }
-            preview = image
+            renderTask = nil
+            if let image { preview = image }
+            if previewPending {
+                previewPending = false
+                schedulePreview()
+            }
         }
     }
 

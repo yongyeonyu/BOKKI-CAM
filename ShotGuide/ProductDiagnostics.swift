@@ -190,7 +190,9 @@ enum ProductDiagnosticsRedactor {
         "path", "url", "file", "name", "folder", "directory", "email", "user", "title", "description",
         "message", "text", "transcript", "script", "location", "latitude", "longitude", "coordinate", "gps",
         "altitude", "address", "place", "city", "country", "identifier", "asset", "album", "token", "ssid",
-        "uuid", "job_id", "take_id"
+        "uuid", "job_id", "take_id",
+        // RELREVIEW1123: the DiskSpace reason E174.1 forbids sending free space off the device.
+        "free_bytes"
     ]
 
     /// Safe keys that contain a blocked fragment.

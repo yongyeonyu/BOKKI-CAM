@@ -1085,10 +1085,14 @@ actor MultiCamCaptureService {
         return true
     }
 
-    private func clearWedge(phase: String) {
+    private func clearWedge(phase: String) async {
         guard sessionWedged else { return }
         sessionWedged = false
         CameraDiagnostics.shared.record("multicam_session_start_recovered", fields: ["phase": phase])
+        // RELREVIEW1123: stop()/reset() skipped their teardown while wedged; run it now so the next open
+        // configures a fresh graph instead of reusing stale preview attachments and delegates.
+        // A start in the meantime waits for this teardown (`waitForGraphTeardown`).
+        try? await reset()
     }
 
     func stop() async throws {

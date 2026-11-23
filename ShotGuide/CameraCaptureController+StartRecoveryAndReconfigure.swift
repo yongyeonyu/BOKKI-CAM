@@ -1151,7 +1151,11 @@ extension CameraCaptureController {
             origin = await multiCamService.recordingAudioHostOrigin()
         } else { origin = await captureService.recordingAudioHostOrigin() }
         do {
-            if let take = try AirPodsTrackRecorder.shared.finish() {
+            // RELREVIEW1123: the stop waits off the main thread (engine stop, session restore, a start still running).
+            let finished = try await Task.detached(priority: .userInitiated) {
+                try AirPodsTrackRecorder.shared.finish()
+            }.value
+            if let take = finished {
                 let plan = AirPodsMovieAudioPlan(take: take, videoHostStartSeconds: origin)
                 completedAirPodsAudioPlan = plan
                 if let file = take.tracks.flatMap(\.segments).first?.fileURL {

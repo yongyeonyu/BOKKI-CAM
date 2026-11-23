@@ -885,14 +885,19 @@ extension CameraCaptureController {
                     // UXOPT03: 재개는 누적을 이어간다(00:00으로 돌아가지 않는다).
                     recordingElapsedClock.resume(at: ProcessInfo.processInfo.systemUptime)
                     startRecordingTimer()
-                    if AirPodsTrackRecorder.shared.isActive { try AirPodsTrackRecorder.shared.resume() }
+                    // RELREVIEW1123: off the main thread, like the start (AIRSTALL1108: Bluetooth route changes stall these calls).
+                    if AirPodsTrackRecorder.shared.isActive {
+                        try await Task.detached(priority: .userInitiated) { try AirPodsTrackRecorder.shared.resume() }.value
+                    }
                 } else {
                     try await captureService.pauseRecording()
                     isRecordingPaused = true
                     // UXOPT03: 정지 구간은 누적에서 제외한다.
                     recordingElapsedClock.pause(at: ProcessInfo.processInfo.systemUptime)
                     stopRecordingTimer()
-                    if AirPodsTrackRecorder.shared.isActive { try AirPodsTrackRecorder.shared.pause() }
+                    if AirPodsTrackRecorder.shared.isActive {
+                        try await Task.detached(priority: .userInitiated) { try AirPodsTrackRecorder.shared.pause() }.value
+                    }
                 }
             } catch {
                 publishError(error)
