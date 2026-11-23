@@ -10,8 +10,8 @@
 
 ## 1. 현재 상태 (2026-11-23)
 
-- main: 11/23 RELFIX1123·INTRING1123·VOICESYNC1123·NIGHT1123·MPMEM1123·RELREVIEW1123 커밋(아래 3-0). 직전 `15e40f8`(RELREVIEW1122/RELFIX1122), `5cf4a61` Build 145.
-- TestFlight: 1.0.3 빌드 145(11/22) 다음 빌드업을 11/23 진행(결과·번호는 이 줄을 갱신). 1.0.3 심사에 연결된 빌드는 11/16 기록상 131.
+- main: `b1a7cb6` RELFIX1123·INTRING1123·VOICESYNC1123·NIGHT1123·MPMEM1123·RELREVIEW1123(아래 3-0), `f454865` Build 146. 직전 `15e40f8`(RELREVIEW1122/RELFIX1122), `5cf4a61` Build 145.
+- TestFlight: 1.0.3 **빌드 146**(`b1a7cb6` 기준, 기록 커밋 `f454865`) 업로드, Delivery `8ea5a0c4-24f1-4e1e-a05c-ab1cb8e2bc23`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/validation/TF146/verification.json`). 테스터 화면 노출은 미확인. 1.0.3 심사에 연결된 빌드는 11/16 기록상 131.
 - 기기: [11] 연결(11/23 수정 빌드 Debug 설치). [18]은 11/23 오전부터 사용자가 회사로 가져감 — [18] 전용 확인은 돌아온 뒤.
 - 단위 테스트(기기 전체, `Scripts/run_device_unit_tests.sh <UDID>`): 11/23 밤샘 [11] 962/0(건너뜀 42), [18] 962/0(건너뜀 36) — 그 뒤 RELREVIEW1123 수정분은 기기 단위 테스트 미실행.
 - 호스트(11/23): ShotGuideCameraKit 실패 0, CameraLUTKit 297/0(건너뜀 22)+3/0, CameraContracts 156/0+42, CameraOverlayKit 19/0+47. CameraQualityKit 164/0(건너뜀 5)은 RELFIX1123 때(그 뒤 변경 없음).
@@ -34,7 +34,7 @@
 ```text
 BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다음 루트 test.md를 읽어라. 필요한 주제 문서는 docs/README.md 목록에서 고른다.
 
-현재 상태(2026-11-23): main에 RELFIX1123·INTRING1123·VOICESYNC1123·NIGHT1123·MPMEM1123·RELREVIEW1123 커밋, TestFlight 1.0.3 새 빌드 업로드(번호·VALID 여부는 test.md 1절). iPhone 11 Pro만 연결, iPhone 18 Pro Max는 사용자가 가져감(돌아오면 [18] 항목). 체험 상품 com.taption.shotguide.trial7과 해제 상품 등록은 App Store Connect 손 작업([손]).
+현재 상태(2026-11-23): main에 RELFIX1123·INTRING1123·VOICESYNC1123·NIGHT1123·MPMEM1123·RELREVIEW1123 커밋(b1a7cb6), TestFlight 1.0.3 빌드 146 VALID·BOKKI CAM Internal 포함(테스터 화면 노출 미확인). iPhone 11 Pro만 연결, iPhone 18 Pro Max는 사용자가 가져감(돌아오면 [18] 항목). 체험 상품 com.taption.shotguide.trial7과 해제 상품 등록은 App Store Connect 손 작업([손]).
 
 우선순위(test.md 번호):
 0. 3-0 RELREVIEW1123 P2 "사진 시네마 색": [11]에서 Print·Mist 켠 사진과 끈 사진을 비교해 톤이 틀어지는지 먼저 확인, 틀어지면 사진 호출부에서 색 공간을 붙여 넘김.
