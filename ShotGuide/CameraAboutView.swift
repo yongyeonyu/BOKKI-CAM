@@ -66,7 +66,7 @@ struct CameraAboutView: View {
                     }
                 }
                 Section {
-                    NavigationLink("Privacy Policy") { privacyPage }
+                    NavigationLink("Privacy Policy") { PrivacyPolicyPage() }
                         .accessibilityIdentifier("shotguide.camera.about.privacy")
                     NavigationLink("Open-Source Notices") { noticesPage }
                         .accessibilityIdentifier("shotguide.camera.about.notices")
@@ -80,11 +80,26 @@ struct CameraAboutView: View {
         }
     }
 
-    private var privacyPage: some View {
+    private var noticesPage: some View {
+        ScrollView {
+            Text(Self.openSourceNotices)
+                .font(.footnote.monospaced())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+                .textSelection(.enabled)
+        }
+        .navigationTitle("Open-Source Notices")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// RELREVIEW1123 (user decision): the privacy policy page, shown from About and from the paywall.
+struct PrivacyPolicyPage: View {
+    var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Effective \(Self.privacyEffectiveDate)").font(.footnote).foregroundStyle(.secondary)
-                ForEach(Array(Self.privacyPolicy.enumerated()), id: \.offset) { _, part in
+                Text("Effective \(CameraAboutView.privacyEffectiveDate)").font(.footnote).foregroundStyle(.secondary)
+                ForEach(Array(CameraAboutView.privacyPolicy.enumerated()), id: \.offset) { _, part in
                     VStack(alignment: .leading, spacing: 4) {
                         if !part.title.isEmpty { Text(part.title).font(.headline) }
                         Text(part.text).font(.body)
@@ -95,18 +110,6 @@ struct CameraAboutView: View {
             .padding()
         }
         .navigationTitle("Privacy Policy")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var noticesPage: some View {
-        ScrollView {
-            Text(Self.openSourceNotices)
-                .font(.footnote.monospaced())
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-                .textSelection(.enabled)
-        }
-        .navigationTitle("Open-Source Notices")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

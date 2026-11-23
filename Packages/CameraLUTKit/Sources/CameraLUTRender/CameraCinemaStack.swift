@@ -105,11 +105,14 @@ public struct CameraCinemaStack: Hashable, Sendable, Codable {
     }
 
     /// A still (or one frame with no memory): the time effects are not drawn. For a take use `CameraCinemaProcessor`.
-    public func apply(to image: CIImage, canvas: CGRect, load: CameraCinemaLoad = .full) -> CIImage {
+    /// RELREVIEW1123: `untaggedSpace` — see `CameraCinemaProcessor.process`.
+    public func apply(to image: CIImage, canvas: CGRect, load: CameraCinemaLoad = .full,
+                      untaggedSpace: CGColorSpace? = nil) -> CIImage {
         let processor = CameraCinemaProcessor.stills
         // `load` is a property of a processor; a still call uses a throwaway one when it is not full.
-        if load == .full { return processor.process(image, canvas: canvas, stack: self) }
-        return CameraCinemaProcessor(temporal: false, load: load).process(image, canvas: canvas, stack: self)
+        if load == .full { return processor.process(image, canvas: canvas, stack: self, untaggedSpace: untaggedSpace) }
+        return CameraCinemaProcessor(temporal: false, load: load)
+            .process(image, canvas: canvas, stack: self, untaggedSpace: untaggedSpace)
     }
 
     /// Values for the diagnostics line, in a fixed English format.

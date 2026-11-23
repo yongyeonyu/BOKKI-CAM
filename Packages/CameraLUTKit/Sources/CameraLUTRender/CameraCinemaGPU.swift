@@ -440,7 +440,11 @@ public final class CameraCinemaProcessor: @unchecked Sendable {
         return reduced.0 * reduced.1 <= pixelLimit ? reduced : nil
     }
 
-    public func process(_ image: CIImage, canvas: CGRect, stack rawStack: CameraCinemaStack) -> CIImage {
+    /// RELREVIEW1123: `untaggedSpace` is how a picture with no colour space is encoded. A still reaches the stack as a
+    /// filter output inside a colour-managed context (no colour space, working-space values); passing sRGB there draws it
+    /// like a tagged picture. nil keeps the raw reading (an unmanaged pipeline's values).
+    public func process(_ image: CIImage, canvas: CGRect, stack rawStack: CameraCinemaStack,
+                        untaggedSpace: CGColorSpace? = nil) -> CIImage {
         let (load, requestedLongEdge) = lock.withLock { (storedLoad, storedSpatialLongEdge) }
         let stack = rawStack.normalized
         let steps = stack.plan(load: load, temporal: isTemporal)
@@ -464,7 +468,7 @@ public final class CameraCinemaProcessor: @unchecked Sendable {
             }
             report.layerLongEdge = max(layer.width, layer.height)
             return finish(processReduced(image, canvas: canvas, layer: layer, steps: steps, stack: stack, load: load,
-                                         gpu: gpu, report: &report) ?? image)
+                                         gpu: gpu, untaggedSpace: untaggedSpace, report: &report) ?? image)
         }
         guard let input = gpu.pictureBuffer(width: width, height: height, held: false),
               let output = gpu.pictureBuffer(width: width, height: height, held: true) else {
@@ -472,7 +476,13 @@ public final class CameraCinemaProcessor: @unchecked Sendable {
             return finish(image)
         }
         let source = image.cropped(to: canvas).transformed(by: CGAffineTransform(translationX: -canvas.minX, y: -canvas.minY))
-        gpu.ciContext.render(source, to: input, bounds: CGRect(x: 0, y: 0, width: width, height: height), colorSpace: nil)
+        let pictureSpace = image.colorSpace ?? untaggedSpace
+        if image.colorSpace == nil, let untaggedSpace {
+            gpu.managedContext.render(source, to: input, bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                                      colorSpace: untaggedSpace)
+        } else {
+            gpu.ciContext.render(source, to: input, bounds: CGRect(x: 0, y: 0, width: width, height: height), colorSpace: nil)
+        }
         guard let (inputTexture, inputKeep) = gpu.texture(for: input),
               let (outputTexture, outputKeep) = gpu.texture(for: output),
               let run = CameraCinemaRun(gpu: gpu, width: width, height: height, state: state) else {
@@ -502,7 +512,7 @@ public final class CameraCinemaProcessor: @unchecked Sendable {
             state.reset()
             return finish(image)
         }
-        let tagged = image.colorSpace.map { [CIImageOption.colorSpace: $0] } ?? [CIImageOption.colorSpace: NSNull()]
+        let tagged = pictureSpace.map { [CIImageOption.colorSpace: $0] } ?? [CIImageOption.colorSpace: NSNull()]
         let result = CIImage(cvPixelBuffer: output, options: tagged)
             .transformed(by: CGAffineTransform(translationX: canvas.minX, y: canvas.minY))
         // The buffer is a whole number of pixels; the canvas may not be, so the rest keeps the original.
@@ -515,10 +525,10 @@ public final class CameraCinemaProcessor: @unchecked Sendable {
     /// so a take pays no extra wait for it. nil when it could not be drawn (`report.skipped` says why).
     private func processReduced(_ image: CIImage, canvas: CGRect, layer: (width: Int, height: Int), steps: [CameraCinemaStep],
                                 stack: CameraCinemaStack, load: CameraCinemaLoad, gpu: CameraCinemaGPU,
-                                report: inout CameraCinemaReport) -> CIImage? {
+                                untaggedSpace: CGColorSpace?, report: inout CameraCinemaReport) -> CIImage? {
         guard gpu.pipeline("cinemaComposite") != nil else { report.skipped = "pipeline"; return nil }
         let layerSteps = steps.filter { !$0.isColour }
-        let space = image.colorSpace
+        let space = image.colorSpace ?? untaggedSpace
         // The full-size picture in its own encoding, the values every kernel works on.
         var full = image.cropped(to: canvas)
         if let space {

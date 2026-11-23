@@ -90,6 +90,8 @@ public enum CameraLightEffect: Equatable, Sendable, Codable {
         streak?.trailPlan ?? star?.trailPlan
     }
 
+    static let stillUntaggedSpace = CGColorSpace(name: CGColorSpace.sRGB)
+
     /// The effect on an upright picture; `canvas` is the picture's frame.
     public func apply(to image: CIImage, canvas: CGRect) -> CIImage {
         var output = image
@@ -98,7 +100,9 @@ public enum CameraLightEffect: Equatable, Sendable, Codable {
         if var stack = cinemaStack, !stack.isEmpty {
             // The pixel grid stays: a crop is not drawn here.
             if stack.anamorphic.scope == .crop { stack.anamorphic.scope = .off }
-            output = stack.apply(to: output, canvas: canvas)
+            // RELREVIEW1123: a still is drawn in a colour-managed context; an untagged input (a look's filter output)
+            // is read as sRGB, or its tones shifted (iPhone 11 Pro, Mist-only photo darker and harder than without).
+            output = stack.apply(to: output, canvas: canvas, untaggedSpace: CameraLightEffect.stillUntaggedSpace)
         }
         return output
     }

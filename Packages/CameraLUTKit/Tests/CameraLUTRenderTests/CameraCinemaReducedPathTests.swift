@@ -203,6 +203,32 @@ final class CameraCinemaReducedPathTests: XCTestCase {
         }
     }
 
+    /// RELREVIEW1123: a still reaches the stack as a filter output (no colour space) inside a managed context. Read as
+    /// sRGB, both paths match the tagged picture; read raw, the full-size chain was 0.20 off and the reduced one 0.06.
+    func testAnUntaggedStillReadAsSRGBMatchesTheTaggedPictureOnBothPaths() throws {
+        try Cinema.requiresGPU()
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let base = smooth()
+        let tagged = CIImage(bitmapData: Data(bytes: base.data, count: base.data.count * 4), bytesPerRow: w * 16,
+                             size: CGSize(width: w, height: h), format: .RGBAf, colorSpace: space)
+        let untagged = tagged.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: 0.01])
+        XCTAssertNil(untagged.colorSpace)
+        let stack = CameraCinemaStack(blackProMist: CameraBlackProMist(intensity: 0.6), print: CameraCinemaPrint(intensity: 0.8))
+        let managed = CIContext(options: [.cacheIntermediates: false])
+        func read(_ image: CIImage) -> [Float] {
+            var data = [Float](repeating: 0, count: w * h * 4)
+            managed.render(image, toBitmap: &data, rowBytes: w * 16, bounds: base.canvas, format: .RGBAf, colorSpace: space)
+            return data
+        }
+        func diff(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).map { abs($0 - $1) }.reduce(0, +) / Float(a.count) }
+        let truth = read(CameraCinemaProcessor(temporal: false).process(tagged, canvas: base.canvas, stack: stack))
+        let full = read(CameraCinemaProcessor(temporal: false)
+            .process(untagged, canvas: base.canvas, stack: stack, untaggedSpace: space))
+        let reducedOut = read(reduced(edge: 480).process(untagged, canvas: base.canvas, stack: stack, untaggedSpace: space))
+        XCTAssertLessThan(diff(full, truth), 0.01)
+        XCTAssertLessThan(diff(reducedOut, truth), 0.01)
+    }
+
     // MARK: Thread safety and memory
 
     func testTheSharedStillsProcessorReportsSafelyFromManyThreads() throws {

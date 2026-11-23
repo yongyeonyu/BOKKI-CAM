@@ -4,6 +4,7 @@ import SwiftUI
 /// Same text, same buttons both times, except that a finished trial has no trial button.
 struct PaywallView: View {
     let store: PurchaseStore
+    @State private var showingPrivacy = false
 
     private var canStartTrial: Bool { store.access == .notStarted }
     private var price: String? { store.unlockProduct?.displayPrice }
@@ -106,8 +107,20 @@ struct PaywallView: View {
                 .foregroundStyle(.white.opacity(0.7))
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("shotguide.paywall.restore")
+            // RELREVIEW1123 (user decision): once the trial ends About cannot be reached (App Review 5.1.1).
+            Button("Privacy Policy") { showingPrivacy = true }
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.5))
+                .frame(minHeight: 32)
+                .accessibilityIdentifier("shotguide.paywall.privacy")
         }
         .disabled(store.busy)
+        .sheet(isPresented: $showingPrivacy) {
+            NavigationStack {
+                PrivacyPolicyPage()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingPrivacy = false } } }
+            }
+        }
     }
 
     /// The trial text says exactly what happens: no charge, no renewal, an end after 7 days.
