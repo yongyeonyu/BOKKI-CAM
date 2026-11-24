@@ -47,8 +47,12 @@ extension CameraCaptureService {
         // MODSW1015A: binding mutates the live graph on this actor; record its cost.
         let bindingStart = ProcessInfo.processInfo.systemUptime
         let outcome: SingleCameraNativePreviewBinding.Outcome
+        // PRVBLACK1125: a refused or failed capture also leaves `.failed` while the graph keeps running
+        // (iPhone 18 Pro Max: Log ProRes refused before the first bind left the viewfinder black for good).
+        // Only a graph that is not running stays unbound.
         if reference.request.session === session
-            && (!isConfigured || lifecycle == .configuring || lifecycle == .idle || lifecycle == .failed) {
+            && (!isConfigured || lifecycle == .configuring || lifecycle == .idle
+                || (lifecycle == .failed && !session.isRunning)) {
             outcome = .notReady
         } else {
             outcome = sessionRuntime.applyPreviewBinding(reference.binding, request: reference.request)
