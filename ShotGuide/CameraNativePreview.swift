@@ -172,6 +172,10 @@ final class CameraPreviewView: UIView {
     private var bindingTask: Task<Void, Never>?
     private var pendingBindingSession: AVCaptureSession?
     private var pendingBindingStart: DispatchWorkItem?
+    /// PRVBLACK1125: a bind refused as `notReady` (a take starting or running, or a graph still being
+    /// configured) is asked again, since no view update may follow to ask for it.
+    private var bindingRetry: DispatchWorkItem?
+    private var bindingRetryCount = 0
     private weak var sensorDriver: CameraSensorDriver?
     private var sensorOrientationObserverID: UUID?
     private weak var coordinateConverter: CameraPreviewCoordinateConverter?
@@ -231,6 +235,7 @@ final class CameraPreviewView: UIView {
         if needsSessionRebind {
             let sessionChanged = previewLayer.session !== session
             let previousGeneration = self.connectionGeneration
+            if previousGeneration != connectionGeneration { bindingRetryCount = 0 }
             invalidateRotationCoordinator()
             self.connectionGeneration = connectionGeneration
             // setSession is a capture-graph mutation, even though the layer is
@@ -398,14 +403,43 @@ final class CameraPreviewView: UIView {
             guard let self, binding.isCurrent(request), !Task.isCancelled else { return }
             self.pendingBindingSession = nil
             self.bindingTask = nil
-            guard outcome.isBound, self.previewLayer.session === session else { return }
+            guard outcome.isBound, self.previewLayer.session === session else {
+                if outcome == .notReady { self.scheduleBindingRetry(to: session, generation: requestedGeneration) }
+                return
+            }
+            self.bindingRetryCount = 0
             self.configureRotationCoordinator(for: videoDevice)
             self.updateConnection()
             self.recordBinding(to: session, previousGeneration: previousGeneration, reason: "session_changed")
         }
     }
 
+    /// PRVBLACK1125: a take started before the first bind (a probe, or a shutter press right at launch) left
+    /// the layer unbound, and the viewfinder black, until the app was opened again. Ask again after
+    /// 0.5 s, doubling up to 4 s while the take runs; a newer request, a new session or a disconnect cancels it.
+    private func scheduleBindingRetry(to session: AVCaptureSession, generation: Int) {
+        bindingRetry?.cancel()
+        let delay = min(4.0, 0.5 * pow(2.0, Double(min(bindingRetryCount, 3))))
+        bindingRetryCount += 1
+        if bindingRetryCount == 1 {
+            CameraDiagnostics.shared.record("single_preview_binding_retry_scheduled", fields: [
+                "delay_ms": String(Int(delay * 1_000)), "generation": String(generation)
+            ])
+        }
+        let work = DispatchWorkItem { [weak self, weak session] in
+            guard let self, let session else { return }
+            self.bindingRetry = nil
+            guard self.window != nil, self.connectionGeneration == generation,
+                  self.previewLayer.session !== session, self.pendingBindingSession == nil else { return }
+            self.requestBinding(to: session, previousGeneration: generation)
+        }
+        bindingRetry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     private func cancelPendingBinding() {
+        bindingRetry?.cancel()
+        bindingRetry = nil
         pendingBindingStart?.cancel()
         pendingBindingStart = nil
         guard bindingTask != nil else {
