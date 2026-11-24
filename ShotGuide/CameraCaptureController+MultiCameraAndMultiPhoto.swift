@@ -751,6 +751,8 @@ extension CameraCaptureController {
                         "skipped": String(skipped), "interval_seconds": String(period),
                         "elapsed_seconds": String(format: "%.2f", now - anchor)
                     ])
+                    // Interval notice (user decision 11/24): say the chosen interval could not be kept, through the status line.
+                    publishDiagnosticsStatus("Interval photos could not keep \(Int(period.rounded())) s: a shot took longer, so \(skipped) turn\(skipped == 1 ? " was" : "s were") skipped.")
                 }
                 lastTurn = nextTurn
                 let wait = max(0.05, anchor + Double(nextTurn) * period - now)

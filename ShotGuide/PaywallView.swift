@@ -126,9 +126,14 @@ struct PaywallView: View {
     /// The trial text says exactly what happens: no charge, no renewal, an end after 7 days.
     private var summary: String {
         if canStartTrial {
-            return "The free trial never charges you and never renews. After 7 days the camera stops until you unlock. Unlock is a one-time purchase, not a subscription."
+            return "The free trial never charges you and never renews. After 7 days the camera stops until you unlock. \(oneTime)"
         }
-        return "The camera and every other feature are locked. Unlock is a one-time purchase, not a subscription."
+        return "The camera and every other feature are locked. \(oneTime)"
+    }
+
+    /// The same sentence both times; with a price from the App Store it names the amount.
+    private var oneTime: String {
+        price.map { "Unlock is a one-time purchase of \($0), not a subscription." } ?? "Unlock is a one-time purchase, not a subscription."
     }
 
     private func label(_ title: String, filled: Bool) -> some View {

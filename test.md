@@ -61,7 +61,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 | A11 | 남은 P2 코드: 녹화 종료 뒤 시네마 GPU 풀 정리, 드문 시네마 실패 메타데이터, 대기 영상 작업의 옛 LUT id, `systemPressureState` 관찰, 늦게 온 사진 위치·날짜, 잠금화면 캡처 실패 알림, `OpenSourceNotices.txt` LUT 크레딧 | 코드 | 3-0 |
 | A12 | 남은 P3 코드: Multi Photo `capturePhoto` 예외 보호, `recentResult` payload 해제, 숨은 키 Release 차단 | 코드 | 3-0 |
 | A13 | BOKKI Filter 후속: 옛 LUT id(`Shared/base-looks.json`, `VideoPreviewTests.swift`), 엔진 추가분 빌드 확인 | Filter 채팅 | 3-0, 3-1 |
-| A14 | 결정: 결제 화면 요약에 가격 표기, 도시가 아닌 LUT 이름(Maldives·Bali·Santorini·Jeju), 5절 항목 | 사용자 결정 | 3-0, 5 |
+| A14 | 5절 결정 대기 항목(11/24에 인터벌 안내·Release 설정·가격 표기·LUT 이름은 정하고 구현함) | 사용자 결정 + 코드 | 5 |
 
 ## 3. 해야 할 일 — 코드
 
@@ -342,8 +342,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 - [ ] Light 효과(GLOW1114): ①인물 사진은 효과 뒤 배경 흐림으로 배경 빛줄기도 흐려짐(맨 끝에 두면 날짜 스탬프에도 빛줄기) ②Live Photo 움직임 영상엔 없음 ③녹화 중 사진엔 안 넣음 ④Multi Photo 패널은 참고 사진 ⑤대기열에 Light 단계 표시 없음.
 - [ ] 16:9 해상도 손실(HZFULL1117, 현재 동작 유지로 기록), VOICEISO1027을 끄는 컨트롤(UIMIN1017A상 제안만), 라이트 모드 크롬 고정·액센트 시안·사이트 재생성 시점, 액션+1920x1440 처리·연사(제스처 연결·전용 컨트롤·제거).
 
-- RELREVIEW1124 V3: 사진 인터벌에서 촬영·처리가 간격보다 오래 걸리면 한 바퀴를 건너뛰어(1초 설정이 2초마다) 화면 링은 계속 도는데 사용자에게 알리지 않는다. 로그(`photo_interval_skipped_turns`)만 넣었다. (1) 화면에 알릴지 (2) 간격을 자동으로 늘릴지 (3) 그대로 둘지 결정 필요(UIMIN1017A상 구현 안 함).
-- RELREVIEW1124 Release 빌드 설정: Release 구성에 `SWIFT_OPTIMIZATION_LEVEL`·`DEBUG_INFORMATION_FORMAT`이 없어 기본값(`-O`/`dwarf-with-dsym`)에 의존한다(`project.pbxproj` 모든 Release 블록). 앱·확장에 명시할지 결정 필요.
+- 11/24 결정 구현 완료(DECIDE1124, 기기 확인 전): 사진 인터벌이 한 바퀴를 건너뛰면 상태 문구로 안내, Release 구성(앱·확장 3곳)에 `-O`·`dwarf-with-dsym` 명시, 결제 화면 요약에 StoreKit 가격 표기(상품 등록 뒤에야 값이 나옴, A1). Maldives·Bali·Santorini·Jeju LUT 이름은 그대로 두기로 함(LUTNOCN1031 규칙 문구 확인 필요). 검증: Release generic iOS 빌드 성공만, 기기·단위 테스트 미실행.
 - RAWSTACK1122: (1) 스택 모드를 사용자에게 고르게 할지(지금은 런치 인자뿐, UIMIN1017A상 제안만: Natural 옆 Off / 3 frames / HDR 3). (2) 스택이면 Apple 엔진을 골랐어도 자체 엔진으로 현상한다 — 유지할지. (3) 저장하는 DNG는 기준 프레임 1장뿐이다. 3장 모두 남길지. (4) Debug 빌드 타임아웃(30초)을 스택일 때 늘릴지. (5) 레시피를 결과 파일 Exif에 넣는 방식 대 Photos `.adjustmentData`·한 자산 묶음(NATRAW1121 결정 2와 함께).
 - LOGFILM1122: (1) Apple Log 켜기와 원본/굽기 선택을 어디에 둘지(지금은 런치 인자뿐). (2) Log 원본 모니터링은 VIDLIVE1112("룩은 저장되는 곳에서만 보인다")의 예외다 — 유지할지. (3) Log 굽기를 라이브(4:2:2 그레이딩 추가)로 할지 촬영 뒤 변환으로 할지. (4) 구운 파일의 색역: Rec.709 / Display P3 / Rec.2020 SDR.
 - BAYERZERO1121: (1) 새 엔진을 사용자에게 고르게 할지(지금은 런치 인자뿐, UIMIN1017A상 제안만). (2) 노이즈 제거·렌즈 음영 보정을 엔진에 넣을지, 넣기 전까지 기본을 Apple로 둘지. (3) 48MP는 타일 단위 처리로 바꿀지.
