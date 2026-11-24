@@ -11,7 +11,7 @@
 ## 1. 현재 상태 (2026-11-24)
 
 - main: `a5a7b60` DOCUPD1124, `c7ccf46`·`1793089` STORESHOT1124(6.7"·6.5" 스크린샷·미리보기 18개 언어), `27f1a21` RELREVIEW1124, `383ab8f` LISTING1124(18개 언어 문구), `fe309e0` Build 148. push 완료, 작업 트리 깨끗.
-- TestFlight: 1.0.3 **빌드 148**(`4399c8d` 기준, 147 이후 CINEMACOLOR1123·LUTOIL1123·`cinema_still_report` 진단 포함) 업로드, Delivery `203d0ccd-7e4a-4be2-8d30-cdf1d3f3023e`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/validation/TF148/verification.json`). 테스터 화면 노출은 미확인. 1.0.3 심사에 연결된 빌드는 11/24 API로 132에서 148로 교체함(readback 148).
+- TestFlight: 1.0.3 **빌드 149**(`003aa80` 기준, 148 이후 RELREVIEW1124·DECIDE1124 포함) 업로드, Delivery `b1da037a-8f5d-4738-8b09-24a090d90196`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/validation/TF149/verification.json`). 테스터 화면 노출은 미확인. 1.0.3 심사에 연결된 빌드는 11/24 API로 132에서 149로 교체함(readback 149).
 - 기기: [11]·[18] 둘 다 11/24 `devicectl`에서 `unavailable`(RELREVIEW1124 기기 단위 테스트를 못 돌린 이유). 연결·잠금 해제 뒤 `Scripts/run_device_unit_tests.sh <UDID>`부터. [18] 전용 확인은 돌아온 뒤.
 - 단위 테스트(기기 전체, `Scripts/run_device_unit_tests.sh <UDID>`): 11/23 밤샘 [11] 962/0(건너뜀 42), [18] 962/0(건너뜀 36) — 그 뒤 RELREVIEW1123 수정분은 기기 단위 테스트 미실행.
 - 호스트(11/23): ShotGuideCameraKit 실패 0, CameraLUTKit 297/0(건너뜀 22)+3/0, CameraContracts 156/0+42, CameraOverlayKit 19/0+47. CameraQualityKit 164/0(건너뜀 5). RELREVIEW1123 2차 수정 뒤 ShotGuideCameraKit·CameraQualityKit 실패 0, 앱 Debug 빌드 성공(기기 설치·실행 안 함).
