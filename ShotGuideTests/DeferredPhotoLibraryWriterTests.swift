@@ -63,11 +63,12 @@ final class DeferredPhotoLibraryWriterTests: XCTestCase {
             calls.created.append(values); return ["a": "id-a", "b": "id-b", "unrequested": "id-extra"]
         }, readback: { id, names, pair in
             calls.readbacks.append((id, names, pair)); return id == "id-a"
-        }, lookup: { _, _, _ in nil }, saved: { calls.saved.append($0) })
+        }, lookup: { _, _, _ in nil }, saved: { calls.saved.append($0) }, readbackRetryDelay: .zero)
         let result = try await writer.savePhotosBatch(items)
         XCTAssertEqual(result, ["a": "id-a"])
         XCTAssertEqual(calls.created.count, 1)
-        XCTAssertEqual(calls.readbacks.map(\.0), ["id-a", "id-b"])
+        // RELREVIEW1124: "b" is read back once and retried three more times before it counts as unverified.
+        XCTAssertEqual(calls.readbacks.map(\.0), ["id-a"] + Array(repeating: "id-b", count: 4))
         XCTAssertEqual(calls.readbacks.last?.2, "pair.mov")
         XCTAssertEqual(calls.saved, [["id-a"]])
     }
@@ -75,7 +76,8 @@ final class DeferredPhotoLibraryWriterTests: XCTestCase {
     func testMissingReadbackThrowsAndDoesNotReportAnUnverifiedIdentifier() async throws {
         let calls = Calls()
         let writer = DeferredPhotoLibraryWriter(authorization: { true }, createAssets: { _ in ["photo": "unverified"] },
-            readback: { _, _, _ in false }, lookup: { _, _, _ in nil }, saved: { calls.saved.append($0) })
+            readback: { _, _, _ in false }, lookup: { _, _, _ in nil }, saved: { calls.saved.append($0) },
+            exists: { _ in false }, readbackRetryDelay: .zero)
         do {
             _ = try await writer.savePhoto(data: Data([1, 2]), filename: "output.heic", capturedAt: Date(), location: nil)
             XCTFail("Readback failure must propagate")
@@ -84,6 +86,58 @@ final class DeferredPhotoLibraryWriterTests: XCTestCase {
             XCTAssertEqual(filename, "output.heic")
         }
         XCTAssertEqual(calls.saved, [[]])
+    }
+
+    func testReadbackThatSucceedsOnTheSecondLookCreatesOnlyOneAsset() async throws {
+        let calls = Calls()
+        var attempts = 0
+        let writer = DeferredPhotoLibraryWriter(authorization: { true }, createAssets: { items in
+            calls.created.append(items); return ["photo": "new-id"]
+        }, readback: { _, _, _ in attempts += 1; return attempts >= 2 },
+            lookup: { _, _, _ in nil }, saved: { calls.saved.append($0) }, readbackRetryDelay: .zero)
+        let identifier = try await writer.savePhoto(
+            data: Data([1]), filename: "late.heic", capturedAt: Date(), location: nil)
+        XCTAssertEqual(identifier, "new-id")
+        XCTAssertEqual(calls.created.count, 1)
+        XCTAssertEqual(calls.saved, [["new-id"]])
+    }
+
+    func testReadbackFoundByCaptureTimeIsAdoptedWithoutAnotherAsset() async throws {
+        let calls = Calls()
+        let writer = DeferredPhotoLibraryWriter(authorization: { true }, createAssets: { items in
+            calls.created.append(items); return ["photo": "new-id"]
+        }, readback: { id, _, _ in id == "found-by-date" },
+            lookup: { _, _, _ in "found-by-date" }, saved: { calls.saved.append($0) }, readbackRetryDelay: .zero)
+        let result = try await writer.savePhotosBatchResult([makeItem(key: "photo")])
+        XCTAssertEqual(result.saved, ["photo": "found-by-date"])
+        XCTAssertTrue(result.createdUnverified.isEmpty)
+        XCTAssertEqual(calls.created.count, 1)
+    }
+
+    func testUnverifiedAssetIsReportedAndAdoptedOnRetryInsteadOfCreatedAgain() async throws {
+        let calls = Calls()
+        let writer = DeferredPhotoLibraryWriter(authorization: { true }, createAssets: { items in
+            calls.created.append(items); return ["photo": "made-id"]
+        }, readback: { _, _, _ in false },
+            lookup: { _, _, _ in nil }, saved: { calls.saved.append($0) },
+            exists: { $0 == "made-id" }, readbackRetryDelay: .zero)
+        let result = try await writer.savePhotosBatchResult([makeItem(key: "photo")])
+        XCTAssertTrue(result.saved.isEmpty)
+        XCTAssertEqual(result.createdUnverified, ["photo": "made-id"])
+        XCTAssertEqual(calls.created.count, 1)
+        XCTAssertEqual(calls.saved, [[]], "an unverified asset is not reported as saved")
+    }
+
+    func testSinglePhotoKeepsItsOwnUnverifiedAssetInsteadOfFailingAndBeingRecreated() async throws {
+        let calls = Calls()
+        let writer = DeferredPhotoLibraryWriter(authorization: { true }, createAssets: { items in
+            calls.created.append(items); return ["photo": "made-id"]
+        }, readback: { _, _, _ in false },
+            lookup: { _, _, _ in nil }, saved: { calls.saved.append($0) },
+            exists: { $0 == "made-id" }, readbackRetryDelay: .zero)
+        let identifier = try await writer.savePhoto(makeItem(key: "photo"))
+        XCTAssertEqual(identifier, "made-id")
+        XCTAssertEqual(calls.created.count, 1)
     }
 
     func testEmptyBatchAndAuthorizationQueryDoNotCreateAssets() async throws {

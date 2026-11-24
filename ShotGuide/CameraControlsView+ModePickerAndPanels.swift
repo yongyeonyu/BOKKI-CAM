@@ -455,13 +455,20 @@ extension CameraControlsView {
     /// INTRING1123 (user): while interval photos run, a red arc goes once round the shutter per
     /// interval (1 s → one turn a second, 10 s → one turn every ten seconds). Same timing as the loop,
     /// which shoots and then waits `max(1, seconds)`.
+    private static func photoIntervalProgress(startedUptime: TimeInterval?, now: TimeInterval, period: Double,
+                                              redrawDate: Date) -> Double {
+        let elapsed = max(0, now - (startedUptime ?? now))
+        return elapsed.truncatingRemainder(dividingBy: period) / period
+    }
+
     private func photoIntervalRing(seconds: Double) -> some View {
         let period = max(1, seconds)
         return TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-            let start = photoIntervalStartedAt ?? context.date
-            let elapsed = max(0, context.date.timeIntervalSince(start))
-            let progress = elapsed.truncatingRemainder(dividingBy: period) / period
-            Circle()
+            // RELREVIEW1124 (V4): `context.date` only drives the redraw; the elapsed time is the monotonic clock's.
+            let progress = Self.photoIntervalProgress(
+                startedUptime: photoIntervalStartedUptime, now: ProcessInfo.processInfo.systemUptime,
+                period: period, redrawDate: context.date)
+            return Circle()
                 .trim(from: 0, to: progress)
                 .stroke(Color.red, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                 .rotationEffect(.degrees(-90))

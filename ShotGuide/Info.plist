@@ -42,7 +42,7 @@
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>BOKKI CAM saves captured photos and videos to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>BOKKI CAM lets you browse photos and videos in your photo library.</string>
+	<string>BOKKI CAM saves your captures to your photo library and lets you browse and check them there.</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.taption.shotguide.media-processing</string>

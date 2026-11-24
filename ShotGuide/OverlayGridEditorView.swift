@@ -531,6 +531,7 @@ struct OverlayGridEditorView: View {
                 step: 0.5
             )
             .tint(.yellow)
+            .accessibilityLabel("Line Width")
             Text(String(format: "%.1f", activeLineWidth))
                 .font(.caption.monospacedDigit().weight(.semibold))
                 .frame(width: 34)

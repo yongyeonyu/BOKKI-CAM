@@ -1225,6 +1225,8 @@ extension CameraCaptureController {
               // RELQA1121: the interval loop's next shot stopped a Quick Take started while it ran.
               !isPhotoIntervalRunning,
               !isBusy else { return }
+        // RELREVIEW1124: a Quick Take is a new take; after the trial ends it must not start (the hold only lets one in progress finish).
+        guard CameraAccessGate.allowsNewCapture else { rejectCapture(for: .video, reason: "access_ended"); return }
         var quickSettings = settings
         quickSettings.mode = .video
         quickSettings.livePhotoEnabled = false

@@ -192,7 +192,9 @@ enum ProductDiagnosticsRedactor {
         "altitude", "address", "place", "city", "country", "identifier", "asset", "album", "token", "ssid",
         "uuid", "job_id", "take_id",
         // RELREVIEW1123: the DiskSpace reason E174.1 forbids sending free space off the device.
-        "free_bytes"
+        "free_bytes",
+        // RELREVIEW1124: a time counted from boot is SystemBootTime (35F9.1) data; only elapsed times may leave the device.
+        "log_host_seconds"
     ]
 
     /// Safe keys that contain a blocked fragment.

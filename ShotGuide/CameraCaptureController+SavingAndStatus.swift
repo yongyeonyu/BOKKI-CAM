@@ -261,15 +261,8 @@ extension CameraCaptureController {
     }
 
     func updateSystemCameraContext() {
-        let position = settings.position.rawValue
-        let mode = settings.mode.rawValue
-        Task {
-            // PAY1120: keep the access date the purchase store published; only position and mode change here.
-            var context = (try? await ShotGuideCameraCaptureIntent.appContext) ?? .default
-            context.cameraPosition = position
-            context.mode = mode
-            try? await ShotGuideCameraCaptureIntent.updateAppContext(context)
-        }
+        // RELREVIEW1124: the publisher keeps the access date the purchase store set; only position and mode change here.
+        ShotGuideCameraContextPublisher.shared.setCamera(position: settings.position.rawValue, mode: settings.mode.rawValue)
     }
 
     func observeSessionNotifications() {

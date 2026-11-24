@@ -445,11 +445,27 @@ public final class CameraCinemaProcessor: @unchecked Sendable {
     /// like a tagged picture. nil keeps the raw reading (an unmanaged pipeline's values).
     public func process(_ image: CIImage, canvas: CGRect, stack rawStack: CameraCinemaStack,
                         untaggedSpace: CGColorSpace? = nil) -> CIImage {
+        processWithReport(image, canvas: canvas, stack: rawStack, untaggedSpace: untaggedSpace).image
+    }
+
+    /// RELREVIEW1124: `process`, and what this very frame did. `lastReport` is whoever drew last on a shared processor
+    /// (`stills`), so a caller that logs what happened to its own picture reads this instead. The same report is also
+    /// stored as `lastReport` and handed to `CameraCinemaReportCapture` when one is open on this thread.
+    public func processWithReport(_ image: CIImage, canvas: CGRect, stack rawStack: CameraCinemaStack,
+                                  untaggedSpace: CGColorSpace? = nil) -> (image: CIImage, report: CameraCinemaReport) {
+        var report = CameraCinemaReport()
+        let result = draw(image, canvas: canvas, stack: rawStack, untaggedSpace: untaggedSpace, report: &report)
+        CameraCinemaReportCapture.record(report)
+        return (result, report)
+    }
+
+    private func draw(_ image: CIImage, canvas: CGRect, stack rawStack: CameraCinemaStack,
+                      untaggedSpace: CGColorSpace?, report: inout CameraCinemaReport) -> CIImage {
         let (load, requestedLongEdge) = lock.withLock { (storedLoad, storedSpatialLongEdge) }
         let stack = rawStack.normalized
         let steps = stack.plan(load: load, temporal: isTemporal)
-        var report = CameraCinemaReport(steps: steps.map(\.rawValue), load: load)
-        defer { lock.withLock { storedReport = report } }
+        report = CameraCinemaReport(steps: steps.map(\.rawValue), load: load)
+        defer { let final = report; lock.withLock { storedReport = final } }
         // An effect that was skipped for load must not leave a stale frame behind.
         if load != .full || !isTemporal { state.reset() }
         let cropped = allowsCrop ? stack.anamorphic.cropRect(for: canvas) : nil
@@ -629,6 +645,28 @@ public final class CameraCinemaProcessor: @unchecked Sendable {
     }
 }
 
+/// RELREVIEW1124: collects the reports of every cinema frame drawn on the calling thread while `body` runs. A still is
+/// drawn synchronously on the thread that processes it, so what comes back belongs to that picture alone, whatever
+/// other pictures are drawn on other threads in the meantime. Nesting is safe: each scope sees its own frames.
+public enum CameraCinemaReportCapture {
+    private final class Box { var reports: [CameraCinemaReport] = [] }
+    private static let key = "CameraCinemaReportCapture.box"
+
+    public static func capture<T>(_ body: () throws -> T) rethrows -> (value: T, reports: [CameraCinemaReport]) {
+        let dictionary = Thread.current.threadDictionary
+        let outer = dictionary[key]
+        let box = Box()
+        dictionary[key] = box
+        defer { if let outer { dictionary[key] = outer } else { dictionary.removeObject(forKey: key) } }
+        let value = try body()
+        return (value, box.reports)
+    }
+
+    static func record(_ report: CameraCinemaReport) {
+        (Thread.current.threadDictionary[key] as? Box)?.reports.append(report)
+    }
+}
+
 /// CINEMA1122: what one frame did.
 public struct CameraCinemaReport: Equatable, Sendable {
     public var steps: [String] = []
@@ -639,4 +677,11 @@ public struct CameraCinemaReport: Equatable, Sendable {
     /// RELFIX1123: the long edge the blur, glow, lens and time layers ran at when it was below the picture's own; nil
     /// when everything ran at full size.
     public var layerLongEdge: Int?
+
+    public init(steps: [String] = [], load: CameraCinemaLoad = .full, skipped: String? = nil, layerLongEdge: Int? = nil) {
+        self.steps = steps
+        self.load = load
+        self.skipped = skipped
+        self.layerLongEdge = layerLongEdge
+    }
 }

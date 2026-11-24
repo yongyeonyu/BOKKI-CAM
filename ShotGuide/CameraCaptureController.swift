@@ -234,7 +234,7 @@ final class CameraCaptureController {
     }
     /// INTRING1123: when the running interval began. The loop shoots on this grid and the shutter ring
     /// is drawn from it, so every shot lands where the ring is back at 12 o'clock.
-    var photoIntervalStartedAt: Date?
+    var photoIntervalStartedUptime: TimeInterval?
 
     /// PAIDQA1120: Auto-Lock sent the app to the background in the middle of an unattended take or
     /// interval run, which stopped it. The screen stays awake only while one of them is running.

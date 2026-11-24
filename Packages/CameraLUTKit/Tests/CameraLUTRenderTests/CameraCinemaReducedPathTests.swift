@@ -246,6 +246,34 @@ final class CameraCinemaReducedPathTests: XCTestCase {
         XCTAssertNil(CameraCinemaProcessor.stills.lastReport.skipped)
     }
 
+    // RELREVIEW1124: a picture's report is the one its own frame made, not whoever drew last on the shared processor.
+    func testAPicturesReportIsItsOwnWhenAnotherPictureIsDrawnAfterIt() throws {
+        try Cinema.requiresGPU()
+        let frame = Cinema.discs(96, 64, [(48, 32, 6)])
+        let a = CameraCinemaStack(blackProMist: CameraBlackProMist(intensity: 1))
+        let b = CameraCinemaStack(print: CameraCinemaPrint(intensity: 1))
+        let first = CameraCinemaProcessor.stills.processWithReport(frame.image, canvas: frame.canvas, stack: a)
+        let second = CameraCinemaProcessor.stills.processWithReport(frame.image, canvas: frame.canvas, stack: b)
+        XCTAssertEqual(first.report.steps, ["blackProMist"])
+        XCTAssertEqual(second.report.steps, ["print"])
+        XCTAssertEqual(CameraCinemaProcessor.stills.lastReport.steps, ["print"], "lastReport stays the last drawer")
+    }
+
+    func testReportCaptureSeesOnlyTheFramesDrawnOnItsOwnThread() throws {
+        try Cinema.requiresGPU()
+        let frame = Cinema.discs(96, 64, [(48, 32, 6)])
+        let image = frame.image, canvas = frame.canvas
+        let stacks = [CameraCinemaStack(print: CameraCinemaPrint(intensity: 1)),
+                      CameraCinemaStack(blackProMist: CameraBlackProMist(intensity: 1))]
+        DispatchQueue.concurrentPerform(iterations: 24) { index in
+            let expected = index % 2 == 0 ? "print" : "blackProMist"
+            let (_, reports) = CameraCinemaReportCapture.capture {
+                _ = stacks[index % 2].apply(to: image, canvas: canvas)
+            }
+            XCTAssertEqual(reports.map(\.steps), [[expected]])
+        }
+    }
+
     func testAStillLeavesNoPoolsBehindAndAPurgeEmptiesThem() throws {
         try Cinema.requiresGPU()
         let gpu = try XCTUnwrap(CameraCinemaGPU.shared)

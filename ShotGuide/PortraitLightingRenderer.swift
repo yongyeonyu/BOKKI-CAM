@@ -498,6 +498,12 @@ struct PortraitDepthReviewView: View {
                 luts = ((try? await CameraLUTLibrary().load()) ?? []).filter { !$0.isIdentity }
             }
         }
+        // RELREVIEW1124 (V2): leaving the screen drops the queued "draw once more" and cancels the waiting task. The render
+        // already running on the detached task cannot be interrupted (it never checks), so at most that one finishes.
+        .onDisappear {
+            previewPending = false
+            renderTask?.cancel()
+        }
         .onChange(of: fNumber) { _, _ in schedulePreview() }
         .onChange(of: subjectLUT) { _, _ in schedulePreview() }
         .onChange(of: backgroundLUT) { _, _ in schedulePreview() }
@@ -535,6 +541,8 @@ struct PortraitDepthReviewView: View {
                 source.render(fNumber: value, subject: subject, background: background)
             }.value
             renderTask = nil
+            // Cancelled by `onDisappear`: nothing is shown any more. A later `onAppear` that queued a redraw still runs it.
+            guard !Task.isCancelled || previewPending else { return }
             if let image { preview = image }
             if previewPending {
                 previewPending = false

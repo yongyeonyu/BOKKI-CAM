@@ -1027,6 +1027,12 @@ extension DeferredPhotoProcessing {
         try await photoLibraryWriter.savePhotosBatch(items)
     }
 
+    func savePhotosBatchResult(_ items: [PhotoSaveItem]) async throws -> DeferredPhotoBatchResult {
+        try await photoLibraryWriter.savePhotosBatchResult(items)
+    }
+
+    func photoAssetExists(_ identifier: String) -> Bool { photoLibraryWriter.photoAssetExists(identifier) }
+
     func savePhoto(
         data: Data,
         filename: String,

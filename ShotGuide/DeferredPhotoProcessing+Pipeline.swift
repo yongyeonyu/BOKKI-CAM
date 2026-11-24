@@ -670,6 +670,9 @@ extension DeferredPhotoProcessing {
                         job.stage = .blocked
                         job.failures["composition"] = error.localizedDescription
                         try Self.persist(job, at: directory)
+                        // RELREVIEW1124: the two other blocked-composition exits above publish the original; this one
+                        // returned before `saveOutputs` and left nothing in Photos on every retry.
+                        await publishOriginalForBlockedComposition(&job, at: directory)
                         return
                     }
                     throw error
@@ -1170,8 +1173,13 @@ extension DeferredPhotoProcessing {
 
         if !pending.isEmpty {
             let batchIdentifiers: [String: String]
+            var createdUnverified: [String: String] = [:]
             do {
-                batchIdentifiers = try await savePhotosBatch(pending)
+                let batch = try await savePhotosBatchResult(pending)
+                batchIdentifiers = batch.saved
+                createdUnverified = batch.createdUnverified
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 batchIdentifiers = [:]
             }
@@ -1187,7 +1195,13 @@ extension DeferredPhotoProcessing {
             for item in pending where batchIdentifiers[item.key] == nil {
                 do {
                     try Task.checkCancellation()
-                    let identifier = try await savePhoto(item)
+                    // RELREVIEW1124: adopt the asset the batch made but could not read back; never create it twice.
+                    let identifier: String
+                    if let unverified = createdUnverified[item.key], photoAssetExists(unverified) {
+                        identifier = unverified
+                    } else {
+                        identifier = try await savePhoto(item)
+                    }
                     identifiers[item.key] = identifier
                     job.originalPhotoLibraryIdentifiers = identifiers
                     job.failures.removeValue(forKey: "original:\(item.key)")

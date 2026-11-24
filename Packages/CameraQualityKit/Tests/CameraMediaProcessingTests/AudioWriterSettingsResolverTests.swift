@@ -24,6 +24,50 @@ final class AudioWriterSettingsResolverTests: XCTestCase {
         try runMatrix(codec: .linearPCM(bitDepth: 24), fileType: .wav, fileExtension: "wav")
     }
 
+    /// RELREVIEW1124 (V1): the resolver's fallback candidates (`48k`, `44k`) set a rate that differs from the buffers'.
+    /// Measured here, on the real writer: does `append` still succeed and does the file finish?
+    func testFallbackRateCandidatesAcceptBuffersAtAnotherSampleRate() throws {
+        var outcomes: [String] = []
+        for (codecName, fileType, ext) in [("aac", AVFileType.mov, "mov"), ("pcm", AVFileType.wav, "wav")] {
+            for (sourceRate, outputRate) in [(44_100.0, 48_000.0), (48_000.0, 44_100.0)] {
+                let format = try makeSourceFormat(rate: sourceRate, channels: 2, layout: .int16Interleaved)
+                let writer = try makeWriter(fileType: fileType, fileExtension: ext)
+                let settings: [String: Any] = codecName == "aac" ? [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: outputRate, AVNumberOfChannelsKey: 2
+                ] : [
+                    AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: outputRate, AVNumberOfChannelsKey: 2,
+                    AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+                    AVLinearPCMIsNonInterleaved: false
+                ]
+                let label = "\(codecName) \(Int(sourceRate))->\(Int(outputRate))"
+                guard writer.canApply(outputSettings: settings, forMediaType: .audio) else {
+                    outcomes.append("\(label): canApply false"); continue
+                }
+                let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings, sourceFormatHint: format)
+                input.expectsMediaDataInRealTime = false
+                writer.add(input)
+                XCTAssertTrue(writer.startWriting(), label)
+                writer.startSession(atSourceTime: .zero)
+                var appended = 0
+                for chunk in 0..<4 {
+                    let sample = try makeSample(format: format, rate: sourceRate, channels: 2, layout: .int16Interleaved,
+                                                frames: Int(sourceRate / 40), start: chunk * Int(sourceRate / 40))
+                    while !input.isReadyForMoreMediaData { usleep(1_000) }
+                    if input.append(sample) { appended += 1 }
+                }
+                input.markAsFinished()
+                let finished = expectation(description: label)
+                writer.finishWriting { finished.fulfill() }
+                wait(for: [finished], timeout: 20)
+                XCTAssertEqual(appended, 4, "\(label): \(String(describing: writer.error))")
+                XCTAssertEqual(writer.status, .completed, label)
+                outcomes.append("\(label): appended \(appended)/4, status \(writer.status.rawValue)")
+                try? FileManager.default.removeItem(at: writer.outputURL)
+            }
+        }
+        XCTAssertEqual(outcomes.count, 4, "every case ran: \(outcomes)")
+    }
+
     func testOldFixedSettingsAreRejectedBeforeTheWriterCanRaise() {
         // The pre-AUDIT1113 Multi Camera settings: source rate/channels, 192 kb/s, no layout.
         let threeChannel: [String: Any] = [

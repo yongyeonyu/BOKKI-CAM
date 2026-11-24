@@ -66,6 +66,7 @@ struct SensorIntervalEditor: View {
                         }
                         .accessibilityIdentifier("shotguide.sensorMenu.interval.field")
                     Button("Set", action: commitText).font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("shotguide.sensorMenu.interval.set")
                 }
                 Slider(value: $draft, in: 1...60, step: 1) { editing in
                     if !editing { text = String(Int(draft.rounded())); onCommit(draft.rounded()) }

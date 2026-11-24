@@ -715,8 +715,9 @@ extension CameraCaptureController {
     private func startPhotoInterval(source: String) {
         let seconds = settings.photoIntervalSeconds
         guard seconds > 0, photoIntervalLoop.task == nil else { return }
-        let anchor = Date()
-        photoIntervalStartedAt = anchor
+        // RELREVIEW1124 (V4): the schedule and the ring run on the monotonic clock, so a changed device clock moves neither.
+        let anchor = ProcessInfo.processInfo.systemUptime
+        photoIntervalStartedUptime = anchor
         isPhotoIntervalRunning = true
         photoIntervalLoop.tally = PhotoIntervalTally()
         publishDiagnosticsStatus("Interval photos every \(Int(seconds.rounded())) s. Press the shutter to stop.")
@@ -724,6 +725,7 @@ extension CameraCaptureController {
             "interval_seconds": String(seconds), "source": source
         ])
         photoIntervalLoop.task = Task { [weak self] in
+            var lastTurn = 0
             while !Task.isCancelled {
                 guard let self else { return }
                 if settings.mode != .photo || settings.photoIntervalSeconds <= 0 {
@@ -738,8 +740,20 @@ extension CameraCaptureController {
                 // INTRING1123 (user): wait for the next whole turn of the ring instead of a fixed gap after
                 // the shot, so the time the shot itself takes does not slide it away from 12 o'clock.
                 let period = max(1, settings.photoIntervalSeconds)
-                let turns = (Date().timeIntervalSince(anchor) / period).rounded(.down) + 1
-                let wait = max(0.05, anchor.addingTimeInterval(turns * period).timeIntervalSinceNow)
+                let now = ProcessInfo.processInfo.systemUptime
+                let turns = (now - anchor) / period
+                let nextTurn = Int(turns.rounded(.down)) + 1
+                // RELREVIEW1124 (V3): a shot that took longer than the interval skips the turns it overran; the ring keeps
+                // turning, so say how many were missed (what to show or whether to stretch the gap is the user's call).
+                let skipped = nextTurn - (lastTurn + 1)
+                if skipped > 0 {
+                    CameraDiagnostics.shared.record("photo_interval_skipped_turns", fields: [
+                        "skipped": String(skipped), "interval_seconds": String(period),
+                        "elapsed_seconds": String(format: "%.2f", now - anchor)
+                    ])
+                }
+                lastTurn = nextTurn
+                let wait = max(0.05, anchor + Double(nextTurn) * period - now)
                 try? await Task.sleep(for: .seconds(wait))
             }
             if let self { finishPhotoInterval(shots: photoIntervalLoop.tally.savedShots, reason: "stopped") }
@@ -762,7 +776,7 @@ extension CameraCaptureController {
         photoIntervalLoop.task?.cancel()
         photoIntervalLoop.task = nil
         isPhotoIntervalRunning = false
-        photoIntervalStartedAt = nil
+        photoIntervalStartedUptime = nil
         // B4/E7: a shot that is only counting down is cancelled; one already exposed finishes by itself.
         if countdown != nil, isBusy {
             invalidateCaptureTask(resetBusy: true)
@@ -778,7 +792,7 @@ extension CameraCaptureController {
         photoIntervalLoop.task = nil
         guard isPhotoIntervalRunning else { return }
         isPhotoIntervalRunning = false
-        photoIntervalStartedAt = nil
+        photoIntervalStartedUptime = nil
         CameraDiagnostics.shared.record("photo_interval_finished", fields: [
             "shots": String(shots), "reason": reason
         ])

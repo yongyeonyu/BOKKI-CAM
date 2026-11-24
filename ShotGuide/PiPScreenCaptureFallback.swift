@@ -554,8 +554,9 @@ final class PiPScreenCaptureFallback: NSObject, RealtimePiPRecordingSink, @unche
                 guard mainAudioRouteID == nil || audioSamples.contains(where: { Self.usableAudio($0.sampleBuffer) }) else {
                     pendingVideo.append(PendingVideo(pixelBuffer: rendered, presentationTime: time, seconds: main.presentationSeconds))
                     pendingVideoBytes += Int(outputSize.width * outputSize.height * 4)
-                    if pendingVideo.count > maximumPendingVideoFrames { failOnQueue(ScreenCaptureFailure.audioMissing) }
-                    if pendingVideoBytes > 64 * 1024 * 1024 { failOnQueue(ScreenCaptureFailure.writerBackpressure) }
+                    // RELREVIEW1124: `failOnQueue` empties `mainFrames`; the `removeFirst` below would trap on it.
+                    if pendingVideo.count > maximumPendingVideoFrames { failOnQueue(ScreenCaptureFailure.audioMissing); return }
+                    if pendingVideoBytes > 64 * 1024 * 1024 { failOnQueue(ScreenCaptureFailure.writerBackpressure); return }
                     mainFrames.removeFirst()
                     lastSelectedScreenSeconds = screen.presentationSeconds
                     continue

@@ -14,8 +14,17 @@ struct DeferredPhotoSaveItem {
     var isDeferredProxy = false
 }
 
+/// RELREVIEW1124: what one batch transaction produced. `createdUnverified` holds assets the transaction made
+/// whose readback never matched, so a retry adopts them instead of creating a second copy.
+struct DeferredPhotoBatchResult: Equatable {
+    var saved: [String: String] = [:]
+    var createdUnverified: [String: String] = [:]
+}
+
 struct DeferredPhotoLibraryWriter {
     typealias PhotoSaveItem = DeferredPhotoSaveItem
+    static let readbackRetryAttempts = 3
+    private let readbackRetryDelay: Duration
     private let authorization: () -> Bool
     private let createAssets: ([PhotoSaveItem]) async throws -> [String: String]
     private let readback: (String, [String], String?) -> Bool
@@ -29,8 +38,10 @@ struct DeferredPhotoLibraryWriter {
         readback: @escaping (String, [String], String?) -> Bool,
         lookup: @escaping (String, Date, String?) -> String?,
         saved: @escaping ([String]) -> Void,
-        exists: @escaping (String) -> Bool = liveAssetExists
+        exists: @escaping (String) -> Bool = liveAssetExists,
+        readbackRetryDelay: Duration = .milliseconds(150)
     ) {
+        self.readbackRetryDelay = readbackRetryDelay
         self.authorization = authorization
         self.createAssets = createAssets
         self.readback = readback
@@ -74,15 +85,22 @@ struct DeferredPhotoLibraryWriter {
         ) {
             return existing
         }
-        let identifiers = try await savePhotosBatch([item])
-        guard let identifier = identifiers[item.key] else {
+        let batch = try await savePhotosBatchResult([item])
+        // RELREVIEW1124: an asset this transaction made but could not read back is still ours; keep it
+        // rather than failing and letting the next retry create a second copy.
+        if let unverified = batch.createdUnverified[item.key], photoAssetExists(unverified) { return unverified }
+        guard let identifier = batch.saved[item.key] else {
             throw DeferredPhotoProcessingError.photoLibraryReadbackFailed(item.filename)
         }
         return identifier
     }
 
     func savePhotosBatch(_ requested: [PhotoSaveItem]) async throws -> [String: String] {
-        guard !requested.isEmpty else { return [:] }
+        try await savePhotosBatchResult(requested).saved
+    }
+
+    func savePhotosBatchResult(_ requested: [PhotoSaveItem]) async throws -> DeferredPhotoBatchResult {
+        guard !requested.isEmpty else { return DeferredPhotoBatchResult() }
         // SAVEFMT1030: PNG is chosen in the top-right format menu and applied here, where every
         // processed still passes on its way to Photos. The file name follows, so the readback matches.
         let items = requested.map { item -> PhotoSaveItem in
@@ -97,19 +115,40 @@ struct DeferredPhotoLibraryWriter {
             )
         }
         let placeholders = try await createAssets(items)
-        var identifiers: [String: String] = [:]
+        var result = DeferredPhotoBatchResult()
         for item in items {
-            guard let identifier = placeholders[item.key],
-                  validPhotoIdentifier(
-                    identifier,
-                    filename: item.filename,
-                    pairedFilename: item.pairedVideoFilename
-                  ) else { continue }
-            identifiers[item.key] = identifier
+            guard let identifier = placeholders[item.key] else { continue }
+            if let verified = try await verifiedIdentifier(for: item, created: identifier) {
+                result.saved[item.key] = verified
+            } else {
+                result.createdUnverified[item.key] = identifier
+            }
         }
-        saved(Array(identifiers.values))
-        if !identifiers.isEmpty { CameraUserNotice.post("Photo saved") }
-        return identifiers
+        saved(Array(result.saved.values))
+        // RELREVIEW1124: say "saved" only when every requested photo was confirmed.
+        if result.saved.count == items.count {
+            CameraUserNotice.post("Photo saved")
+        } else if !result.saved.isEmpty {
+            CameraUserNotice.post("Photo saved · \(result.saved.count) of \(items.count)")
+        }
+        return result
+    }
+
+    /// RELREVIEW1124: the asset exists the moment the transaction ends, but the library can lag before its
+    /// resources read back. Look again a few times, then by capture time, before calling it unverified.
+    private func verifiedIdentifier(for item: PhotoSaveItem, created identifier: String) async throws -> String? {
+        for attempt in 0...Self.readbackRetryAttempts {
+            if validPhotoIdentifier(identifier, filename: item.filename, pairedFilename: item.pairedVideoFilename) {
+                return identifier
+            }
+            if attempt < Self.readbackRetryAttempts { try await Task.sleep(for: readbackRetryDelay) }
+        }
+        if let found = existingPhotoIdentifier(
+            filename: item.filename, capturedAt: item.capturedAt, pairedFilename: item.pairedVideoFilename
+        ), validPhotoIdentifier(found, filename: item.filename, pairedFilename: item.pairedVideoFilename) {
+            return found
+        }
+        return nil
     }
 
     func savePhoto(

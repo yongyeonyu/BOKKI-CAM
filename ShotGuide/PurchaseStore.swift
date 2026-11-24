@@ -188,7 +188,12 @@ final class PurchaseStore {
         let deadline = state.lockScreenDeadline
         if let published = publishedDeadline, published == deadline { return }
         publishedDeadline = .some(deadline)
-        Task { await ShotGuideCameraCaptureIntent.publishAccess(allowedUntil: deadline) }
+        // RELREVIEW1124: only a write that really landed counts as published; a failed one is tried again next time.
+        let write = ShotGuideCameraContextPublisher.shared.setAccess(until: deadline)
+        Task { [weak self] in
+            guard await write.value == false, let self, self.publishedDeadline == .some(deadline) else { return }
+            self.publishedDeadline = nil
+        }
     }
 
     private func listenForUpdates() {

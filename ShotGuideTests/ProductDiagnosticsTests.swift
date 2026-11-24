@@ -76,6 +76,15 @@ final class ProductDiagnosticsTests: XCTestCase {
                                  ProductDiagnosticsRedactor.maximumValueLength + 1)
     }
 
+    func testTimeCountedFromBootAndFreeSpaceNeverLeaveTheDevice() {
+        let sanitized = ProductDiagnosticsRedactor.sanitizedAttributes([
+            "log_host_seconds": "12345.6", "free_bytes": "1000", "elapsed_seconds": "2.5"
+        ])
+        XCTAssertNil(sanitized["log_host_seconds"])
+        XCTAssertNil(sanitized["free_bytes"])
+        XCTAssertEqual(sanitized["elapsed_seconds"], "2.5")
+    }
+
     func testRateLimitPerEvent() {
         let limiter = ProductDiagnosticsRateLimiter()
         XCTAssertTrue(limiter.admit("a_failed", now: 0))

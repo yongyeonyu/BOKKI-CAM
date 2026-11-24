@@ -161,12 +161,17 @@ actor DeferredPhotoProcessing {
                 } ?? looked
             }
             let processor = usesSoftwareRenderer ? backgroundImageProcessor : imageProcessor
-            let result = try processor.process(originalData: original, lut: cube, intensity: intensity,
-                outputFormat: DeferredPhotoProcessing.imageOutputFormat(for: codec),
-                stampFields: stampFields, lightEffect: lightEffect).data
+            // RELREVIEW1124: the report comes from this call's own frames, not from `lastReport` (the shared stills
+            // processor's last drawer, which another photo may have been by the time it is read).
+            let (output, reports) = try CameraCinemaReportCapture.capture {
+                try processor.process(originalData: original, lut: cube, intensity: intensity,
+                    outputFormat: DeferredPhotoProcessing.imageOutputFormat(for: codec),
+                    stampFields: stampFields, lightEffect: lightEffect)
+            }
+            let result = output.data
             // CINEMACOLOR1123: what the cinema stack did to this still (steps, load, skipped, layer size).
             if lightEffect?.cinemaStack?.isEmpty == false {
-                let report = CameraCinemaProcessor.stills.lastReport
+                let report = reports.last ?? CameraCinemaReport(skipped: "not_drawn")
                 CameraDiagnostics.shared.record("cinema_still_report", fields: [
                     "steps": report.steps.joined(separator: ","), "load": String(describing: report.load),
                     "skipped": report.skipped ?? "none",
@@ -180,11 +185,14 @@ actor DeferredPhotoProcessing {
         /// with this renderer's context. nil when the still cannot take it; the caller keeps its bytes.
         func applyLightEffect(_ effect: CameraLightEffect, to data: Data, stampFields: [String: String],
                               usesSoftwareRenderer: Bool) -> Data? {
-            let result = CameraLightEffectEncoder.apply(effect, to: data, stampFields: stampFields,
-                                           context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext)
+            // RELREVIEW1124: this call's own cinema frames (see `processSinglePhoto`).
+            let (result, reports) = CameraCinemaReportCapture.capture {
+                CameraLightEffectEncoder.apply(effect, to: data, stampFields: stampFields,
+                                               context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext)
+            }
             // CINEMACOLOR1123: the still without a look goes through here.
             if effect.cinemaStack?.isEmpty == false {
-                let report = CameraCinemaProcessor.stills.lastReport
+                let report = reports.last ?? CameraCinemaReport(skipped: "not_drawn")
                 CameraDiagnostics.shared.record("cinema_still_report", fields: [
                     "path": "no_look", "steps": report.steps.joined(separator: ","),
                     "load": String(describing: report.load), "skipped": report.skipped ?? "none",
