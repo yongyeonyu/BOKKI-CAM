@@ -10,10 +10,10 @@
 
 ## 1. 현재 상태 (2026-11-25)
 
-- main: `70e334f` PRVBLACK1125(실패한 시작 뒤 뷰파인더 연결), `e591078` PRVBLACK1125(첫 연결 전 녹화 뒤 재연결), `66d2264` PROVIDSTOR1124(iOS 27 ProRes와 Pro Video Storage), `64caca2`·`70967a9`·`d83726d` RELREVIEW1124 후속(파킹 잡 원본 저장 재시도, Horizon Lock 프리페치 입양, 메뉴 스윕 후면 시작), `831d8a1` IMPL1124(11/24 결정 6건). `origin/main`은 `e591078`까지, 그 뒤 로컬 커밋은 미push. 작업 트리 깨끗.
+- main: `e4d8d9b` DOCUPD1125(test.md 1·2절), `70e334f` PRVBLACK1125(실패한 시작 뒤 뷰파인더 연결), `e591078` PRVBLACK1125(첫 연결 전 녹화 뒤 재연결), `66d2264` PROVIDSTOR1124(iOS 27 ProRes와 Pro Video Storage), `64caca2`·`70967a9`·`d83726d` RELREVIEW1124 후속(파킹 잡 원본 저장 재시도, Horizon Lock 프리페치 입양, 메뉴 스윕 후면 시작), `831d8a1` IMPL1124(11/24 결정 6건). `origin/main`과 같음(11/25 push). 작업 트리 깨끗.
 - TestFlight: 1.0.3 **빌드 149**(`003aa80` 기준, 148 이후 RELREVIEW1124·DECIDE1124 포함) 업로드, Delivery `b1da037a-8f5d-4738-8b09-24a090d90196`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/validation/TF149/verification.json`). 테스터 화면 노출은 미확인. 1.0.3 심사에 연결된 빌드는 11/24 API로 132에서 149로 교체함(readback 149). **`d9c4760` 이후 커밋(IMPL1124, RELREVIEW1124 후속, PROVIDSTOR1124, PRVBLACK1125)은 빌드 149에 없다.**
 - 기기: 11/25 [11](iOS 27.2.1)·[18](iOS 27.3) 모두 `devicectl` 연결됨(`available (paired)`).
-- 단위 테스트(기기 전체, `Scripts/run_device_unit_tests.sh <UDID>`): [11] 11/24 929/0(`build/validation/RELREVIEW1124-unit11/`, Horizon 프리페치·파킹 재시도 수정 전). 11/25 [11] `HorizonLockTests` 50/0·`DeferredPhotoProcessingTests` 25/0(`build/validation/UNIT-20261125T000726/unit.log`). [18] 마지막 전체는 11/23 962/0(건너뜀 36)이라 RELREVIEW1124 이후 변경은 [18] 단위 테스트 미실행. `70e334f` 기준 전체 실행은 두 기기 모두 아직.
+- 단위 테스트(기기 전체, `Scripts/run_device_unit_tests.sh <UDID>`): [11] 11/25 `e4d8d9b` 기준 전체 975개 실행, 통과 933·실패 0·건너뜀 42·재시작 0(`build/validation/UNIT11-HEAD-20261125/unit.log`). [18] 마지막 전체는 11/23 962/0(건너뜀 36)이라 RELREVIEW1124 이후 변경은 [18] 단위 테스트 미실행. HEAD 기준 [18] 전체 실행은 아직.
 - 호스트(11/23): ShotGuideCameraKit 실패 0, CameraLUTKit 297/0(건너뜀 22)+3/0, CameraContracts 156/0+42, CameraOverlayKit 19/0+47. CameraQualityKit 164/0(건너뜀 5). RELREVIEW1123 2차 수정 뒤 ShotGuideCameraKit·CameraQualityKit 실패 0, 앱 Debug 빌드 성공(기기 설치·실행 안 함).
 - 밤샘 결과(NIGHT1123): `build/validation/NIGHT1123/`, `build/validation/IP11NIGHT1101/NIGHT1123-*.results.jsonl`, 메뉴 스윕 `build/validation/MENUSWEEP1121/2026112*`.
 - UI 테스트(`ShotGuideUITests`)는 안 돌림(DEVCTL1030). PostHog: Debug 수신 확인, Release(`production`) 수신 미확인.
@@ -34,9 +34,9 @@
 ```text
 BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다음 루트 test.md를 읽어라. 필요한 주제 문서는 docs/README.md 목록에서 고른다.
 
-현재 상태(2026-11-25): main HEAD와 push 여부는 test.md 1절(origin/main은 e591078까지, 그 뒤 로컬 커밋 미push). TestFlight 최신은 빌드 149(003aa80)이고 그 뒤 IMPL1124·RELREVIEW1124 후속·PROVIDSTOR1124·PRVBLACK1125는 빌드에 없다. 두 iPhone 모두 연결됨. 마지막 테스트: [11] 전체 단위 929/0(11/24, 그 뒤 HorizonLockTests 50/0·DeferredPhotoProcessingTests 25/0), [18] 전체 단위는 11/23 962/0이 마지막. PRVBLACK1125·PROVIDSTOR1124는 [11][18] 프로브 확인(3-0·4-0 해당 줄).
+현재 상태(2026-11-25): main HEAD는 test.md 1절(e4d8d9b, origin/main에 push됨). TestFlight 최신은 빌드 149(003aa80)이고 그 뒤 IMPL1124·RELREVIEW1124 후속·PROVIDSTOR1124·PRVBLACK1125는 빌드에 없다. 두 iPhone 모두 연결됨. 마지막 테스트: [11] 전체 단위 975개 중 실패 0·건너뜀 42(11/25, e4d8d9b), [18] 전체 단위는 11/23 962/0이 마지막. PRVBLACK1125·PROVIDSTOR1124는 [11][18] 프로브 확인(3-0·4-0 해당 줄).
 
-먼저 할 것: (1) HEAD 기준 전체 단위 테스트 [11]·[18](Scripts/run_device_unit_tests.sh <UDID>, 한 번에 한 기기). (2) PRVBLACK1125의 `.failed` 완화(updatePreviewBinding)를 [11]에서 재확인. 그다음은 아래 우선순위.
+먼저 할 것: (1) HEAD 기준 [18] 전체 단위 테스트(Scripts/run_device_unit_tests.sh 00008160-000E195A1140000A). (2) PRVBLACK1125의 `.failed` 완화(updatePreviewBinding)를 [11]에서 재확인. 그다음은 아래 우선순위.
 
 우선순위: test.md 2-1 액션 아이템 표 순서. 사용자 손 작업([손], A1–A3)은 대신하지 말고 상태만 묻는다. 코드·기기 작업은 2-1 표 순서로. 5절 결정 대기는 내가 정할 때까지 구현하지 않는다.
 
