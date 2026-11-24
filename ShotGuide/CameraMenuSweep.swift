@@ -230,6 +230,13 @@ extension CameraCaptureController {
         }
 
         func apply(_ scenario: SweepScenario) async -> Bool {
+            // RELREVIEW1124 (A6): the photo scenario's last press is "Flip camera", which left every later single-camera
+            // scenario on the front camera (Portrait there is TrueDepth, 1x only, so its 4x and 8x presses did nothing).
+            // Each scenario starts on the back camera, as a single-scenario run does.
+            if settings.position == .front, settings.mode != .dualAspect, !settings.usesMultiCamSession {
+                flipCamera()
+                _ = await settle()
+            }
             if let presentation = scenario.creatorPresentation {
                 defaults.set(presentation, forKey: "shotguide.creator.prompt.presentation")
             }
