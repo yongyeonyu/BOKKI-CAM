@@ -532,6 +532,8 @@ struct CaptureCapability: Equatable, Sendable {
     }
     var supportsPortraitLighting = false
     var supportsRAW = false
+    /// NATWIDE1124: whether the running lens gives a Bayer RAW (Natural). True until a session says otherwise.
+    var lensOffersBayerRAW = true
     var supportsLivePhoto = false
     var supportsProRes = false
     var supportsHDR = false
@@ -1188,6 +1190,12 @@ struct ShotGuideCaptureSettings: Codable, Equatable, Sendable {
             usesRawCodec: photoCodec == .raw, livePhotoEnabled: livePhotoEnabled)
     }
     var naturalKeepsDNG: Bool { wantsNaturalPhoto && (naturalKeepsDNGChoice ?? false) }
+    /// NATNR1124 (user decision): luminance noise reduction of a Natural develop, 0...0.2; nil keeps the default.
+    var naturalLuminanceNRChoice: Double?
+    var naturalDevelopSettings: NaturalRAWDevelopSettings {
+        guard let amount = naturalLuminanceNRChoice else { return .standard }
+        return NaturalRAWDevelopSettings(luminanceNoiseReductionAmount: Float(amount))
+    }
 
     var videoContainer: CaptureVideoContainer { videoContainerChoice ?? .mov }
     /// PNG is a save-time conversion of the processed still; RAW keeps its DNG.

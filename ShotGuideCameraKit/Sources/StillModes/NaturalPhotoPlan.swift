@@ -85,6 +85,21 @@ public enum NaturalPhotoPlan: Equatable, Sendable {
         requested && isPhotoMode && !usesRawCodec && !livePhotoEnabled
     }
 
+    /// NATWIDE1124 (user decision): a virtual multi-lens camera offers no Bayer RAW, so a Natural session
+    /// uses the physical 1x wide camera instead (the chosen lens and field of view change; the user is told).
+    public static func switchesToWideCamera(wantsNaturalSession: Bool, currentIsVirtual: Bool, hasPhysicalWide: Bool) -> Bool {
+        wantsNaturalSession && currentIsVirtual && hasPhysicalWide
+    }
+
+    /// NATWIDE1124: some physical lenses offer no Bayer RAW either (iPhone 11 Pro ultra wide), seen
+    /// only once the session runs; a Natural session on such a lens moves to the 1x wide camera.
+    public static func switchesToWideCamera(wantsNaturalSession: Bool, lensOffersBayer: Bool,
+                                            lensIsWide: Bool, hasWide: Bool) -> Bool {
+        wantsNaturalSession && !lensOffersBayer && !lensIsWide && hasWide
+    }
+
+    public static let wideCameraSwitchMessage = "Natural uses the 1x camera"
+
     public static func resolve(facts: NaturalPhotoFacts) -> Self {
         guard facts.requested else { return .standard(.notRequested) }
         guard facts.isPhotoMode else { return .standard(.notPhotoMode) }
@@ -125,6 +140,7 @@ public struct NaturalRAWDevelopSettings: Equatable, Sendable {
     /// NATBRIGHT1121: strength of the decoder's contrast curve. At 1 it pushed a bright floor to
     /// white that the sensor had recorded; at 0.5 highlights and mid-tones sit where Apple's
     /// processed photo puts them (iPhone 11 Pro: 0.9 % clipped against 0.7 %, 16 % at 1).
+    /// NATBOOST1124 (user decision): 0.3, since 0.5 still left highlights brighter than standard (4.1 % against 0.9 %).
     public let boostAmount: Float
 
     public init(
@@ -133,7 +149,7 @@ public struct NaturalRAWDevelopSettings: Equatable, Sendable {
         colorNoiseReductionAmount: Float = 0.35,
         localToneMapAmount: Float = 0,
         isLensCorrectionEnabled: Bool = true,
-        boostAmount: Float = 0.5
+        boostAmount: Float = 0.3
     ) {
         self.sharpnessAmount = Self.unit(sharpnessAmount)
         self.luminanceNoiseReductionAmount = min(
@@ -151,6 +167,36 @@ public struct NaturalRAWDevelopSettings: Equatable, Sendable {
 
     private static func unit(_ value: Float) -> Float {
         value.isFinite ? min(max(value, 0), 1) : 0
+    }
+}
+
+/// NATNR1124 (user decision): the steps the Natural menu offers for luminance noise reduction.
+/// A menu cannot hold a slider, so the 0...0.2 range is four named steps.
+public enum NaturalNoiseReductionLevel: String, CaseIterable, Sendable {
+    case off, low, medium, high
+
+    public var amount: Double {
+        switch self {
+        case .off: 0
+        case .low: 0.05
+        case .medium: 0.1
+        case .high: 0.2
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .off: "Off"
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        }
+    }
+
+    /// The step closest to a saved amount; nil (never chosen) is the develop default, Low.
+    public static func nearest(to amount: Double?) -> Self {
+        guard let amount, amount.isFinite else { return .low }
+        return allCases.min { abs($0.amount - amount) < abs($1.amount - amount) } ?? .low
     }
 }
 

@@ -686,7 +686,7 @@ extension CameraCaptureService {
                     capturedAt: capturedAt,
                     lensPosition: currentVideoInput?.device.lensPosition,
                     focusStackPlan: focusStackPlan,
-                    naturalDevelop: naturalPlan.isNatural ? .standard : nil,
+                    naturalDevelop: naturalPlan.isNatural ? settings.naturalDevelopSettings : nil,
                     naturalOriginal: naturalOriginal,
                     onCaptured: onShutterReleased
                 ) { [weak self] result in
@@ -1491,7 +1491,11 @@ extension CameraCaptureService {
                   AVVideoWidthKey: Int(nativeDimensions?.width ?? 0),
                   AVVideoHeightKey: Int(nativeDimensions?.height ?? 0)]
             // SAVEHW1101: baked before the writer's timeline starts, so the bake is not a hole at its head.
-            let liveGrader = requested.videoCodec == .proRes422 ? nil : horizonLiveLUT.flatMap { makeLiveLUTGrader($0) }
+            // LOGLIVE1124 (user decision): a look baked into Apple Log is graded live on its 4:2:2 ProRes frames.
+            let bakesLogLive = requested.mode == .video && CameraCaptureColorSpacePolicy.activeIsAppleLog
+                && CameraCaptureColorSpacePolicy.logLookBaked
+            let liveGrader = requested.videoCodec == .proRes422 && !bakesLogLive
+                ? nil : horizonLiveLUT.flatMap { makeLiveLUTGrader($0) }
             // LIGHTVID1114: the Light effect is drawn on the same frames, after the look.
             let lightRenderer = requested.videoCodec == .proRes422 ? nil : liveLightEffect.flatMap {
                 LiveLightTrailRenderer(effect: $0, displayRotationDegrees: Double(effectiveCaptureRotationAngle()))

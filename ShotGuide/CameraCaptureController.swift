@@ -137,7 +137,10 @@ final class CameraCaptureController {
     }
     var capability = CaptureCapability.unavailable {
         // UIFMT1020C: survey the real sensors once (and again only after a device / iOS change).
-        didSet { SensorCatalogStore.shared.surveyIfNeeded(capability) }
+        didSet {
+            SensorCatalogStore.shared.surveyIfNeeded(capability)
+            moveNaturalToWideIfLensLacksBayer()
+        }
     }
     @ObservationIgnored let modePreferencesCoordinator = CameraModePreferencesCoordinator()
     var restoringModePreferences = false

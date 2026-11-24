@@ -114,6 +114,7 @@ struct LiveLUTUniforms {
     float4 canvas;          // canvas origin x, y (destination pixels, y down), size w, h
     float4 localTone;       // LUTTONE1111: x strength, y on
     float4 develop;         // VIDGRAIN1112: x grain, y colour noise, zw this frame's seed
+    float4 kRkBOut;         // LOGLIVE1124: xy the Y'CbCr matrix the frame is written with (the source's unless Log is baked)
 };
 
 constexpr sampler liveLUTLinear(coord::normalized, filter::linear, address::clamp_to_edge);
@@ -405,7 +406,7 @@ fragment float4 liveLUTFragmentLuma(
     texture2d<float, access::sample> tone [[texture(10)]], constant LiveLUTFormula& f [[buffer(1)]]
 ) {
     float3 s = liveLUTShade(in, u, luma, chroma, lattice, faceLattice, halation, bloom, paper, vignette, inverseTF, inverseCube, tone, f);
-    float y = u.kRkB.x * s.r + (1.0 - u.kRkB.x - u.kRkB.y) * s.g + u.kRkB.y * s.b;
+    float y = u.kRkBOut.x * s.r + (1.0 - u.kRkBOut.x - u.kRkBOut.y) * s.g + u.kRkBOut.y * s.b;
     return float4((y - u.ycc.y) / u.ycc.x, 0.0, 0.0, 1.0);
 }
 
@@ -419,9 +420,9 @@ fragment float4 liveLUTFragmentChroma(
     texture2d<float, access::sample> tone [[texture(10)]], constant LiveLUTFormula& f [[buffer(1)]]
 ) {
     float3 s = liveLUTShade(in, u, luma, chroma, lattice, faceLattice, halation, bloom, paper, vignette, inverseTF, inverseCube, tone, f);
-    float y = u.kRkB.x * s.r + (1.0 - u.kRkB.x - u.kRkB.y) * s.g + u.kRkB.y * s.b;
-    float cb = (s.b - y) / (2.0 * (1.0 - u.kRkB.y));
-    float cr = (s.r - y) / (2.0 * (1.0 - u.kRkB.x));
+    float y = u.kRkBOut.x * s.r + (1.0 - u.kRkBOut.x - u.kRkBOut.y) * s.g + u.kRkBOut.y * s.b;
+    float cb = (s.b - y) / (2.0 * (1.0 - u.kRkBOut.y));
+    float cr = (s.r - y) / (2.0 * (1.0 - u.kRkBOut.x));
     return float4((cb - u.ycc.w) / u.ycc.z, (cr - u.ycc.w) / u.ycc.z, 0.0, 1.0);
 }
 

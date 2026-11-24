@@ -102,6 +102,9 @@ public struct CameraVideoLookRecordingPlan: Equatable, Sendable {
 }
 
 extension CameraVideoColorProfilePolicy {
+    /// LOGP3U1124 (user decision): a look baked into Apple Log footage is written in Display P3.
+    public static let logBakedGamut: CameraColorGamut = .displayP3
+
     /// LOGFILM1122: the plan for a take. `hasLook` is false for no LUT. `bakedGamut` is where a look
     /// baked into Apple Log footage is written (`.rec709` or `.displayP3`; anything else is Rec. 709).
     ///
@@ -117,7 +120,7 @@ extension CameraVideoColorProfilePolicy {
         range: CameraColorRange = .video,
         hasLook: Bool,
         mode: CameraVideoLookRecordingMode,
-        bakedGamut: CameraColorGamut = .rec709
+        bakedGamut: CameraColorGamut = logBakedGamut
     ) -> CameraVideoLookRecordingPlan {
         let sourceColor: CameraColorDescriptor? = switch source {
         case .sdr: resolve(gamut: sourceGamut, transferFunction: .rec709, range: range).output

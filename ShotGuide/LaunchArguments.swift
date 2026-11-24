@@ -131,6 +131,8 @@ enum LaunchFlag {
     case uiTestPhotoCodec
     case uiTestPhotoResolution
     case uiTestNaturalPhoto
+    case uiTestNaturalNoiseReduction
+    case uiTestPhotoZoom
     case uiTestRecordingFrontResolution
     case uiTestRecordingLongRun
     case uiTestRecordingMode
@@ -307,6 +309,8 @@ enum LaunchFlag {
         case .uiTestPhotoCodec: "-ShotGuideUITestPhotoCodec"
         case .uiTestPhotoResolution: "-ShotGuideUITestPhotoResolution"
         case .uiTestNaturalPhoto: "-ShotGuideUITestNaturalPhoto"
+        case .uiTestNaturalNoiseReduction: "-ShotGuideUITestNaturalNoiseReduction"
+        case .uiTestPhotoZoom: "-ShotGuideUITestPhotoZoom"
         case .uiTestRecordingFrontResolution: "-ShotGuideUITestRecordingFrontResolution"
         case .uiTestRecordingLongRun: "-ShotGuideUITestRecordingLongRun"
         case .uiTestRecordingMode: "-ShotGuideUITestRecordingMode"

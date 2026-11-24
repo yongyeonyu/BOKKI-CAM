@@ -78,7 +78,7 @@ private func facts(
     #expect(settings.localToneMapAmount == 0)
     #expect(settings.isLensCorrectionEnabled)
     // Half of the decoder's contrast curve keeps highlights the sensor recorded.
-    #expect(settings.boostAmount == 0.5)
+    #expect(settings.boostAmount == 0.3)
     #expect(NaturalRAWDevelopSettings(boostAmount: 3).boostAmount == 1)
     #expect(NaturalRAWDevelopSettings(boostAmount: .nan).boostAmount == 0)
 }
@@ -123,3 +123,33 @@ private func facts(
     #expect(withHighlights < 0.2)
     #expect(NaturalBrightnessMatch.logAverage([0, 0, 0])! > 0)
 }
+
+@Test func naturalSwitchesAVirtualCameraToThePhysicalWide() {
+    #expect(NaturalPhotoPlan.switchesToWideCamera(wantsNaturalSession: true, currentIsVirtual: true, hasPhysicalWide: true))
+    #expect(!NaturalPhotoPlan.switchesToWideCamera(wantsNaturalSession: false, currentIsVirtual: true, hasPhysicalWide: true))
+    #expect(!NaturalPhotoPlan.switchesToWideCamera(wantsNaturalSession: true, currentIsVirtual: false, hasPhysicalWide: true))
+    #expect(!NaturalPhotoPlan.switchesToWideCamera(wantsNaturalSession: true, currentIsVirtual: true, hasPhysicalWide: false))
+}
+
+@Test func naturalMovesALensWithoutBayerRAWToTheWide() {
+    #expect(NaturalPhotoPlan.switchesToWideCamera(wantsNaturalSession: true, lensOffersBayer: false, lensIsWide: false, hasWide: true))
+    #expect(!NaturalPhotoPlan.switchesToWideCamera(wantsNaturalSession: true, lensOffersBayer: true, lensIsWide: false, hasWide: true))
+    // The wide itself is never left (Bayer can be hidden there for other reasons): no loop.
+    #expect(!NaturalPhotoPlan.switchesToWideCamera(wantsNaturalSession: true, lensOffersBayer: false, lensIsWide: true, hasWide: true))
+    #expect(!NaturalPhotoPlan.switchesToWideCamera(wantsNaturalSession: false, lensOffersBayer: false, lensIsWide: false, hasWide: true))
+    #expect(!NaturalPhotoPlan.switchesToWideCamera(wantsNaturalSession: true, lensOffersBayer: false, lensIsWide: false, hasWide: false))
+}
+
+@Test func naturalNoiseReductionLevelsCoverTheDevelopRange() {
+    #expect(NaturalNoiseReductionLevel.allCases.map(\.amount) == [0, 0.05, 0.1, 0.2])
+    #expect(NaturalNoiseReductionLevel.nearest(to: nil) == .low)
+    #expect(abs(Double(NaturalRAWDevelopSettings.standard.luminanceNoiseReductionAmount) - NaturalNoiseReductionLevel.low.amount) < 1e-6)
+    #expect(NaturalNoiseReductionLevel.nearest(to: 0.12) == .medium)
+    #expect(NaturalNoiseReductionLevel.nearest(to: 0.5) == .high)
+    #expect(NaturalNoiseReductionLevel.nearest(to: .nan) == .low)
+    for level in NaturalNoiseReductionLevel.allCases {
+        let range = NaturalRAWDevelopSettings.luminanceNoiseReductionRange
+        #expect(range.contains(Float(level.amount)))
+    }
+}
+

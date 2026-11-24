@@ -3,6 +3,7 @@ import CameraMediaProcessing
 import enum CameraLUTRender.CameraLUTPresets
 import CameraHardwareKit
 import Foundation
+import StillModes
 import CameraCore
 import VideoModes
 import Photos
@@ -1131,6 +1132,14 @@ final class CameraRecordingRepeatProbe {
         if let natural = argument(.uiTestNaturalPhoto) {
             settings.naturalPhotoChoice = natural != "NO"
             settings.naturalKeepsDNGChoice = natural == "DNG"
+        }
+        // NATNR1124: `-ShotGuideUITestNaturalNoiseReduction off|low|medium|high`, the menu's steps.
+        if let level = argument(.uiTestNaturalNoiseReduction).flatMap(NaturalNoiseReductionLevel.init(rawValue:)) {
+            settings.naturalLuminanceNRChoice = level.amount
+        }
+        // NATWIDE1124: `-ShotGuideUITestPhotoZoom 0.5|2|…` starts the photos on the lens for that zoom.
+        if let zoom = argument(.uiTestPhotoZoom).flatMap(Double.init), zoom.isFinite, zoom > 0 {
+            settings.zoomFactor = zoom
         }
         camera.applySettings(settings)
         try await wait("photo_settings_ready") { self.ready && self.camera.settings.mode == self.mode }

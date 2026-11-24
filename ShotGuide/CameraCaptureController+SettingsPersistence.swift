@@ -420,6 +420,7 @@ extension CameraCaptureController {
         settings.photoPNGChoice = defaults.object(forKey: "camera.save.photoPNG") as? Bool
         settings.naturalPhotoChoice = defaults.object(forKey: "camera.photo.natural") as? Bool
         settings.naturalKeepsDNGChoice = defaults.object(forKey: "camera.photo.naturalKeepsDNG") as? Bool
+        settings.naturalLuminanceNRChoice = defaults.object(forKey: "camera.photo.naturalLuminanceNR") as? Double
         #if SHOTGUIDE_RECORDING_ACCEPTANCE
         // SAVEFMT1030: devicectl checks pick the save format by argument.
         if LaunchArguments.has(.debugSaveMP4) { settings.videoContainerChoice = .mp4 }
@@ -562,6 +563,11 @@ extension CameraCaptureController {
         defaults.set(settings.savesPhotoAsPNG, forKey: "camera.save.photoPNG")
         defaults.set(settings.naturalPhotoChoice ?? false, forKey: "camera.photo.natural")
         defaults.set(settings.naturalKeepsDNGChoice ?? false, forKey: "camera.photo.naturalKeepsDNG")
+        if let amount = settings.naturalLuminanceNRChoice {
+            defaults.set(amount, forKey: "camera.photo.naturalLuminanceNR")
+        } else {
+            defaults.removeObject(forKey: "camera.photo.naturalLuminanceNR")
+        }
         defaults.set(settings.effectiveMicrophoneMode.rawValue, forKey: "camera.audio.microphoneMode")
         defaults.set(settings.voiceClearEnabled, forKey: "camera.audio.voiceClear")
         defaults.set(settings.horizonLockMode.rawValue, forKey: "camera.video.horizonLockMode")

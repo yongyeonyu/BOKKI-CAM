@@ -14,6 +14,7 @@ import enum DualCameraEngine.VideoPerformancePolicy
 import VideoModes
 import Foundation
 import PhotosUI
+import StillModes
 import SwiftUI
 import UIKit
 
@@ -309,6 +310,15 @@ extension CameraControlsView {
                         get: { settings.naturalKeepsDNGChoice ?? false },
                         set: { settings.naturalKeepsDNGChoice = $0; notifySettingsChanged() }
                     ))
+                    .disabled(!settings.wantsNaturalPhoto)
+                    // NATNR1124 (user decision): how much luminance noise a Natural develop smooths away.
+                    Picker("Noise Reduction", selection: Binding(
+                        get: { NaturalNoiseReductionLevel.nearest(to: settings.naturalLuminanceNRChoice) },
+                        set: { settings.naturalLuminanceNRChoice = $0.amount; notifySettingsChanged() }
+                    )) {
+                        ForEach(NaturalNoiseReductionLevel.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.menu)
                     .disabled(!settings.wantsNaturalPhoto)
                 }
             }

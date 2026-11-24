@@ -224,8 +224,11 @@ func testALogOriginalShowsTheLookAndNeverGradesTheFile() {
 func testABakedLogLookFollowsTheLiveGradeRules() {
     XCTAssertTrue(VideoLookPolicy.gradesLive(plainLook, take: logTake(baked: true, proRes: false)))
     XCTAssertTrue(VideoLookPolicy.applies(plainLook, take: logTake(baked: true, proRes: false)))
-    // ProRes is not graded live, so a baked look does not apply there: no look on the viewfinder that the file lacks.
-    XCTAssertFalse(VideoLookPolicy.applies(plainLook, take: logTake(baked: true, proRes: true)))
+    // LOGLIVE1124: Apple Log is ProRes 4:2:2, and a baked look is graded live on it.
+    XCTAssertTrue(VideoLookPolicy.gradesLive(plainLook, take: logTake(baked: true, proRes: true)))
+    XCTAssertTrue(VideoLookPolicy.applies(plainLook, take: logTake(baked: true, proRes: true)))
+    // A look that needs neighbouring pixels still cannot be graded live, so it does not apply.
+    XCTAssertFalse(VideoLookPolicy.applies(paintedLook, take: logTake(baked: true, proRes: true)))
     XCTAssertFalse(VideoLookPolicy.monitorsLog(plainLook, take: logTake(baked: true)))
 }
 

@@ -13,6 +13,7 @@ import Foundation
 import ImageIO
 import Photos
 import SensorEngine
+import StillModes
 import CameraModesKit
 import CameraPreviewKit
 import CameraSessionRuntime
@@ -330,6 +331,15 @@ extension CameraCaptureService {
         case .device(let id, let reason):
             guard let device = devices.first(where: { $0.uniqueID == id })
                 ?? Self.lidarDevice(id: id) else { return nil }
+            // NATWIDE1124 (user decision): Natural needs Bayer RAW, which a virtual camera does not offer.
+            let physicalWide = devices.first { $0.deviceType == .builtInWideAngleCamera && !$0.isVirtualDevice }
+            if let physicalWide, NaturalPhotoPlan.switchesToWideCamera(
+                wantsNaturalSession: settings.wantsNaturalPhoto, currentIsVirtual: device.isVirtualDevice,
+                hasPhysicalWide: true) {
+                Self.noteNaturalWideSwitch(from: device)
+                return ResolvedCameraDevice(device: physicalWide)
+            }
+            NaturalWideSwitchNotice.lastSwitchedFrom = nil
             if reason == .depthMonitorLiDAR, !settings.mode.isPhotoMode {
                 return ResolvedCameraDevice(device: device, videoFormatInventory: CameraVideoFormatInventory(device: device))
             }
@@ -339,6 +349,16 @@ extension CameraCaptureService {
             return automaticVideoDevice(for: settings, defaultDevice: defaultDevice, candidates: devices)
                 ?? ResolvedCameraDevice(device: defaultDevice)
         }
+    }
+
+    /// Logs every switch; tells the user once per lens they had, not on every session rebuild.
+    private static func noteNaturalWideSwitch(from device: AVCaptureDevice) {
+        CameraDiagnostics.shared.record("natural_photo_lens_switched", fields: [
+            "from_device_type": device.deviceType.rawValue, "to_device_type": "builtInWideAngleCamera"
+        ])
+        guard NaturalWideSwitchNotice.lastSwitchedFrom != device.uniqueID else { return }
+        NaturalWideSwitchNotice.lastSwitchedFrom = device.uniqueID
+        CameraUserNotice.post(NaturalPhotoPlan.wideCameraSwitchMessage)
     }
 
     static func deviceSelectionRequest(for settings: ShotGuideCaptureSettings) -> SingleCameraDeviceRequest {
@@ -553,4 +573,11 @@ extension CameraCaptureService {
         case .checking, .unavailable: return .cameraUnavailable
         }
     }
+}
+
+/// NATWIDE1124: the virtual camera a Natural session last moved off, so the notice is not repeated.
+enum NaturalWideSwitchNotice {
+    nonisolated(unsafe) static var lastSwitchedFrom: String?
+    /// When the controller last moved a Natural session off a lens without Bayer RAW.
+    nonisolated(unsafe) static var lastMoveUptime: TimeInterval = 0
 }

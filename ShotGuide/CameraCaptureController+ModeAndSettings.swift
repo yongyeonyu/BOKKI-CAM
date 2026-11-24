@@ -1393,3 +1393,49 @@ extension CameraCaptureController {
         }
     }
 }
+
+extension CameraCaptureController {
+    /// NATWIDE1124 (user decision): a Natural photo needs a Bayer RAW, which some physical lenses do not
+    /// give (iPhone 11 Pro ultra wide). Once the running session shows that, the camera moves to 1x and says so.
+    func moveNaturalToWideIfLensLacksBayer(retries: Int = 20) {
+        guard capability != .unavailable, !isCameraUIOnly, !isRecording, settings.position == .back,
+              !capability.lensOffersBayerRAW, settings.wantsNaturalPhoto else { return }
+        // The capability usually lands while the session is still being rebuilt; look again once it settles.
+        if isBusy || isModeTransitioning {
+            guard retries > 0 else { return }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                self?.moveNaturalToWideIfLensLacksBayer(retries: retries - 1)
+            }
+            return
+        }
+        // An unknown lens is left alone: Bayer can be hidden on the wide too, and moving there again would loop.
+        guard let activeKind = capability.zoomReadback.activeLensKind,
+              NaturalPhotoPlan.switchesToWideCamera(
+                wantsNaturalSession: settings.wantsNaturalPhoto,
+                lensOffersBayer: capability.lensOffersBayerRAW,
+                lensIsWide: activeKind == .wide,
+                hasWide: capability.lenses.contains { $0.kind == .wide && $0.position == .back })
+        else {
+            CameraDiagnostics.shared.record("natural_photo_lens_kept", fields: [
+                "lens": capability.zoomReadback.activeLensKind?.rawValue ?? "unknown"
+            ])
+            return
+        }
+        // Several capability updates arrive before the move lands; one move and one notice.
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - NaturalWideSwitchNotice.lastMoveUptime > 2 else { return }
+        NaturalWideSwitchNotice.lastMoveUptime = now
+        let fromKind = activeKind.rawValue
+        CameraDiagnostics.shared.record("natural_photo_lens_switched", fields: [
+            "from_lens": fromKind, "to_lens": "wide", "reason": "no_bayer_raw",
+            "zoom_before": String(format: "%.2f", settings.zoomFactor)
+        ])
+        CameraUserNotice.post(NaturalPhotoPlan.wideCameraSwitchMessage)
+        var updated = settings
+        // As the 1x lens-strip button does: naming the lens rebuilds on it instead of zooming the ultra wide digitally.
+        updated.lensID = capability.lenses.first { $0.kind == .wide && $0.position == .back && !$0.isVirtualDevice }?.id
+        updated.zoomFactor = 1
+        Task { @MainActor [weak self] in self?.applySettings(updated) }
+    }
+}

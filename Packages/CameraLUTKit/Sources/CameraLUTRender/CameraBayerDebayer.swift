@@ -58,10 +58,20 @@ public final class CameraBayerDebayer: @unchecked Sendable {
 
     /// The developed image in extended linear sRGB, cropped to the file's default crop and turned
     /// upright. Feed it to the look chain (`CameraLUTSensorAdaptation` → cube → `CameraLUTFinish`).
-    public func linearImage(from raw: BayerRawImage, settings: BayerDevelopSettings = .standard) -> CIImage? {
-        guard let buffer = developedPixelBuffer(from: raw, settings: settings),
-              let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return nil }
-        var image = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: space])
+    /// BAYERTILE1124 (user decision): a frame above `tiledPixelThreshold` (48 MP) is developed tile by tile as Core
+    /// Image asks for it, so the whole 64-bit frame (about 384 MB at 48 MP) never exists at once. `tiled` forces it.
+    public func linearImage(from raw: BayerRawImage, settings: BayerDevelopSettings = .standard,
+                            tiled: Bool? = nil) -> CIImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return nil }
+        let pixels = raw.metadata.width * raw.metadata.height
+        var image: CIImage
+        if tiled ?? (pixels > Self.tiledPixelThreshold) {
+            guard let tiles = tiledImage(from: raw, settings: settings, colorSpace: space) else { return nil }
+            image = tiles
+        } else {
+            guard let buffer = developedPixelBuffer(from: raw, settings: settings) else { return nil }
+            image = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: space])
+        }
         if let crop = raw.metadata.defaultCrop {
             // Core Image counts rows from the bottom.
             let flipped = CGRect(
@@ -76,6 +86,38 @@ public final class CameraBayerDebayer: @unchecked Sendable {
         return image
     }
 
+    /// BAYERTILE1124: above this many photosites (24 MP frames stay whole) the develop is tiled.
+    public static let tiledPixelThreshold = 30_000_000
+    /// The side of one developed tile, in pixels (8 MB of half float each).
+    public static let tileSide = 1024
+
+    /// BAYERTILE1124: the frame as a Core Image provider image; each tile is one compute pass over its rectangle (the
+    /// 5 x 5 filter reads the shared mosaic around it, so tile edges match the whole-frame develop exactly).
+    func tiledImage(from raw: BayerRawImage, settings: BayerDevelopSettings, colorSpace: CGColorSpace,
+                    tileSide: Int = CameraBayerDebayer.tileSide) -> CIImage? {
+        let width = raw.metadata.width, height = raw.metadata.height
+        guard width >= 4, height >= 4, width <= 16384, height <= 16384, let input = mosaicTexture(raw) else { return nil }
+        let provider = BayerTileProvider(
+            device: device, queue: queue, pipeline: pipeline, input: input,
+            parameters: Parameters(metadata: raw.metadata, settings: settings))
+        return CIImage(imageProvider: provider, size: width, height, format: .RGBAh, colorSpace: colorSpace,
+                       options: [.providerTileSize: [tileSide, tileSide]])
+    }
+
+    private func mosaicTexture(_ raw: BayerRawImage) -> MTLTexture? {
+        let width = raw.metadata.width, height = raw.metadata.height
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r16Uint, width: width, height: height, mipmapped: false)
+        descriptor.usage = .shaderRead
+        guard let input = device.makeTexture(descriptor: descriptor) else { return nil }
+        raw.samples.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            input.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: base,
+                          bytesPerRow: width * MemoryLayout<UInt16>.stride)
+        }
+        return input
+    }
+
     /// The whole sensor frame as 64-bit RGBA half float (linear sRGB primaries), not cropped or turned.
     public func developedPixelBuffer(from raw: BayerRawImage, settings: BayerDevelopSettings = .standard)
         -> CVPixelBuffer? {
@@ -84,16 +126,7 @@ public final class CameraBayerDebayer: @unchecked Sendable {
         // The 5 x 5 filter mirrors at the border, which needs at least 4 photosites each way.
         guard width >= 4, height >= 4, width <= 16384, height <= 16384 else { return nil }
 
-        let inputDescriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .r16Uint, width: width, height: height, mipmapped: false)
-        inputDescriptor.usage = .shaderRead
-        guard let input = device.makeTexture(descriptor: inputDescriptor) else { return nil }
-        raw.samples.withUnsafeBytes { bytes in
-            guard let base = bytes.baseAddress else { return }
-            input.replace(
-                region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: base,
-                bytesPerRow: width * MemoryLayout<UInt16>.stride)
-        }
+        guard let input = mosaicTexture(raw) else { return nil }
 
         var buffer: CVPixelBuffer?
         let attributes: [CFString: Any] = [
@@ -126,8 +159,8 @@ public final class CameraBayerDebayer: @unchecked Sendable {
         return buffer
     }
 
-    /// Matches `Params` in the shader: eight 16-byte vectors.
-    private struct Parameters {
+    /// Matches `Params` in the shader: nine 16-byte vectors.
+    fileprivate struct Parameters {
         var black: SIMD4<Float>
         var scale: SIMD4<Float>
         var gains: SIMD4<Float>
@@ -137,6 +170,8 @@ public final class CameraBayerDebayer: @unchecked Sendable {
         var colors: SIMD4<Int32>
         /// x: linear exposure gain, y: rolloff strength.
         var tone: SIMD4<Float>
+        /// BAYERTILE1124: xy the photosite the destination's first pixel develops (0 for the whole frame).
+        var origin = SIMD4<Int32>.zero
 
         init(metadata: BayerRawMetadata, settings: BayerDevelopSettings) {
             func vector(_ values: [Double]) -> SIMD4<Float> {
@@ -168,6 +203,7 @@ public final class CameraBayerDebayer: @unchecked Sendable {
         float4 row2;
         int4 colors;
         float4 tone;
+        int4 origin;
     };
 
     // (raw - black) / (white - black) of the photosite at p. The border is mirrored about the edge
@@ -196,7 +232,8 @@ public final class CameraBayerDebayer: @unchecked Sendable {
                                    constant Params &u [[buffer(0)]],
                                    uint2 gid [[thread_position_in_grid]]) {
         int2 size = int2(source.get_width(), source.get_height());
-        int2 p = int2(gid);
+        if (gid.x >= destination.get_width() || gid.y >= destination.get_height()) { return; }
+        int2 p = int2(gid) + u.origin.xy;
         if (p.x >= size.x || p.y >= size.y) { return; }
 
         float c = bayerSample(source, p, size, u);
@@ -235,6 +272,58 @@ public final class CameraBayerDebayer: @unchecked Sendable {
         destination.write(float4(rgb, 1.0f), gid);
     }
     """
+}
+
+/// BAYERTILE1124: develops the rectangles Core Image asks for. Core Image may ask from several threads; one pass runs
+/// at a time, and each tile's texture is freed as soon as its bytes are copied out.
+private final class BayerTileProvider: NSObject, @unchecked Sendable {
+    private let device: MTLDevice
+    private let queue: MTLCommandQueue
+    private let pipeline: MTLComputePipelineState
+    private let input: MTLTexture
+    private let parameters: CameraBayerDebayer.Parameters
+    private let lock = NSLock()
+
+    init(device: MTLDevice, queue: MTLCommandQueue, pipeline: MTLComputePipelineState, input: MTLTexture,
+         parameters: CameraBayerDebayer.Parameters) {
+        self.device = device
+        self.queue = queue
+        self.pipeline = pipeline
+        self.input = input
+        self.parameters = parameters
+    }
+
+    override func provideImageData(_ data: UnsafeMutableRawPointer, bytesPerRow rowbytes: Int, origin x: Int, _ y: Int,
+                                size width: Int, _ height: Int, userInfo info: Any?) {
+        lock.lock()
+        defer { lock.unlock() }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
+        descriptor.usage = .shaderWrite
+        descriptor.storageMode = .shared
+        var parameters = parameters
+        parameters.origin = SIMD4(Int32(x), Int32(y), 0, 0)
+        guard width > 0, height > 0, let output = device.makeTexture(descriptor: descriptor),
+              let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else {
+            memset(data, 0, rowbytes * height)
+            return
+        }
+        encoder.setComputePipelineState(pipeline)
+        encoder.setTexture(input, index: 0)
+        encoder.setTexture(output, index: 1)
+        encoder.setBytes(&parameters, length: MemoryLayout<CameraBayerDebayer.Parameters>.stride, index: 0)
+        encoder.dispatchThreadgroups(
+            MTLSize(width: (width + 15) / 16, height: (height + 15) / 16, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        encoder.endEncoding()
+        commands.commit()
+        commands.waitUntilCompleted()
+        guard commands.status == .completed else {
+            memset(data, 0, rowbytes * height)
+            return
+        }
+        output.getBytes(data, bytesPerRow: rowbytes, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+    }
 }
 
 /// BAYERZERO1121: the film highlight shoulder of the Metal develop, as a number and as a Core Image

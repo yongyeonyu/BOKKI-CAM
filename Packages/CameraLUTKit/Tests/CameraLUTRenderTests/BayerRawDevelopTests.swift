@@ -41,6 +41,40 @@ final class BayerRawDevelopTests: XCTestCase {
         return ({ x, y in Array(pixels[(y * width + x) * 4..<(y * width + x) * 4 + 3]) }, all)
     }
 
+    // MARK: Tiles (BAYERTILE1124)
+
+    func testATiledDevelopMatchesTheWholeFrameAcrossTileEdges() throws {
+        guard let engine = CameraBayerDebayer.shared,
+              let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { throw XCTSkip("Metal is not available") }
+        // Not a multiple of the tile side, and a picture that differs in every direction, so a tile placed at the
+        // wrong origin or flipped shows.
+        let width = 70, height = 53
+        let metadata = BayerRawMetadata(width: width, height: height, cfaPattern: .rggb, blackLevel: [64, 64, 64, 64],
+                                        whiteLevel: 1023)
+        let samples = mosaic(.rggb, width: width, height: height, black: 64, white: 1023) { x, y in
+            [Double(x) / Double(width), Double(y) / Double(height), Double((x * 7 + y * 3) % 11) / 11]
+        }
+        let raw = try XCTUnwrap(BayerRawImage(metadata: metadata, samples: samples))
+        let whole = try develop(raw, .init(highlightRolloff: 0.5))
+        let tiled = try XCTUnwrap(engine.tiledImage(from: raw, settings: .init(highlightRolloff: 0.5), colorSpace: space,
+                                                    tileSide: 16))
+        XCTAssertEqual(tiled.extent, CGRect(x: 0, y: 0, width: width, height: height))
+        var bitmap = [Float16](repeating: 0, count: width * height * 4)
+        let context = CIContext(options: [.workingColorSpace: space, .outputColorSpace: space])
+        bitmap.withUnsafeMutableBytes {
+            context.render(tiled, toBitmap: $0.baseAddress!, rowBytes: width * 8, bounds: tiled.extent,
+                           format: .RGBAh, colorSpace: space)
+        }
+        var largest: Float = 0
+        for index in bitmap.indices where index % 4 != 3 {
+            largest = max(largest, abs(Float(bitmap[index]) - whole.all[index]))
+        }
+        XCTAssertLessThan(largest, 0.002)
+        // The automatic choice: a 24 MP frame stays whole, a 48 MP frame is tiled.
+        XCTAssertLessThan(5712 * 4284, CameraBayerDebayer.tiledPixelThreshold)
+        XCTAssertGreaterThan(8064 * 6048, CameraBayerDebayer.tiledPixelThreshold)
+    }
+
     // MARK: Normalisation and colour
 
     func testBlackAndWhiteLevelsNormaliseAFlatColourForEveryPattern() throws {

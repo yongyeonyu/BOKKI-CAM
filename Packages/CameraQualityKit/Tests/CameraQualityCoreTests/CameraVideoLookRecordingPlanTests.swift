@@ -19,7 +19,7 @@ import Testing
 
 @Test func bakedLookOnLogWritesACompleteSDRTagSetThatMatchesTheViewfinder() {
     let rec709 = CameraVideoColorProfilePolicy.recordingPlan(
-        source: .appleLog, sourceGamut: .rec2020, hasLook: true, mode: .bakedLook)
+        source: .appleLog, sourceGamut: .rec2020, hasLook: true, mode: .bakedLook, bakedGamut: .rec709)
     #expect(rec709.lookInFile)
     #expect(rec709.fileTagging == .writes(.rec709))
     #expect(rec709.fileColor?.gamut == .rec709)
@@ -38,6 +38,14 @@ import Testing
     let wide = CameraVideoColorProfilePolicy.recordingPlan(
         source: .appleLog, sourceGamut: .rec2020, hasLook: true, mode: .bakedLook, bakedGamut: .rec2020)
     #expect(wide.fileTagging == .writes(.rec709))
+}
+
+@Test func logBakesIntoDisplayP3ByDefault() {
+    #expect(CameraVideoColorProfilePolicy.logBakedGamut == .displayP3)
+    let plan = CameraVideoColorProfilePolicy.recordingPlan(
+        source: .appleLog, sourceGamut: .rec2020, hasLook: true, mode: .bakedLook)
+    #expect(plan.fileTagging == .writes(.displayP3))
+    #expect(plan.fileColor?.gamut == .displayP3)
 }
 
 @Test func theTwoModesNeverShareAFilePictureOnLog() {

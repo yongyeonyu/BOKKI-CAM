@@ -228,6 +228,9 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 - [ ] [11] 연속 촬영 간격: 현상이 1.6~2.2초라 셔터 해제는 노출 직후지만 직렬 처리(IP11NIGHT1101) 때문에 다음 장이 기다리는지, 발열·메모리.
 - [ ] [18] 전부 미확인: 가상(다중 렌즈) 카메라에서 `Natural is not available on this lens` 알림과 표준 폴백, 48MP 설정에서 RAW 단독 요청이 받아들여지는지(`maxPhotoDimensions`), Bayer 해상도.
 - [ ] 현상 실패 경로(DNG만 저장하고 오류 표시)는 재현 수단이 없어 코드로만 있음.
+- IMPL1124 [11] 확인: `-ShotGuideUITestPhotoZoom 0.5`로 시작하면 초광각(Bayer 0개, `natural_photo_fallback noBayerFormat`) 첫 장은 표준, 곧 `natural_photo_lens_switched`(from ultraWide) 한 번 → 화면 `Wide · 1x · Physical`, 둘째 장 Bayer `rgg4` Natural. `-ShotGuideUITestNaturalNoiseReduction medium`이면 `natural_photo_finished`의 `luminance_nr=0.1`·`boost=0.3`.
+- [ ] [11][손] 메뉴의 `Noise Reduction` 표시·선택(화면으로 못 봄), 0.5x를 눌렀을 때 알림 문구가 보이는지, 전환 직전 셔터 한 장이 표준으로 찍히는 틈. 부스트 0.3 밝기 재측정(4.1% 대 0.9% 비교 다시).
+- [ ] [18] 렌즈 전환: 18 Pro Max는 렌즈별 Bayer 유무가 다를 수 있음(초광각·망원), 가상 카메라 경로(`resolveDevice`의 virtual → 광각) 실행 여부.
 
 ### 4-0c. BAYERZERO1121 자체 Bayer 현상 엔진 (11/22)
 
@@ -237,8 +240,8 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 
 - [ ] [11] 원본 해상도 눈 확인: 노이즈 제거·렌즈 음영 보정(DNG `OpcodeList` GainMap)·왜곡 보정이 없다. 100% 크롭에서 Apple보다 거칠고 어두운 부분에 점 무늬가 보임(`sample-zero-crop.jpg` 대 `sample-apple-crop.jpg`). 주변부 어두워짐·색 치우침은 실내 한 장면이라 판단 못 함. HEIC 크기 23 MB(노이즈 때문).
 - [ ] [11] 야외·역광·야간에서 하이라이트 숄더(0.5)와 밝기 보정(0~+2 EV, 내리지 않음) 결과. 0.5x·2x 렌즈, 전면, 가로 방향(방향 태그 6만 확인).
-- [ ] [18] 전부 미확인: Bayer 해상도·CFA 배열, 48MP 메모리(샘플 배열 + 64비트 half 버퍼 약 480 MB 예상), ForwardMatrix 유무.
-- [ ] BOKKI Filter: `RawDevelopEngine` 선택 연결과 `xcodebuild`(Filter 채팅).
+- [ ] [18] 전부 미확인: Bayer 해상도·CFA 배열, 48MP 타일 현상(IMPL1124: `linearImage(from:settings:tiled:)`가 3,000만 화소 넘으면 1024 타일 `CIImageProvider`, 호스트 타일 경계 테스트 통과) 메모리 피크·시간, ForwardMatrix 유무. 실행 `-ShotGuideUITestPhotoResolution megapixels48 -ShotGuideNaturalEngine zero -ShotGuideUITestNaturalPhoto YES`.
+- [ ] BOKKI Filter: `RawDevelopEngine` 선택 연결(Filter 채팅). 11/24 Filter `xcodebuild`(Debug, generic iOS, 서명 없음)는 타일 변경 포함 성공.
 
 ### 4-0d. LOGFILM1122 10-bit·Apple Log 필름 룩 (11/22)
 
@@ -246,8 +249,8 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 
 - Log 촬영 자체는 [18]에서 확인(CINEMAVID1122): `-camera.video.appleLog YES -ShotGuideUITestRecordingCodec proRes422`이면 `x422` 1080p가 선택돼 색공간 Apple Log(`active_color_space=3`)로 ProRes 422가 저장됨(10-bit 4:2:2, BT.2020 태그, 프레임이 납작한 Log 화면). 남은 것: Log 전송 함수 태그를 Final Cut/Resolve가 Apple Log로 인식하는지, 4K·60fps·120fps `x422`, HEVC+Log(`btp2` 4224) 경로, 모니터링·룩 굽기는 아래 항목.
 - [ ] [18] 프로브 `-ShotGuideUITestRecordingCodec proRes422`(1080p 요청)가 4032×3024 `420v`에서 `Invalid video codec type - available: hvc1, avc1, jpeg` 오류로 시작 실패. 이번 변경과 무관한지 미확인(Log 키 없이 재현 필요).
-- [ ] [18] Log 모니터링 뷰파인더: Metal 뷰파인더 경로는 10-bit 소스를 받지 않고(`!plan.sixteenBit`) `LiveLUTMetalGrader.plan(for:)`에 4:2:2가 없다. 그레이더의 Log 격자 굽기 코드는 넣었지만 실행된 적 없음. Core Image 경로는 Log 태그를 읽지 못한다.
-- [ ] [18] Log 룩 굽기: ProRes는 라이브 그레이딩 제외(`VideoLookPolicy.gradesLive`)라 지금은 굽기 모드에서 룩이 적용되지 않는다. 구우려면 4:2:2 그레이딩 + 출력 태그 교체(정책은 `recordingPlan`에 있음)가 필요.
+- [ ] [18] Log 모니터링 뷰파인더: Metal 뷰파인더 경로는 10-bit 소스를 받지 않는다(`!plan.sixteenBit`). Core Image 경로는 Log 태그를 읽지 못한다. 굽기 모드 뷰파인더가 룩을 보여 주는지 미확인.
+- [ ] [18] Log 룩 굽기(IMPL1124 구현, 실행 미확인): ProRes+Log+`logLook baked`면 라이브 그레이더를 탄다(`FormatPlan`에 `x422`, 출력 P3_D65/709/709 태그, Core Image 대체 경로 없음). 11/24 첫 시도는 기기가 사용 중이라 1초 만에 세션 중단(`capture_session_interrupted` reason 1, 8프레임)으로 무효. 확인: `-ShotGuideUITestRecordingMode video -ShotGuideUITestRecordingCodec proRes422 -ShotGuideUITestRecordingColorEffect -camera.video.appleLog YES -camera.video.logLook baked` → 파일 `ffprobe` 색 태그·룩 적용·드롭, 4K 60 부하·발열.
 - [ ] [11][18] 프리뷰 가드 실기기: `-camera.preview.effectGuardThermal 2`로 할레이션 룩(Porto·Miami)의 글로우가 뷰파인더에서만 빠지고 저장 파일에는 남는지, 로그 `preview_effect_level_changed`. Core Image 뷰파인더 경로(스타일 룩)에는 가드가 없다.
 - [ ] [18] 4K 60 10-bit 라이브 그레이딩 중 메모리 피크와 `live_lut_pool_threshold_reached` 발생 여부(상한에 닿으면 그 프레임은 룩 없이 저장되고 `missed`로 센다).
 
@@ -343,11 +346,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 - [ ] 16:9 해상도 손실(HZFULL1117, 현재 동작 유지로 기록), VOICEISO1027을 끄는 컨트롤(UIMIN1017A상 제안만), 라이트 모드 크롬 고정·액센트 시안·사이트 재생성 시점, 액션+1920x1440 처리·연사(제스처 연결·전용 컨트롤·제거).
 
 - 11/24 결정 구현 완료(DECIDE1124, 기기 확인 전): 사진 인터벌이 한 바퀴를 건너뛰면 상태 문구로 안내, Release 구성(앱·확장 3곳)에 `-O`·`dwarf-with-dsym` 명시, 결제 화면 요약에 StoreKit 가격 표기(상품 등록 뒤에야 값이 나옴, A1). Maldives·Bali·Santorini·Jeju LUT 이름은 그대로 두기로 함(LUTNOCN1031 규칙 문구 확인 필요). 검증: Release generic iOS 빌드 성공만, 기기·단위 테스트 미실행.
-- [ ] 11/24 결정(구현 대기, 아래 항목의 해당 번호는 정해짐): RAWSTACK (2) 스택이면 자체 엔진 현상 유지, (3) DNG는 기준 프레임 1장만 저장. LOGFILM (4) 구운 Log 파일의 색역은 Display P3. NATRAW (1) 하이라이트 부스트를 0.5에서 0.3으로 낮춤(실측 뒤 재조정 가능). 추가 결정(11/24, 코드 변경 없음): RAWSTACK (1) 스택 모드 UI 없이 런치 인자만, LOGFILM (1) Apple Log UI 없이 둠, BAYERZERO (2) 기본 엔진은 Apple(노이즈 제거·음영 보정 전까지), NATRAW (2) DNG는 별도 Photos 자산 유지. 추가 결정(11/24): RAWSTACK (4) Debug 타임아웃 그대로, LOGFILM (2) Log 원본 모니터링 예외(VIDLIVE1112) 유지, LOGFILM (3) Log 굽기는 라이브(4:2:2 그레이딩 추가, 녹화 중 부하·발열 실측 필요, 구현 대기), NATRAW (3) Bayer RAW 없는 렌즈는 광각으로 자동 전환(사용자가 고른 렌즈·화각이 바뀜, 알림 문구 필요, 구현 대기). 마지막 결정(11/24): RAWSTACK (5) 레시피는 Exif UserComment 유지, BAYERZERO (1) 엔진 선택 UI 없이 둠, BAYERZERO (3) 48MP는 타일 단위 처리로 바꿈(구현 대기, [18] 실측 필요), NATRAW (4) 휘도 NR 0~0.2 조절 UI 추가(사용자가 승인한 새 컨트롤, 구현 대기, 위치·모양은 구현 때 제안). 이 5절 RAWSTACK·LOGFILM·BAYERZERO·NATRAW 항목은 모두 결정됨.
-- RAWSTACK1122: (1) 스택 모드를 사용자에게 고르게 할지(지금은 런치 인자뿐, UIMIN1017A상 제안만: Natural 옆 Off / 3 frames / HDR 3). (2) 스택이면 Apple 엔진을 골랐어도 자체 엔진으로 현상한다 — 유지할지. (3) 저장하는 DNG는 기준 프레임 1장뿐이다. 3장 모두 남길지. (4) Debug 빌드 타임아웃(30초)을 스택일 때 늘릴지. (5) 레시피를 결과 파일 Exif에 넣는 방식 대 Photos `.adjustmentData`·한 자산 묶음(NATRAW1121 결정 2와 함께).
-- LOGFILM1122: (1) Apple Log 켜기와 원본/굽기 선택을 어디에 둘지(지금은 런치 인자뿐). (2) Log 원본 모니터링은 VIDLIVE1112("룩은 저장되는 곳에서만 보인다")의 예외다 — 유지할지. (3) Log 굽기를 라이브(4:2:2 그레이딩 추가)로 할지 촬영 뒤 변환으로 할지. (4) 구운 파일의 색역: Rec.709 / Display P3 / Rec.2020 SDR.
-- BAYERZERO1121: (1) 새 엔진을 사용자에게 고르게 할지(지금은 런치 인자뿐, UIMIN1017A상 제안만). (2) 노이즈 제거·렌즈 음영 보정을 엔진에 넣을지, 넣기 전까지 기본을 Apple로 둘지. (3) 48MP는 타일 단위 처리로 바꿀지.
-- NATRAW1121: (1) 하이라이트가 아직 표준보다 조금 밝다(4.1% 대 0.9%). 부스트를 0.5에서 더 낮출지. (2) DNG를 지금은 별도 Photos 자산으로 저장한다. 한 자산의 보조 리소스(`.alternatePhoto`)로 묶으려면 저장 저널을 고쳐야 한다. (3) Bayer RAW가 없는 렌즈에서 광각으로 자동 전환할지(지금은 표준으로 찍고 알림). (4) 휘도 NR 0~0.2 사용자 조절 UI(코드는 범위만 지원).
+- 11/24 결정 6건 구현(IMPL1124 커밋): LOGFILM 구운 Log 색역 Display P3(`CameraVideoColorProfilePolicy.logBakedGamut`)·Log 굽기 라이브(ProRes도 `VideoLookPolicy.gradesLive`, 그레이더 4:2:2·출력 P3/709/709 태그), NATRAW 부스트 0.3·Bayer 없는 렌즈는 1x 광각으로 전환(`Natural uses the 1x camera`)·휘도 NR 메뉴(저장 형식 메뉴의 `Noise Reduction` Off/Low/Medium/High = 0/0.05/0.1/0.2, 키 `camera.photo.naturalLuminanceNR`), BAYERZERO 48MP 타일 현상(3,000만 화소 초과 시 1024 타일). 나머지 RAWSTACK·LOGFILM·BAYERZERO·NATRAW 결정은 `docs/shotguide-session-protocol.md`에 옮길 것(확인 필요). 검증 항목은 4-0b·4-0c·4-0d.
 
 ## 6. 출시·손 작업
 

@@ -51,6 +51,8 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         var canvas = SIMD4<Float>.zero
         var localTone = SIMD4<Float>.zero
         var develop = SIMD4<Float>.zero
+        /// LOGLIVE1124: the Y'CbCr matrix the graded frame is written with (xy); the source's unless Log is baked.
+        var kRkBOut = SIMD4<Float>.zero
     }
 
     /// Compiled once per process; a take should not pay for pipeline creation.
@@ -140,8 +142,20 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     var preparedCube: CameraPreparedLUTCube? { prepared }
     private let faceStrength: Double?
     /// LOGFILM1122: the frames are Apple Log code values. Core Image has no such space, so the lattice starts from the
-    /// engine's own decode (Log, scene light, highlight shoulder) and the picture leaves as Rec. 2020 SDR.
-    private let sourceIsAppleLog = CameraCaptureColorSpacePolicy.activeIsAppleLog
+    /// engine's own decode (Log, scene light, highlight shoulder).
+    /// LOGP3U1124/LOGLIVE1124 (user decisions): the picture leaves in `CameraVideoColorProfilePolicy.logBakedGamut`
+    /// (Display P3) with the Rec. 709 curve and matrix, and the frame is tagged so (`bakedLogAttachments`).
+    let sourceIsAppleLog = CameraCaptureColorSpacePolicy.activeIsAppleLog
+    /// The three colour tags a Log frame takes once the look is baked into it.
+    static var bakedLogAttachments: [CFString: CFString] {
+        let p3 = CameraVideoColorProfilePolicy.logBakedGamut == .displayP3
+        return [kCVImageBufferColorPrimariesKey: p3 ? kCVImageBufferColorPrimaries_P3_D65 : kCVImageBufferColorPrimaries_ITU_R_709_2,
+                kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_ITU_R_709_2,
+                kCVImageBufferYCbCrMatrixKey: kCVImageBufferYCbCrMatrix_ITU_R_709_2]
+    }
+    private static var bakedLogColorSpace: CGColorSpace? {
+        CVImageBufferCreateColorSpaceFromAttachments(bakedLogAttachments as CFDictionary)?.takeRetainedValue()
+    }
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let textureCache: CVMetalTextureCache
@@ -351,7 +365,7 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     }
 
     private func bake(key: ColorKey, colorSpace: CGColorSpace?, profile: CameraVideoColorProfile) -> Baked? {
-        let colorSpace = sourceIsAppleLog ? CGColorSpace(name: CGColorSpace.itur_2020) : colorSpace
+        let colorSpace = sourceIsAppleLog ? Self.bakedLogColorSpace : colorSpace
         guard let colorSpace, let linear = CGColorSpaceCreateExtendedLinearized(colorSpace),
               let working = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return nil }
         let contract = profile.colorContract
@@ -682,6 +696,8 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         u.translationY = translationY
         u.ycc = plan.ycc
         u.kRkB = matrix
+        let outputMatrix = sourceIsAppleLog ? SIMD2<Float>(0.2126, 0.0722) : matrix
+        u.kRkBOut = SIMD4(outputMatrix.x, outputMatrix.y, 0, 0)
         let n = Float(Self.latticeDimension)
         u.latticeMap = SIMD2((n - 1) / n, 0.5 / n)
         let m = baked.workToSource
@@ -820,6 +836,14 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
             return FormatPlan(luma: .r16Unorm, chroma: .rg16Unorm, sixteenBit: true,
                               ycc: SIMD4(tenBit / 876, -64 / 876, tenBit / 896, -512 / 896))
         case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
+            return FormatPlan(luma: .r16Unorm, chroma: .rg16Unorm, sixteenBit: true,
+                              ycc: SIMD4(tenBit / 1023, 0, tenBit / 1023, -512 / 1023))
+        // LOGLIVE1124: Apple Log arrives as 4:2:2 (`x422`). The chroma plane is half width and full height; the shader
+        // samples planes by normalized coordinates, so only the plane formats are needed.
+        case kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange:
+            return FormatPlan(luma: .r16Unorm, chroma: .rg16Unorm, sixteenBit: true,
+                              ycc: SIMD4(tenBit / 876, -64 / 876, tenBit / 896, -512 / 896))
+        case kCVPixelFormatType_422YpCbCr10BiPlanarFullRange:
             return FormatPlan(luma: .r16Unorm, chroma: .rg16Unorm, sixteenBit: true,
                               ycc: SIMD4(tenBit / 1023, 0, tenBit / 1023, -512 / 1023))
         default:
@@ -971,10 +995,17 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
         var current = source
         if let grader {
             let faces = grader.liveFaces(in: source)
+            // LOGLIVE1124: Core Image reads no Apple Log, so a Log frame the Metal pass cannot grade is counted missed.
             if let destination = makeBuffer(like: source),
                grader.render(source: source, destination: destination, faces: faces,
-                             faceColors: grader.liveFaceColors) || renderOnCoreImage(grader, source, to: destination, faces: faces) {
+                             faceColors: grader.liveFaceColors)
+                || (!grader.sourceIsAppleLog && renderOnCoreImage(grader, source, to: destination, faces: faces)) {
                 propagate(from: source, to: destination)
+                if grader.sourceIsAppleLog {
+                    for (key, value) in LiveLUTMetalGrader.bakedLogAttachments {
+                        CVBufferSetAttachment(destination, key, value, .shouldPropagate)
+                    }
+                }
                 current = destination
                 lock.withLock { graded += 1 }
             } else {
@@ -984,7 +1015,7 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
         if let light {
             if let destination = makeBuffer(like: current) {
                 // The renderer reads the frame's colour tags; a pooled buffer has none until they are copied.
-                propagate(from: source, to: destination)
+                propagate(from: current, to: destination)
                 if light.render(source: current, destination: destination) {
                     current = destination
                     lock.withLock { lit += 1 }
@@ -998,7 +1029,7 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
         if let cinema {
             // CINEMA1122: after the look and the light effect, before the HUD; a frame it cannot draw goes on as it is.
             if let destination = makeBuffer(like: current) {
-                propagate(from: source, to: destination)
+                propagate(from: current, to: destination)
                 if cinema.render(source: current, destination: destination) {
                     current = destination
                     lock.withLock { cinemaDrawn += 1 }

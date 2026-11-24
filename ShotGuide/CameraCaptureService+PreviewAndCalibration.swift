@@ -472,6 +472,7 @@ extension CameraCaptureService {
             return lhs.width < rhs.width
         }
         result.supportsRAW = photoOutput.isAppleProRAWSupported
+        result.lensOffersBayerRAW = calibrationRAWAvailable()
         result.photoQuality.supportsHEIF = photoOutput.availablePhotoCodecTypes.contains(.hevc)
         result.photoQuality.supportsZeroShutterLag = photoOutput.isZeroShutterLagSupported
         result.photoQuality.supportsResponsiveCapture = photoOutput.isResponsiveCaptureSupported
@@ -1070,6 +1071,7 @@ extension CameraCaptureService {
         result.preferredVideoStabilizationModeRawValue = stabilizationConnection?.preferredVideoStabilizationMode.rawValue
         result.activeVideoStabilizationModeRawValue = stabilizationConnection?.activeVideoStabilizationMode.rawValue
         result.supportsRAW = photoOutput.isAppleProRAWSupported
+        result.lensOffersBayerRAW = calibrationRAWAvailable()
         let photoDimensions = photoOutput.maxPhotoDimensions
         if photoDimensions.width > 0, photoDimensions.height > 0 {
             result.activePhotoResolution = CapturePhotoResolution(

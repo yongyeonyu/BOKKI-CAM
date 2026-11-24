@@ -111,7 +111,8 @@ public enum VideoLookPolicy {
         if take.sourceIsLog, !take.logLookBaked { return false }
         guard canGradeLive(look),
               take.deviceAllowsLiveGrade, take.timeLapseIntervalSeconds <= 0,
-              !take.isProRes,
+              // LOGLIVE1124 (user decision): a look baked into Apple Log is graded live, and Apple Log is ProRes 4:2:2.
+              !take.isProRes || (take.sourceIsLog && take.logLookBaked),
               // A partial look over HLG highlights did not match the export (mean ΔE 1.3); the full look does.
               !take.hdrEnabled || take.intensity >= 1,
               !take.hasRegionalLUT, !take.hasSoftwareAperture,
