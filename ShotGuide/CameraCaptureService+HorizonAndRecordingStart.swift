@@ -1877,6 +1877,9 @@ extension CameraCaptureService {
         recordingURL = url
         stopTimedOutRecordingURL = nil
         configureMovieOutput(for: requested)
+        // PROVIDSTOR1124: on iOS 27 a phone with Pro Video Storage refuses ProRes on the movie output unless the take
+        // writes there (NSException at start). Turn it on when the output offers it; otherwise fail with a reason.
+        let proVideoStorageRefusal = applyProVideoStorage(for: requested)
         // FILLW1027 follow-up: which codec the movie output really holds before start. ProRes here
         // needs Pro Video Storage and raised an NSException on iPhone 18 Pro Max (2/2 action runs).
         CameraDiagnostics.shared.record("movie_codec_before_start", fields: [
@@ -1908,6 +1911,11 @@ extension CameraCaptureService {
                     // FILLW1027 follow-up: AVCaptureMovieFileOutput raises an NSException here for some
                     // connection states, and an uncaught one aborts the app (2/2 action-mode runs on
                     // iPhone 18 Pro Max). Report it as a start failure with AVFoundation's reason.
+                    if let proVideoStorageRefusal {
+                        completeMovieStart(.failure(CaptureError.unsupported(proVideoStorageRefusal)),
+                                           generation: startGeneration)
+                        return
+                    }
                     var caught: NSError?
                     let started = SGRunCatchingObjCException({
                         movieOutput.startRecording(to: url, recordingDelegate: delegate)

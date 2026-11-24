@@ -157,6 +157,9 @@ internal enum CameraLongRunAssetValidation {
             let subtype = CMFormatDescriptionGetMediaSubType(formatDescription)
             return fourCC(subtype)
         } ?? "unknown"
+        // IMPL1124: the file's colour tags, read here because large ProRes takes cannot be copied off.
+        let colorTags = descriptions.first.map { CMFormatDescriptionGetExtensions($0) as NSDictionary? ?? [:] } ?? [:]
+        func colorTag(_ key: CFString) -> String { colorTags[key] as? String ?? "untagged" }
         let audioTracks = try await avAsset.loadTracks(withMediaType: .audio)
         guard !expectsAudio || !audioTracks.isEmpty else {
             throw validationError("audio_track_missing", "Audio was expected but original AVAsset has no audio track")
@@ -196,6 +199,9 @@ internal enum CameraLongRunAssetValidation {
             "duration": String(duration), "width": String(asset.pixelWidth), "height": String(asset.pixelHeight),
             "duration_near_1800_seconds": String(abs(duration - 1_800) <= 5),
             "nominal_fps": String(nominalFPS), "codec": codec,
+            "color_primaries": colorTag(kCMFormatDescriptionExtension_ColorPrimaries),
+            "transfer_function": colorTag(kCMFormatDescriptionExtension_TransferFunction),
+            "ycbcr_matrix": colorTag(kCMFormatDescriptionExtension_YCbCrMatrix),
             "estimated_bitrate": String(estimatedBitrate),
             "audio_track_count": String(audioTracks.count), "audio_expected": String(expectsAudio),
             "audio_samples": String(audio.sampleCount),

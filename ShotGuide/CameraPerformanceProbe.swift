@@ -557,6 +557,15 @@ final class CameraPerformanceProbe: @unchecked Sendable {
                 let tracks = try await movie.loadTracks(withMediaType: .video)
                 guard let track = tracks.first else { throw NSError(domain: "IP11OPT001.noVideo", code: 1) }
                 row["fps"] = String(try await track.load(.nominalFrameRate))
+                // IMPL1124: file colour tags and codec, read here because large ProRes takes cannot be copied off.
+                if let format = try await track.load(.formatDescriptions).first {
+                    let tags = CMFormatDescriptionGetExtensions(format) as NSDictionary? ?? [:]
+                    row["color_primaries"] = tags[kCMFormatDescriptionExtension_ColorPrimaries] as? String ?? "untagged"
+                    row["transfer_function"] = tags[kCMFormatDescriptionExtension_TransferFunction] as? String ?? "untagged"
+                    row["ycbcr_matrix"] = tags[kCMFormatDescriptionExtension_YCbCrMatrix] as? String ?? "untagged"
+                    let code = CMFormatDescriptionGetMediaSubType(format).bigEndian
+                    row["codec"] = withUnsafeBytes(of: code) { String(decoding: $0, as: UTF8.self) }
+                }
                 let nominalFPS = Double(try await track.load(.nominalFrameRate))
                 let frameDuration = nominalFPS > 0 ? 1 / nominalFPS : 0
                 let videoNaturalTimeScale = try await track.load(.naturalTimeScale)

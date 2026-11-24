@@ -1431,3 +1431,57 @@ extension CameraCaptureService {
         ])
     }
 }
+
+// PROVIDSTOR1124: iOS 27 phones with Pro Video Storage refuse ProRes on the movie output unless the take writes to it
+// ("Capturing ProRes on this device requires Pro Video Storage", an NSException at start on iPhone 18 Pro Max).
+extension CameraCaptureService {
+    /// Sets `usesProVideoStorage` for this take. Returns a reason when ProRes cannot start on the movie output.
+    func applyProVideoStorage(for settings: ShotGuideCaptureSettings) -> String? {
+        guard #available(iOS 27.0, *) else { return nil }
+        // The codec the output really holds: a 4:2:0 format offers no ProRes and the output falls back to HEVC.
+        let outputCodec = movieOutput.connection(with: .video).flatMap {
+            movieOutput.outputSettings(for: $0)[AVVideoCodecKey] as? String
+        } ?? "unset"
+        let writesProRes = outputCodec.hasPrefix("apc") || outputCodec.hasPrefix("ap4")
+        let systemSupported = AVProVideoStorage.isSupported
+        let outputSupported = movieOutput.isProVideoStorageSupported
+        let storage = AVProVideoStorage.shared
+        let remaining = storage?.remainingCapacity ?? 0
+        let busy = storage?.busyReasons.map(\.rawValue).sorted() ?? []
+        // A take on empty storage (not set up in Settings, remaining 0) fails at start, so only a ready store is used.
+        let uses = writesProRes && systemSupported && outputSupported && remaining > 0 && busy.isEmpty
+        var caught: NSError?
+        // Setting YES while unsupported raises; the checks above come first, the catch covers a change in between.
+        let applied = SGRunCatchingObjCException({
+            if self.movieOutput.usesProVideoStorage != uses { self.movieOutput.usesProVideoStorage = uses }
+        }, &caught)
+        let refusal: String? = switch ProVideoStorageGate.refusal(
+            writesProRes: writesProRes, systemSupported: systemSupported, outputSupported: outputSupported,
+            remainingBytes: remaining, busy: !busy.isEmpty, applied: applied) {
+        case .none: nil
+        case .notSetUp: "ProRes needs Pro Video Storage. Choose HEVC or set it up in the Settings app."
+        case .busy: "Pro Video Storage is busy. Try again in a moment."
+        }
+        CameraDiagnostics.shared.record("pro_video_storage_applied", fields: [
+            "wants_prores": String(settings.videoCodec == .proRes422), "output_codec": outputCodec,
+            "system_supported": String(systemSupported),
+            "output_supported": String(outputSupported), "uses": String(uses && applied),
+            "remaining_bytes": String(remaining),
+            "busy": busy.joined(separator: ","), "refused": String(refusal != nil),
+            "exception": caught?.localizedDescription ?? "none"
+        ])
+        return refusal
+    }
+}
+
+/// PROVIDSTOR1124: when a ProRes take on the movie output cannot start because of Pro Video Storage.
+enum ProVideoStorageGate: Equatable {
+    case none, notSetUp, busy
+
+    static func refusal(writesProRes: Bool, systemSupported: Bool, outputSupported: Bool,
+                        remainingBytes: Int, busy: Bool, applied: Bool) -> ProVideoStorageGate {
+        guard writesProRes, systemSupported else { return .none }
+        if !applied || !outputSupported || remainingBytes <= 0 { return .notSetUp }
+        return busy ? .busy : .none
+    }
+}
