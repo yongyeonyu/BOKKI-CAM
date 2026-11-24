@@ -1,4 +1,4 @@
-# 남은 작업·실기기 테스트 (2026-11-23 기준)
+# 남은 작업·실기기 테스트 (2026-11-24 기준)
 
 남은 작업, 실기기 검증, 결정 대기, 테스트 현황은 이 파일 한 곳에만 둡니다(DOCTEST1118). 끝나고 검증된 항목은 지우고 이력은 git으로 봅니다.
 
@@ -8,11 +8,11 @@
 - 소스 줄 번호는 파일 분리로 바뀌었으니 함수·타입 이름으로 찾습니다. 옛 `파일:줄` 근거는 `git show <커밋>:<파일>`: `git log -- test.md`로 이력을 보고, 핵심은 `357e420`(옛 backlog.md+test.md), `1903d9a`(11/2 이전), `5a5ab11`(11/12까지), `26a3176`(11/12~17 측정 기록), `e3ea6e4`(11/16에 지운 리뷰·점검·결정 문서). 정해진 제품 결정은 `docs/shotguide-session-protocol.md`, 기종별 규칙은 `docs/device-feature-table.md`.
 - 줄임말: `dv`=`docs/development-validation.md`, `ver/`=`docs/verification/`. 실기기 실행은 `/tmp/bokki-device-<UDID>.lock`(mkdir) 잠금, 임시 파일은 `/Volumes/BOKKICamWork/tmp/<요청ID>/`(서명 빌드는 이미지 마운트 필요: `/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/BOKKICamWork.sparseimage`).
 
-## 1. 현재 상태 (2026-11-23)
+## 1. 현재 상태 (2026-11-24)
 
-- main: `b3d8ac5` 액션 아이템 표, `0b818a3` RELREVIEW1123 2차 리뷰 수정, `38ffd89` 결제 화면 Privacy 링크·CINEMACOLOR1123, `b1a7cb6` RELFIX1123·INTRING1123·VOICESYNC1123·NIGHT1123·MPMEM1123·RELREVIEW1123(아래 3-0), `f454865` Build 146. 작업 트리 깨끗.
-- TestFlight: 1.0.3 **빌드 148**(`4399c8d` 기준, 147 이후 CINEMACOLOR1123·LUTOIL1123·`cinema_still_report` 진단 포함) 업로드, Delivery `203d0ccd-7e4a-4be2-8d30-cdf1d3f3023e`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/validation/TF148/verification.json`). 테스터 화면 노출은 미확인. 1.0.3 심사에 연결된 빌드는 11/16 기록상 131.
-- 기기: [11] 연결(11/23 수정 빌드 Debug 설치). [18]은 11/23 오전부터 사용자가 회사로 가져감 — [18] 전용 확인은 돌아온 뒤.
+- main: `a5a7b60` DOCUPD1124, `c7ccf46`·`1793089` STORESHOT1124(6.7"·6.5" 스크린샷·미리보기 18개 언어), `27f1a21` RELREVIEW1124, `383ab8f` LISTING1124(18개 언어 문구), `fe309e0` Build 148. push 완료, 작업 트리 깨끗.
+- TestFlight: 1.0.3 **빌드 148**(`4399c8d` 기준, 147 이후 CINEMACOLOR1123·LUTOIL1123·`cinema_still_report` 진단 포함) 업로드, Delivery `203d0ccd-7e4a-4be2-8d30-cdf1d3f3023e`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/validation/TF148/verification.json`). 테스터 화면 노출은 미확인. 1.0.3 심사에 연결된 빌드는 11/24 ASC 조회로 132(148로 교체 필요, A2).
+- 기기: [11]·[18] 둘 다 11/24 `devicectl`에서 `unavailable`(RELREVIEW1124 기기 단위 테스트를 못 돌린 이유). 연결·잠금 해제 뒤 `Scripts/run_device_unit_tests.sh <UDID>`부터. [18] 전용 확인은 돌아온 뒤.
 - 단위 테스트(기기 전체, `Scripts/run_device_unit_tests.sh <UDID>`): 11/23 밤샘 [11] 962/0(건너뜀 42), [18] 962/0(건너뜀 36) — 그 뒤 RELREVIEW1123 수정분은 기기 단위 테스트 미실행.
 - 호스트(11/23): ShotGuideCameraKit 실패 0, CameraLUTKit 297/0(건너뜀 22)+3/0, CameraContracts 156/0+42, CameraOverlayKit 19/0+47. CameraQualityKit 164/0(건너뜀 5). RELREVIEW1123 2차 수정 뒤 ShotGuideCameraKit·CameraQualityKit 실패 0, 앱 Debug 빌드 성공(기기 설치·실행 안 함).
 - 밤샘 결과(NIGHT1123): `build/validation/NIGHT1123/`, `build/validation/IP11NIGHT1101/NIGHT1123-*.results.jsonl`, 메뉴 스윕 `build/validation/MENUSWEEP1121/2026112*`.
@@ -34,7 +34,7 @@
 ```text
 BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다음 루트 test.md를 읽어라. 필요한 주제 문서는 docs/README.md 목록에서 고른다.
 
-현재 상태(2026-11-23): main HEAD에 RELREVIEW1123 2차 리뷰 수정(0b818a3)까지 커밋·push, TestFlight는 test.md 1절의 최신 빌드. iPhone 11 Pro만 연결, iPhone 18 Pro Max는 사용자가 가져감(돌아오면 [18] 항목). 마지막 테스트: 호스트 ShotGuideCameraKit·CameraQualityKit 실패 0, [11] Multi Camera 녹화 3/3·모드 전환 40회·Portrait 5/5·Multi Photo 3/3.
+현재 상태(2026-11-24): main HEAD는 test.md 1절(RELREVIEW1124·스토어 스크린샷·미리보기 18개 언어까지 push), TestFlight는 1절의 최신 빌드 148. 두 iPhone 모두 devicectl unavailable이라 RELREVIEW1124 기기 단위 테스트를 못 돌렸다(연결되면 가장 먼저). 마지막 테스트: 호스트 ShotGuideCameraKit·CameraQualityKit 실패 0, [11] Multi Camera 녹화 3/3·모드 전환 40회·Portrait 5/5·Multi Photo 3/3.
 
 우선순위: test.md 2-1 액션 아이템 표 순서. 사용자 손 작업([손], A1–A3)은 대신하지 말고 상태만 묻는다. 코드·기기 작업은 A6(스윕 연속 실행 막힘)부터. 5절 결정 대기는 내가 정할 때까지 구현하지 않는다.
 
@@ -50,7 +50,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 | # | 할 일 | 누가·어디 | 절 |
 |---|---|---|---|
 | A1 | ASC에 체험 상품 `com.taption.shotguide.trial7`(비소모성 0원)과 해제 상품 `com.taption.shotguide.unlock` 등록, 계약·세금·은행 확인 | [손] | 3-0, 6 |
-| A2 | 최신 TestFlight 빌드로 1.0.3 심사 연결·심사 메모 빌드 번호 교체, 테스터 화면 노출 확인 | [손] | 6, 4-8 |
+| A2 | 1.0.3 버전의 빌드를 132에서 최신 TestFlight 빌드(148)로 교체(API `PATCH`로 가능, 사용자 요청 시), 심사 메모 빌드 번호 교체, 테스터 화면 노출 확인 | [손] | 6, 4-8 |
 | A2b | 스토어 등록 남은 것(11/24 문구·스크린샷 6장(iPhone 6.7")·미리보기 영상 18초(886x1920)를 18개 언어에 올림, 전부 COMPLETE; 소스는 11랩스 사진·영상, 합성 `Scripts/store_shots_cam.py`·업로드 `Scripts/testflight/screenshots_upload.py`·`preview_upload.py`; 영상 SAR 1:1 아니면 ASC가 ASSET_FAILED; 6.5" 스크린샷 6장·영상도 18개 언어에 올림(COMPLETE); iPad는 iPhone 전용 앱이라 불필요; Duo 세트(`APP_IPHONE_DUO`)는 다른 앱 이미지라 10개 언어에서 삭제함(11/24); 11/24 점검: 1.0.3에 연결된 빌드는 132(148로 교체 필요), 인앱 상품 0개, 심사 연락처·메모는 채워짐, 앱 개인정보 답변은 API로 못 읽어 미확인; 실제 사람이 본 화면 확인은 남음): 인앱 구입 상품 `com.taption.shotguide.unlock`·`trial7` 등록과 상품 이름·설명 18개 언어(상품이 없어 못 올림), 심사 메모·연령 등급·앱 개인정보 답변 확인 | [손]+코드 | 6 |
 | A3 | 손 확인: Portrait 심도 슬라이더 빠르게 끌기, AirPods 녹음 중 일시정지·재개·정지, 결제 화면 Privacy 링크 탭, 인터벌 링 회전·00시 촬영, 인터벌 Enter 버튼, Portrait 연속 촬영 때 조절 화면 흐름 | [손][11] | 3-0 |
 | A6 | 메뉴 스윕 한 번에 전부 돌리면 첫 시나리오 뒤 모드 전환이 막힘(원인 미확인): 로그에 첫 시나리오의 최근 촬영 썸네일 누름 → `photo_library_video_requested`·`camera_controller_stopped_cleanly` 뒤 카메라 재시작이 보임. 사진 앱에 시험 사진이 많이 쌓인 영향 가능. 시나리오 하나씩 도는 것은 정상 | 코드 [11] | 3-0 |
