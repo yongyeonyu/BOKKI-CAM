@@ -20,6 +20,8 @@ def ok(r, what):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--file", required=True)
+    p.add_argument("--type", default="IPHONE_67")
+    p.add_argument("--replace", action="store_true", help="delete an existing preview set of this type first")
     a = p.parse_args()
     
     data = open(a.file, "rb").read()
@@ -28,11 +30,14 @@ def main():
     for loc in ok(asc.api("GET", f"/v1/appStoreVersions/{vid}/appStoreVersionLocalizations?limit=50"), "locs")["data"]:
         name = loc["attributes"]["locale"]
         sets = ok(asc.api("GET", f"/v1/appStoreVersionLocalizations/{loc['id']}/appPreviewSets"), "sets")["data"]
-        if any(s["attributes"]["previewType"] == "IPHONE_67" for s in sets):
+        have = [s for s in sets if s["attributes"]["previewType"] == a.type]
+        if have and not a.replace:
             print(name, "has one, skipped")
             continue
+        for s in have:
+            asc.api("DELETE", f"/v1/appPreviewSets/{s['id']}")
         sid = ok(asc.api("POST", "/v1/appPreviewSets", {"data": {"type": "appPreviewSets",
-            "attributes": {"previewType": "IPHONE_67"},
+            "attributes": {"previewType": a.type},
             "relationships": {"appStoreVersionLocalization": {"data": {"type": "appStoreVersionLocalizations", "id": loc["id"]}}}}}), "set")["data"]["id"]
         made = ok(asc.api("POST", "/v1/appPreviews", {"data": {"type": "appPreviews",
             "attributes": {"fileName": "preview.mp4", "fileSize": len(data), "mimeType": "video/mp4"},
