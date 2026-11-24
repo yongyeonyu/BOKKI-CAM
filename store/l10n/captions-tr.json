@@ -1,0 +1,26 @@
+{
+ "horizon": [
+  "Her kare düz",
+  "Ufuk kilidi kadrajı düz tutar."
+ ],
+ "video": [
+  "Videoyu kendi tarzında çek",
+  "Biçimi, kare hızını ve görünümü seç."
+ ],
+ "looks": [
+  "Her şehir için bir görünüm",
+  "Şehir adlı LUT'lar vizörde canlı."
+ ],
+ "multiphoto": [
+  "Üç lens, tek çekim",
+  "Ultra geniş, geniş ve telefoto birlikte."
+ ],
+ "multi": [
+  "Aynı anda iki kamera",
+  "İki görüntüyü tek seferde kaydet."
+ ],
+ "creator": [
+  "Kaydederken oku",
+  "Kameranın üstünde yerleşik telepromter."
+ ]
+}

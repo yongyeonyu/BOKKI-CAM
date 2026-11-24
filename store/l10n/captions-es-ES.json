@@ -1,0 +1,26 @@
+{
+ "horizon": [
+  "Cada foto, nivelada",
+  "El bloqueo de horizonte mantiene el encuadre recto."
+ ],
+ "video": [
+  "Vídeo a tu manera",
+  "Elige formato, fotogramas y estilo."
+ ],
+ "looks": [
+  "Un look para cada ciudad",
+  "LUTs con nombres de ciudades, en vivo en el visor."
+ ],
+ "multiphoto": [
+  "Tres objetivos, una foto",
+  "Ultra gran angular, gran angular y teleobjetivo a la vez."
+ ],
+ "multi": [
+  "Dos cámaras a la vez",
+  "Graba ambas vistas de una vez."
+ ],
+ "creator": [
+  "Lee mientras grabas",
+  "Un teleprompter integrado sobre la cámara."
+ ]
+}

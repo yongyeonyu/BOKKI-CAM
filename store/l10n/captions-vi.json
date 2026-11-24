@@ -1,0 +1,26 @@
+{
+ "horizon": [
+  "Mọi bức ảnh đều thẳng",
+  "Khóa đường chân trời giữ khung hình thẳng."
+ ],
+ "video": [
+  "Quay video theo cách của bạn",
+  "Chọn định dạng, tốc độ khung hình và màu."
+ ],
+ "looks": [
+  "Mỗi thành phố một sắc thái",
+  "LUT đặt tên theo thành phố, xem trực tiếp."
+ ],
+ "multiphoto": [
+  "Ba ống kính, một lần chụp",
+  "Siêu rộng, góc rộng và tele cùng lúc."
+ ],
+ "multi": [
+  "Hai camera cùng lúc",
+  "Quay cả hai góc nhìn trong một lần."
+ ],
+ "creator": [
+  "Vừa đọc vừa quay",
+  "Máy nhắc chữ tích hợp ngay trên camera."
+ ]
+}

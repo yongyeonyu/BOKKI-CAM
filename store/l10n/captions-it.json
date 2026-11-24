@@ -1,0 +1,26 @@
+{
+ "horizon": [
+  "Ogni foto in bolla",
+  "Il blocco orizzonte mantiene l'inquadratura dritta."
+ ],
+ "video": [
+  "Video a modo tuo",
+  "Scegli formato, frame rate e look."
+ ],
+ "looks": [
+  "Un look per ogni città",
+  "LUT con nomi di città, live nel mirino."
+ ],
+ "multiphoto": [
+  "Tre obiettivi, uno scatto",
+  "Ultra grandangolo, grandangolo e tele insieme."
+ ],
+ "multi": [
+  "Due fotocamere insieme",
+  "Registra entrambe le viste in un colpo."
+ ],
+ "creator": [
+  "Leggi mentre registri",
+  "Un teleprompter integrato sulla fotocamera."
+ ]
+}

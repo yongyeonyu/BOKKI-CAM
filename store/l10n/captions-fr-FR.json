@@ -1,0 +1,26 @@
+{
+ "horizon": [
+  "Chaque photo bien droite",
+  "Le verrou d'horizon garde le cadre droit."
+ ],
+ "video": [
+  "La vidéo à votre façon",
+  "Choisissez format, cadence et rendu."
+ ],
+ "looks": [
+  "Un look pour chaque ville",
+  "Des LUT nommées d'après des villes, en direct."
+ ],
+ "multiphoto": [
+  "Trois objectifs, une photo",
+  "Ultra grand-angle, grand-angle et téléobjectif ensemble."
+ ],
+ "multi": [
+  "Deux caméras à la fois",
+  "Filmez les deux vues d'un coup."
+ ],
+ "creator": [
+  "Lisez en filmant",
+  "Un prompteur intégré sur la caméra."
+ ]
+}

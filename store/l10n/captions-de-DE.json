@@ -1,0 +1,26 @@
+{
+ "horizon": [
+  "Jedes Foto gerade",
+  "Horizont-Sperre hält den Bildausschnitt eben."
+ ],
+ "video": [
+  "Video auf deine Art",
+  "Format, Bildrate und Look frei wählen."
+ ],
+ "looks": [
+  "Ein Look für jede Stadt",
+  "LUTs nach Städten benannt, live im Sucher."
+ ],
+ "multiphoto": [
+  "Drei Objektive, ein Foto",
+  "Ultraweit, Weit und Tele zusammen."
+ ],
+ "multi": [
+  "Zwei Kameras gleichzeitig",
+  "Beide Ansichten in einem Take aufnehmen."
+ ],
+ "creator": [
+  "Lesen beim Aufnehmen",
+  "Ein Teleprompter direkt über der Kamera."
+ ]
+}

@@ -1,0 +1,26 @@
+{
+ "horizon": [
+  "Setiap foto lurus",
+  "Kunci horizon menjaga bingkai tetap rata."
+ ],
+ "video": [
+  "Video sesukamu",
+  "Pilih format, frame rate, dan tampilan."
+ ],
+ "looks": [
+  "Tampilan untuk tiap kota",
+  "LUT bernama kota, langsung di viewfinder."
+ ],
+ "multiphoto": [
+  "Tiga lensa, satu jepretan",
+  "Ultra lebar, lebar, dan telefoto sekaligus."
+ ],
+ "multi": [
+  "Dua kamera sekaligus",
+  "Rekam kedua tampilan sekali jalan."
+ ],
+ "creator": [
+  "Baca sambil merekam",
+  "Teleprompter bawaan di atas kamera."
+ ]
+}
