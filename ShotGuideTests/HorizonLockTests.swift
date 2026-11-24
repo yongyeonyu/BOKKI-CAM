@@ -151,6 +151,22 @@ final class HorizonLockTests: XCTestCase {
 #endif
     }
 
+    // RELREVIEW1124: the processor's own pre-start `stop()` used to kill the prefetched stream, so `start` always began cold.
+    func testRELREVIEW1124ProcessorStartAdoptsThePrefetchedStreamInsteadOfRestartingIt() async throws {
+#if targetEnvironment(simulator)
+        throw XCTSkip("Requires physical Core Motion")
+#else
+        CoreMotionHorizonLockSource.cancelPrefetch()
+        CoreMotionHorizonLockSource.prefetch()
+        defer { CoreMotionHorizonLockSource.cancelPrefetch() }
+        let processor = HorizonLockFrameProcessor(mode: .lock360)
+        defer { processor.stop() }
+        try await Task.sleep(for: .milliseconds(1500))   // the prefetched stream warms up while the session is built
+        let readiness = try processor.start()
+        XCTAssertEqual(readiness, .ready, "a warm prefetched stream is ready at once; a cold start would answer .starting")
+#endif
+    }
+
     func testIP11OPT001NativePassthroughBecomesReadyWithoutClaimingRenderedFrames() throws {
         let source = TestMotionSource()
         let processor = HorizonLockFrameProcessor(mode: .lock360, motionSource: source)

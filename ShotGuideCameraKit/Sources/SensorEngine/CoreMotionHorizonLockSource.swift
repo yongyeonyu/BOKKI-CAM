@@ -72,6 +72,14 @@ public final class CoreMotionHorizonLockSource: HorizonLockMotionSource, @unchec
         }
     }
 
+    /// RELREVIEW1124: true while this source is a live prefetch that `start` would adopt. The frame processor checks it
+    /// before its own pre-start `stop()`: stopping an adoptable source discards the warm stream the prefetch exists for.
+    public var isAdoptable: Bool {
+        lock.withLock {
+            isPrefetching && manager.isDeviceMotionActive && (motionReadiness == .starting || motionReadiness == .ready)
+        }
+    }
+
     public var readiness: HorizonLockMotionReadiness {
         lock.withLock { motionReadiness }
     }

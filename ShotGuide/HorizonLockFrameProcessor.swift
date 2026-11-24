@@ -429,7 +429,9 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             publishReadiness(.unavailable)
             throw HorizonLockProcessingError.motionUnavailable
         }
-        stop()
+        // RELREVIEW1124: a prefetched Core Motion stream is adopted by `motionSource.start` below; stopping it here made
+        // that branch unreachable and every Horizon start began Core Motion from cold.
+        stop(stoppingMotionSource: !((motionSource as? CoreMotionHorizonLockSource)?.isAdoptable ?? false))
         timeline.reset()
         lock.withLock {
             filter.reset(mode: mode)
@@ -484,11 +486,11 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
         }
     }
 
-    func stop() {
+    func stop(stoppingMotionSource: Bool = true) {
         if let report = syncMonitor?.report(final: true), report["measurements"] != "0" {
             CameraDiagnostics.shared.record("horizon_sync_report", fields: report)
         }
-        motionSource.stop()
+        if stoppingMotionSource { motionSource.stop() }
         publishReadiness(.stopped)
     }
 
