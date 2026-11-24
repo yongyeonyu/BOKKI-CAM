@@ -1,4 +1,4 @@
-# 남은 작업·실기기 테스트 (2026-11-24 기준)
+# 남은 작업·실기기 테스트 (2026-11-25 기준)
 
 남은 작업, 실기기 검증, 결정 대기, 테스트 현황은 이 파일 한 곳에만 둡니다(DOCTEST1118). 끝나고 검증된 항목은 지우고 이력은 git으로 봅니다.
 
@@ -8,12 +8,12 @@
 - 소스 줄 번호는 파일 분리로 바뀌었으니 함수·타입 이름으로 찾습니다. 옛 `파일:줄` 근거는 `git show <커밋>:<파일>`: `git log -- test.md`로 이력을 보고, 핵심은 `357e420`(옛 backlog.md+test.md), `1903d9a`(11/2 이전), `5a5ab11`(11/12까지), `26a3176`(11/12~17 측정 기록), `e3ea6e4`(11/16에 지운 리뷰·점검·결정 문서). 정해진 제품 결정은 `docs/shotguide-session-protocol.md`, 기종별 규칙은 `docs/device-feature-table.md`.
 - 줄임말: `dv`=`docs/development-validation.md`, `ver/`=`docs/verification/`. 실기기 실행은 `/tmp/bokki-device-<UDID>.lock`(mkdir) 잠금, 임시 파일은 `/Volumes/BOKKICamWork/tmp/<요청ID>/`(서명 빌드는 이미지 마운트 필요: `/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/BOKKICamWork.sparseimage`).
 
-## 1. 현재 상태 (2026-11-24)
+## 1. 현재 상태 (2026-11-25)
 
-- main: `a5a7b60` DOCUPD1124, `c7ccf46`·`1793089` STORESHOT1124(6.7"·6.5" 스크린샷·미리보기 18개 언어), `27f1a21` RELREVIEW1124, `383ab8f` LISTING1124(18개 언어 문구), `fe309e0` Build 148. push 완료, 작업 트리 깨끗.
-- TestFlight: 1.0.3 **빌드 149**(`003aa80` 기준, 148 이후 RELREVIEW1124·DECIDE1124 포함) 업로드, Delivery `b1da037a-8f5d-4738-8b09-24a090d90196`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/validation/TF149/verification.json`). 테스터 화면 노출은 미확인. 1.0.3 심사에 연결된 빌드는 11/24 API로 132에서 149로 교체함(readback 149).
-- 기기: [11]·[18] 둘 다 11/24 `devicectl`에서 `unavailable`(RELREVIEW1124 기기 단위 테스트를 못 돌린 이유). 연결·잠금 해제 뒤 `Scripts/run_device_unit_tests.sh <UDID>`부터. [18] 전용 확인은 돌아온 뒤.
-- 단위 테스트(기기 전체, `Scripts/run_device_unit_tests.sh <UDID>`): 11/23 밤샘 [11] 962/0(건너뜀 42), [18] 962/0(건너뜀 36) — 그 뒤 RELREVIEW1123 수정분은 기기 단위 테스트 미실행.
+- main: `70e334f` PRVBLACK1125(실패한 시작 뒤 뷰파인더 연결), `e591078` PRVBLACK1125(첫 연결 전 녹화 뒤 재연결), `66d2264` PROVIDSTOR1124(iOS 27 ProRes와 Pro Video Storage), `64caca2`·`70967a9`·`d83726d` RELREVIEW1124 후속(파킹 잡 원본 저장 재시도, Horizon Lock 프리페치 입양, 메뉴 스윕 후면 시작), `831d8a1` IMPL1124(11/24 결정 6건). `origin/main`은 `e591078`까지, 그 뒤 로컬 커밋은 미push. 작업 트리 깨끗.
+- TestFlight: 1.0.3 **빌드 149**(`003aa80` 기준, 148 이후 RELREVIEW1124·DECIDE1124 포함) 업로드, Delivery `b1da037a-8f5d-4738-8b09-24a090d90196`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/validation/TF149/verification.json`). 테스터 화면 노출은 미확인. 1.0.3 심사에 연결된 빌드는 11/24 API로 132에서 149로 교체함(readback 149). **`d9c4760` 이후 커밋(IMPL1124, RELREVIEW1124 후속, PROVIDSTOR1124, PRVBLACK1125)은 빌드 149에 없다.**
+- 기기: 11/25 [11](iOS 27.2.1)·[18](iOS 27.3) 모두 `devicectl` 연결됨(`available (paired)`).
+- 단위 테스트(기기 전체, `Scripts/run_device_unit_tests.sh <UDID>`): [11] 11/24 929/0(`build/validation/RELREVIEW1124-unit11/`, Horizon 프리페치·파킹 재시도 수정 전). 11/25 [11] `HorizonLockTests` 50/0·`DeferredPhotoProcessingTests` 25/0(`build/validation/UNIT-20261125T000726/unit.log`). [18] 마지막 전체는 11/23 962/0(건너뜀 36)이라 RELREVIEW1124 이후 변경은 [18] 단위 테스트 미실행. `70e334f` 기준 전체 실행은 두 기기 모두 아직.
 - 호스트(11/23): ShotGuideCameraKit 실패 0, CameraLUTKit 297/0(건너뜀 22)+3/0, CameraContracts 156/0+42, CameraOverlayKit 19/0+47. CameraQualityKit 164/0(건너뜀 5). RELREVIEW1123 2차 수정 뒤 ShotGuideCameraKit·CameraQualityKit 실패 0, 앱 Debug 빌드 성공(기기 설치·실행 안 함).
 - 밤샘 결과(NIGHT1123): `build/validation/NIGHT1123/`, `build/validation/IP11NIGHT1101/NIGHT1123-*.results.jsonl`, 메뉴 스윕 `build/validation/MENUSWEEP1121/2026112*`.
 - UI 테스트(`ShotGuideUITests`)는 안 돌림(DEVCTL1030). PostHog: Debug 수신 확인, Release(`production`) 수신 미확인.
@@ -34,7 +34,9 @@
 ```text
 BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다음 루트 test.md를 읽어라. 필요한 주제 문서는 docs/README.md 목록에서 고른다.
 
-현재 상태(2026-11-24): main HEAD는 test.md 1절(RELREVIEW1124·스토어 스크린샷·미리보기 18개 언어까지 push), TestFlight는 1절의 최신 빌드 148. 두 iPhone 모두 devicectl unavailable이라 RELREVIEW1124 기기 단위 테스트를 못 돌렸다(연결되면 가장 먼저). 마지막 테스트: 호스트 ShotGuideCameraKit·CameraQualityKit 실패 0, [11] Multi Camera 녹화 3/3·모드 전환 40회·Portrait 5/5·Multi Photo 3/3.
+현재 상태(2026-11-25): main HEAD와 push 여부는 test.md 1절(origin/main은 e591078까지, 그 뒤 로컬 커밋 미push). TestFlight 최신은 빌드 149(003aa80)이고 그 뒤 IMPL1124·RELREVIEW1124 후속·PROVIDSTOR1124·PRVBLACK1125는 빌드에 없다. 두 iPhone 모두 연결됨. 마지막 테스트: [11] 전체 단위 929/0(11/24, 그 뒤 HorizonLockTests 50/0·DeferredPhotoProcessingTests 25/0), [18] 전체 단위는 11/23 962/0이 마지막. PRVBLACK1125·PROVIDSTOR1124는 [11][18] 프로브 확인(3-0·4-0 해당 줄).
+
+먼저 할 것: (1) HEAD 기준 전체 단위 테스트 [11]·[18](Scripts/run_device_unit_tests.sh <UDID>, 한 번에 한 기기). (2) PRVBLACK1125의 `.failed` 완화(updatePreviewBinding)를 [11]에서 재확인. 그다음은 아래 우선순위.
 
 우선순위: test.md 2-1 액션 아이템 표 순서. 사용자 손 작업([손], A1–A3)은 대신하지 말고 상태만 묻는다. 코드·기기 작업은 2-1 표 순서로. 5절 결정 대기는 내가 정할 때까지 구현하지 않는다.
 
@@ -50,7 +52,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 | # | 할 일 | 누가·어디 | 절 |
 |---|---|---|---|
 | A1 | ASC에 체험 상품 `com.taption.shotguide.trial7`(비소모성 0원)과 해제 상품 `com.taption.shotguide.unlock` 등록, 계약·세금·은행 확인 | [손] | 3-0, 6 |
-| A2 | 심사 메모의 빌드 번호 교체(1.0.3 연결 빌드는 148로 교체 완료), 테스터 화면 노출 확인 | [손] | 6, 4-8 |
+| A2 | 심사 메모의 빌드 번호 교체(1.0.3 연결 빌드는 149로 교체 완료), 테스터 화면 노출 확인 | [손] | 6, 4-8 |
 | A2b | 스토어 등록 남은 것(11/24 문구·스크린샷 6장(iPhone 6.7")·미리보기 영상 18초(886x1920)를 18개 언어에 올림, 전부 COMPLETE; 소스는 11랩스 사진·영상, 합성 `Scripts/store_shots_cam.py`·업로드 `Scripts/testflight/screenshots_upload.py`·`preview_upload.py`; 영상 SAR 1:1 아니면 ASC가 ASSET_FAILED; 6.5" 스크린샷 6장·영상도 18개 언어에 올림(COMPLETE); iPad는 iPhone 전용 앱이라 불필요; Duo 세트(`APP_IPHONE_DUO`)는 다른 앱 이미지라 10개 언어에서 삭제함(11/24); 11/24 점검: 1.0.3에 연결된 빌드는 132였고 148로 교체함, 인앱 상품 0개, 심사 연락처·메모는 채워짐, 앱 개인정보 답변은 API로 못 읽어 미확인; 실제 사람이 본 화면 확인은 남음): 인앱 구입 상품 `com.taption.shotguide.unlock`·`trial7` 등록과 상품 이름·설명 18개 언어(상품이 없어 못 올림), 심사 메모·연령 등급·앱 개인정보 답변 확인 | [손]+코드 | 6 |
 | A3 | 손 확인: Portrait 심도 슬라이더 빠르게 끌기, AirPods 녹음 중 일시정지·재개·정지, 결제 화면 Privacy 링크 탭, 인터벌 링 회전·00시 촬영, 인터벌 Enter 버튼, Portrait 연속 촬영 때 조절 화면 흐름 | [손][11] | 3-0 |
 | A7 | 결제 기기 확인: 시계 늦은 기기·구매 제한 기기·StoreKit 샌드박스 0원 체험 구매·복원·재설치, 만료 뒤 촬영 거절 | [11][손] | 3-0 |
