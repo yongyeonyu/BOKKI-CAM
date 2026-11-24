@@ -624,7 +624,12 @@ extension DeferredCaptureProcessing {
         if mode == .manual, initial.awaitsFinishApproval { _ = approveFinish(jobID: id) }
         // AUDIT1113 B1: the user's Retry/Start is the one way out of parking; an automatic retry never unparks.
         if mode == .manual { resetProcessingAttempts(initial) }
-        if mode == .automaticRetry, processingIsParked(initial) { return false }
+        if mode == .automaticRetry, processingIsParked(initial) {
+            // RELREVIEW1124: parked jobs never render automatically, but the original save at parking may have
+            // failed. `saveOriginals` returns at once when every original is already in Photos.
+            if initial.publishesOriginalsToPhotos { _ = try? await saveOriginals(jobID: id) }
+            return false
+        }
         if mode == .automaticRetry {
             guard queueItem(for: initial).canRetry,
                   let attempt = autoRetryAttempts.reserveAttempt(for: id) else { return false }

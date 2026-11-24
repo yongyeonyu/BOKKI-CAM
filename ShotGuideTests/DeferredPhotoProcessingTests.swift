@@ -1390,6 +1390,71 @@ final class DeferredPhotoProcessingTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: manifestURL.path), "The take's only copy was deleted")
     }
 
+    // RELREVIEW1124: the original save at parking can fail (no Photos access then). A parked job never renders
+    // on its own, but each automatic retry must still try that save, and must not create a second copy later.
+    @MainActor
+    func testRELREVIEW1124ParkedPhotoJobRetriesItsOriginalSave() async throws {
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RELREVIEW1124-parked-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let calls = DeferredPhotoWriterCalls()
+        nonisolated(unsafe) var authorized = false
+        let writer = DeferredPhotoLibraryWriter(
+            authorization: { authorized },
+            createAssets: { items in
+                calls.created.append(items)
+                return Dictionary(uniqueKeysWithValues: items.map { ($0.key, "parked-original") })
+            },
+            readback: { identifier, _, _ in identifier == "parked-original" },
+            lookup: { _, _, _ in nil },
+            saved: { calls.saved.append($0) },
+            exists: { $0 == "parked-original" },
+            readbackRetryDelay: .milliseconds(1)
+        )
+        let store = DeferredPhotoJobStore(applicationSupportDirectory: support)
+        let processing = DeferredPhotoProcessing(jobStore: store, photoLibraryWriter: writer)
+        let takeID = try await processing.enqueueSinglePhoto(
+            nativeResult: CaptureResult(kind: .photo, data: try makeSyntheticJPEG(), mode: .photo),
+            lutCube: try makeChannelSwapLUT(identifier: "RELREVIEW1124"),
+            intensity: 1, codec: .jpeg, backgroundOnly: false, metadataSnapshot: nil,
+            storagePolicy: .originalAndProcessed, publishOriginalToPhotos: true)
+        let directory = support.appendingPathComponent("ShotGuide/DeferredPhotos/\(takeID)", isDirectory: true)
+        try CaptureProcessingAttemptStore.write(CaptureProcessingAttemptRecord(
+            attempts: 2, interruptions: 1, inFlightLaunchID: "RELREVIEW1124-earlier-launch"), in: directory)
+
+        // The state parking leaves when its original save failed (no access then): `.blocked`, failure recorded.
+        let manifestURL = directory.appendingPathComponent("manifest.json")
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+        manifest["stage"] = "blocked"
+        manifest["failures"] = ["processing": DeferredPhotoProcessing.interruptedJobReason, "originalSave": "photosAuthorizationRequired"]
+        try JSONSerialization.data(withJSONObject: manifest, options: .sortedKeys).write(to: manifestURL, options: .atomic)
+        let parked = await processing.photoJobIsParked(at: directory)
+        XCTAssertTrue(parked)
+        XCTAssertTrue(calls.created.isEmpty)
+
+        // Access still missing: an automatic retry tries and fails again, without rendering or unparking.
+        let stillDenied = try await processing.runQueueJob(takeID, mode: .automaticRetry)
+        XCTAssertFalse(stillDenied)
+        XCTAssertTrue(calls.created.isEmpty)
+
+        // Access granted: the next automatic retry saves the original and clears the failure, still parked.
+        authorized = true
+        let granted = try await processing.runQueueJob(takeID, mode: .automaticRetry)
+        XCTAssertFalse(granted, "an automatic retry never unparks")
+        XCTAssertEqual(calls.created.count, 1)
+        XCTAssertEqual(calls.created.first?.map(\.key), ["original"])
+        manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+        XCTAssertEqual((manifest["originalPhotoLibraryIdentifiers"] as? [String: String])?["original"], "parked-original")
+        XCTAssertNil((manifest["failures"] as? [String: String])?["originalSave"])
+        XCTAssertEqual(manifest["stage"] as? String, "blocked")
+        let derivatives = manifest["derivativePhotoLibraryIdentifiers"] as? [String: String] ?? [:]
+        XCTAssertTrue(derivatives.isEmpty, "no render happened")
+
+        // Once saved, further automatic retries do not save again.
+        _ = try await processing.runQueueJob(takeID, mode: .automaticRetry)
+        XCTAssertEqual(calls.created.count, 1)
+    }
+
     private func removeJobDirectory(_ takeID: String) {
         guard let directory = try? jobDirectory(takeID) else { return }
         try? FileManager.default.removeItem(at: directory)

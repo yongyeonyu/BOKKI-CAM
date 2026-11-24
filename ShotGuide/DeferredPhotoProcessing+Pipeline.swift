@@ -1371,7 +1371,12 @@ extension DeferredPhotoProcessing {
         guard !job.requiresNewCapture else { return false }
         // AUDIT1113 B1: the user's Retry/Start is the one way out of parking; an automatic retry never unparks.
         if mode == .manual { resetPhotoProcessingAttempts(at: directory, takeID: id) }
-        if mode == .automaticRetry, photoJobIsParked(at: directory) { return false }
+        if mode == .automaticRetry, photoJobIsParked(at: directory) {
+            // RELREVIEW1124: a parked job never renders on its own, but its original may still be missing from
+            // Photos (the save at parking failed, e.g. no access then). Try only that, once per automatic retry.
+            if job.saveToPhotos, job.publishesOriginalsToPhotos { _ = await savePendingOriginals(for: id, at: directory) }
+            return false
+        }
         if mode == .automaticRetry {
             guard queueItem(for: job).canRetry,
                   let attempt = autoRetryAttempts.reserveAttempt(for: id) else { return false }
