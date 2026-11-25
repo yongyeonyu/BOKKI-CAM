@@ -247,6 +247,7 @@ extension CameraCaptureService {
             }
             session.addInput(input)
             currentVideoInput = input
+            observeSystemPressure(of: input.device)
             startSensorStateUpdates()   // SENSLUT1101
             activateCalibrationProfile()
         }

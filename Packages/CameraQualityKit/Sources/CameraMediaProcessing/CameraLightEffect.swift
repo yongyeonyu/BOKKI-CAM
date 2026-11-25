@@ -166,6 +166,19 @@ public enum CameraLightEffect: Equatable, Sendable, Codable {
         return result
     }
 
+    /// RELFIX1125: `metadataFields` for a still whose cinema frame may have been skipped (no GPU, no buffer):
+    /// the file must not say a technique is in pixels that went through untouched.
+    public func metadataFields(cinemaDrawn: Bool) -> [String: String] {
+        var fields = metadataFields
+        if !cinemaDrawn { fields["cinemaEffect"] = nil }
+        return fields
+    }
+
+    /// RELFIX1125: whether a still's cinema frames (`CameraCinemaReportCapture`) reached the picture.
+    public static func cinemaDrawn(_ reports: [CameraCinemaReport]) -> Bool {
+        reports.last.map { $0.skipped == nil } ?? false
+    }
+
     /// GLOW1114: clockwise turn, in degrees, from the preview as drawn on screen to the photo the same
     /// moment would save. Both angles are AVFoundation rotation angles (clockwise, from the sensor).
     public static func screenToPhotoTurn(captureRotationDegrees: Double, previewRotationDegrees: Double) -> Int {

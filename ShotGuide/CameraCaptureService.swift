@@ -242,6 +242,9 @@ actor CameraCaptureService {
         let timeout: Task<Void, Never>
         /// AUDIT1113: the shot is meant to reach Photos (directly, or through the effects job).
         var savesLateDelivery = true
+        /// RELFIX1125: the shot's own time and location, so a photo that arrives late is saved with them.
+        var lateMetadata: CaptureMetadataSnapshot?
+        var codec: CapturePhotoCodec = .heif
     }
     var photoRequests: [Int64: PhotoRequest] = [:]
     /// AUDIT1113 (A4): shots already reported as ended (timeout, graph reset, task cancel) whose camera
@@ -250,8 +253,21 @@ actor CameraCaptureService {
         let delegate: PhotoCaptureDelegate
         let reason: LatePhotoDeliveryPolicy.EndReason
         let savesLateDelivery: Bool
+        let lateMetadata: CaptureMetadataSnapshot?
+        let codec: CapturePhotoCodec
     }
     var endedPhotoRequests: [Int64: EndedPhotoRequest] = [:]
+    private var systemPressureObservation: NSKeyValueObservation?
+    /// RELFIX1125: a record only; iOS throttles or interrupts the session itself.
+    func observeSystemPressure(of device: AVCaptureDevice) {
+        systemPressureObservation = device.observe(\.systemPressureState, options: [.new]) { device, _ in
+            let state = device.systemPressureState
+            CameraDiagnostics.shared.record("camera_system_pressure_changed", fields: [
+                "level": state.level.rawValue, "factors": String(state.factors.rawValue),
+                "device_type": device.deviceType.rawValue
+            ])
+        }
+    }
     var photosInFlight: Int { photoRequests.count }
     var focusContinuation: CheckedContinuation<Void, Error>?
     var focusTimeoutTask: Task<Void, Never>?

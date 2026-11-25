@@ -101,7 +101,8 @@ extension CameraCaptureService {
     func endPhotoRequestEarly(id: Int64, reason: LatePhotoDeliveryPolicy.EndReason, error: Error) {
         guard let request = photoRequests[id] else { return }
         endedPhotoRequests[id] = EndedPhotoRequest(
-            delegate: request.delegate, reason: reason, savesLateDelivery: request.savesLateDelivery)
+            delegate: request.delegate, reason: reason, savesLateDelivery: request.savesLateDelivery,
+            lateMetadata: request.lateMetadata, codec: request.codec)
         completePhotoCapture(.failure(error), id: id)
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(120))
@@ -130,7 +131,9 @@ extension CameraCaptureService {
                 "end_reason": ended?.reason.rawValue ?? "unknown",
                 "saved": String(saves), "audit": "AUDIT1113"
             ])
-            if saves, let late { saveLatePhoto(late, id: id) }
+            if saves, let late, let ended {
+                saveLatePhoto(late, id: id, metadata: ended.lateMetadata, codec: ended.codec)
+            }
             return
         }
         request.timeout.cancel()
@@ -141,7 +144,9 @@ extension CameraCaptureService {
     /// asset through the same durable path as every shot (stage + journal, then the Photos commit; a
     /// commit that fails is resumed by `resumeAuthorizedPhotoLibraryRecovery`). Look/effects that were
     /// to be baked are not applied: the native photo is what the camera delivered.
-    private func saveLatePhoto(_ late: CaptureResult, id: Int64) {
+    private func saveLatePhoto(_ late: CaptureResult, id: Int64,
+                               metadata: CaptureMetadataSnapshot?, codec: CapturePhotoCodec) {
+        let late = metadata.map { embedPhotoMetadata(in: late, snapshot: $0, codec: codec) } ?? late
         guard let data = late.data else { return }
         Task { [weak self] in
             guard let self else { return }
@@ -149,7 +154,7 @@ extension CameraCaptureService {
                 let handle = try await self.stagePhotoToLibrary(
                     data, pairedVideoURL: late.pairedVideoURL,
                     isDeferredProxy: late.metadata["resourceType"] == "photoProxy",
-                    metadataSnapshot: nil
+                    metadataSnapshot: metadata
                 )
                 let identifier = try await self.commitPhotoSave(handle)
                 CameraDiagnostics.shared.record("photo_capture_late_delivery_saved", fields: [

@@ -37,6 +37,16 @@ final class CameraLightEffectCinemaTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(CameraLightEffect.self, from: JSONEncoder().encode(old)), old)
     }
 
+    func testASkippedCinemaFrameIsNotWrittenIntoTheMetadata() {
+        let star = CameraLightEffect.starlightCinema(CameraStarlight(points: 6, angleDegrees: 0, length: 0.4, intensity: 0.5), stack)
+        XCTAssertNotNil(star.metadataFields(cinemaDrawn: true)["cinemaEffect"])
+        XCTAssertNil(star.metadataFields(cinemaDrawn: false)["cinemaEffect"])
+        XCTAssertEqual(star.metadataFields(cinemaDrawn: false)["lightEffect"], "starlight")
+        XCTAssertFalse(CameraLightEffect.cinemaDrawn([]))
+        XCTAssertFalse(CameraLightEffect.cinemaDrawn([CameraCinemaReport(skipped: "pool")]))
+        XCTAssertTrue(CameraLightEffect.cinemaDrawn([CameraCinemaReport(steps: ["print"])]))
+    }
+
     func testCinemaIsDrawnAfterTheLightAndAScopeCropIsNotDrawnHere() throws {
         try XCTSkipIf(!CameraCinemaProcessor.stills.isAvailable, "no Metal device")
         let canvas = CGRect(x: 0, y: 0, width: 64, height: 48)

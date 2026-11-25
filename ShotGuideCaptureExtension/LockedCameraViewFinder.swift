@@ -40,7 +40,11 @@ struct LockedCameraViewFinder: UIViewControllerRepresentable {
                     try writeImage(image)
                 }
             } catch {
-                assertionFailure(error.localizedDescription)
+                // RELFIX1125: the capture is gone with this error; say so instead of failing quietly.
+                let alert = UIAlertController(title: "Capture Not Saved", message: error.localizedDescription,
+                                              preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                picker.present(alert, animated: true)
             }
         }
 

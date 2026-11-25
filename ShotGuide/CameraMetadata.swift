@@ -260,6 +260,13 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
 
     var photoLibraryLocation: CLLocation? { location?.location }
 
+    /// RELFIX1125: a job queued before a look was renamed or merged still carries the old id; the file gets today's.
+    static func currentLookFields(_ fields: [String: String]) -> [String: String] {
+        var fields = fields
+        if let id = fields["lutIdentifier"] { fields["lutIdentifier"] = CameraLUTPresets.currentIdentifier(id) }
+        return fields
+    }
+
     var quickTimeMetadataItems: [AVMetadataItem] {
         var items = [
             Self.metadataItem(identifier: .quickTimeMetadataCreationDate, value: Self.iso8601(capturedAt)),
@@ -277,7 +284,8 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             ))
         }
         if !mediaFields.isEmpty,
-           let data = try? JSONSerialization.data(withJSONObject: mediaFields, options: [.sortedKeys]),
+           let data = try? JSONSerialization.data(withJSONObject: Self.currentLookFields(mediaFields),
+                                                  options: [.sortedKeys]),
            let value = String(data: data, encoding: .utf8) {
             items.append(Self.metadataItem(
                 identifier: AVMetadataIdentifier(rawValue: "mdta/com.taption.shotguide.capture"),
@@ -378,7 +386,7 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
         mediaFields: [String: String],
         operatingSystem: String
     ) -> String {
-        let fields = mediaFields
+        let fields = currentLookFields(mediaFields)
             .sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }
             .joined(separator: ";")

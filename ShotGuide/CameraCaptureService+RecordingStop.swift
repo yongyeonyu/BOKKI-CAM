@@ -98,7 +98,10 @@ extension CameraCaptureService {
                     "mean_ms": liveLUTFrameGrader?.cinemaAverageMilliseconds.map { String(format: "%.1f", $0) } ?? "none"])
             }
             processor?.setLiveLUT(nil, intensity: 0)
+            let tookCinema = liveLUTFrameGrader?.cinemaCounts != nil
             liveLUTFrameGrader = nil
+            // RELFIX1125: the take's cinema pools are not needed once it ends, whichever way the save below goes.
+            defer { if tookCinema { LiveCinemaFrameRenderer.releaseGPUMemory() } }
             horizonLiveLUTActive = false
             horizonLiveLUT = nil
             liveLightEffect = nil

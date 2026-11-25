@@ -557,6 +557,7 @@ extension DeferredPhotoProcessing {
                 var metadataFields: [String: String]
                 let lightStartedAt = ProcessInfo.processInfo.systemUptime
                 var lightApplied = false
+                var cinemaDrawn = false
                 if wantsLUT, let library {
                     let selection = MultiPhotoLUTSelection(
                         role: asset.role,
@@ -570,6 +571,7 @@ extension DeferredPhotoProcessing {
                     )
                     outputData = result.data
                     lightApplied = lightEffect != nil && !keepsLightBase
+                    cinemaDrawn = result.cinemaDrawn
                     if keepsLightBase, let lightEffect {
                         // GLOW1114: the Merge input first, then the lens's own still with the effect.
                         let basePath = "intermediate/ShotGuide-\(safeFilename(asset.id))-light-base.\(Self.fileExtension(for: result.data))"
@@ -578,8 +580,9 @@ extension DeferredPhotoProcessing {
                         try Self.persist(job, at: directory)
                         if let lit = await renderer.applyLightEffect(lightEffect, to: result.data, stampFields: [:],
                                                                      usesSoftwareRenderer: usesSoftwareRenderer) {
-                            outputData = lit
+                            outputData = lit.data
                             lightApplied = true
+                            cinemaDrawn = lit.cinemaDrawn
                         }
                     }
                     metadataFields = [
@@ -593,8 +596,9 @@ extension DeferredPhotoProcessing {
                     if let lightEffect,
                        let lit = await renderer.applyLightEffect(lightEffect, to: original, stampFields: [:],
                                                                  usesSoftwareRenderer: usesSoftwareRenderer) {
-                        outputData = lit
+                        outputData = lit.data
                         lightApplied = true
+                        cinemaDrawn = lit.cinemaDrawn
                     }
                     metadataFields = [
                         "outputRole": "processed",
@@ -607,7 +611,9 @@ extension DeferredPhotoProcessing {
                     Self.recordLightEffect(lightEffect, applied: lightApplied, takeID: job.takeID,
                                            output: "lens_\(asset.role.rawValue)", withLook: wantsLUT, data: outputData,
                                            milliseconds: (ProcessInfo.processInfo.systemUptime - lightStartedAt) * 1_000)
-                    if lightApplied { metadataFields.merge(lightEffect.metadataFields) { _, new in new } }
+                    if lightApplied {
+                        metadataFields.merge(lightEffect.metadataFields(cinemaDrawn: cinemaDrawn)) { _, new in new }
+                    }
                 }
                 try Task.checkCancellation()
                 // COLORREF1118: the capture's reference is the calibration of the camera that was active;
@@ -686,8 +692,8 @@ extension DeferredPhotoProcessing {
                     let lit = await renderer.applyLightEffect(lightEffect, to: compositionData, stampFields: [:],
                                                               usesSoftwareRenderer: usesSoftwareRenderer)
                     if let lit {
-                        compositionData = lit
-                        compositionFields.merge(lightEffect.metadataFields) { current, _ in current }
+                        compositionData = lit.data
+                        compositionFields.merge(lightEffect.metadataFields(cinemaDrawn: lit.cinemaDrawn)) { current, _ in current }
                     }
                     Self.recordLightEffect(lightEffect, applied: lit != nil, takeID: job.takeID,
                                            output: "merge_\(result.asset.targetFOV.rawValue)", withLook: false,
@@ -831,6 +837,7 @@ extension DeferredPhotoProcessing {
             // look; either way after the look and before the stamp.
             let lightStartedAt = ProcessInfo.processInfo.systemUptime
             var lightApplied = false
+            var cinemaDrawn = false
             if !wantsLUT {
                 // PORTRA1003: keep horizon leveling and other native transforms
                 // while leaving the journal's original bytes/checkpoint intact.
@@ -841,19 +848,22 @@ extension DeferredPhotoProcessing {
                 if let lightEffect,
                    let lit = await renderer.applyLightEffect(lightEffect, to: base, stampFields: stampFields,
                                                              usesSoftwareRenderer: usesSoftwareRenderer) {
-                    output = lit
+                    output = lit.data
                     lightApplied = true
+                    cinemaDrawn = lit.cinemaDrawn
                 } else {
                     output = withStamp(base)
                 }
             } else {
-                output = try await renderer.processSinglePhoto(
+                let processed = try await renderer.processSinglePhoto(
                     original: processingInput, cube: cube, intensity: intensity, codec: codec,
                     backgroundOnly: job.backgroundOnly, regionalLUT: job.regionalLUT,
                     depthData: auxiliaryGeometryMatches ? depthData : nil, depthIsDisparity: depthIsDisparity,
                     matteData: auxiliaryGeometryMatches ? matteData : nil, stampFields: stampFields,
                     lightEffect: lightEffect, usesSoftwareRenderer: usesSoftwareRenderer
                 )
+                output = processed.data
+                cinemaDrawn = processed.cinemaDrawn
                 lightApplied = lightEffect != nil
             }
             if let lightEffect {
@@ -936,7 +946,7 @@ extension DeferredPhotoProcessing {
             derivativeMetadata.merge(portraitMetadata) { _, new in new }
             // GLOW1114: only a still that has the effect says so; a still without it keeps today's fields.
             if lightApplied, let lightEffect {
-                derivativeMetadata.merge(lightEffect.metadataFields) { _, new in new }
+                derivativeMetadata.merge(lightEffect.metadataFields(cinemaDrawn: cinemaDrawn)) { _, new in new }
             }
             // COLORREF1118: the aperture and Portrait passes re-encode without the XMP reference the look
             // render wrote (applied, at render time); carry it so the embed below sees what the pixels hold.

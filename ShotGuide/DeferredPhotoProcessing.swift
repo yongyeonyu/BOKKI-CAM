@@ -142,7 +142,7 @@ actor DeferredPhotoProcessing {
                                 depthData: Data?, depthIsDisparity: Bool, matteData: Data?,
                                 stampFields: [String: String],
                                 lightEffect: CameraLightEffect? = nil,
-                                usesSoftwareRenderer: Bool) throws -> Data {
+                                usesSoftwareRenderer: Bool) throws -> (data: Data, cinemaDrawn: Bool) {
             try Task.checkCancellation()
             if backgroundOnly || regionalLUT?.hasEffect == true {
                 // Jobs from before the regional look was removed still finish, with their own stamp pass.
@@ -158,7 +158,7 @@ actor DeferredPhotoProcessing {
                 // GLOW1114: this legacy path has its stamp already; the effect goes over the look.
                 return lightEffect.flatMap {
                     applyLightEffect($0, to: looked, stampFields: [:], usesSoftwareRenderer: usesSoftwareRenderer)
-                } ?? looked
+                } ?? (looked, false)
             }
             let processor = usesSoftwareRenderer ? backgroundImageProcessor : imageProcessor
             // RELREVIEW1124: the report comes from this call's own frames, not from `lastReport` (the shared stills
@@ -178,13 +178,13 @@ actor DeferredPhotoProcessing {
                     "layer_long_edge": report.layerLongEdge.map(String.init) ?? "full"
                 ].merging(lightEffect?.cinemaStack?.diagnosticFields ?? [:]) { current, _ in current })
             }
-            return result
+            return (result, CameraLightEffect.cinemaDrawn(reports))
         }
 
         /// GLOW1114: the light effect (and a pending stamp, drawn after it) on a still that has no look,
         /// with this renderer's context. nil when the still cannot take it; the caller keeps its bytes.
         func applyLightEffect(_ effect: CameraLightEffect, to data: Data, stampFields: [String: String],
-                              usesSoftwareRenderer: Bool) -> Data? {
+                              usesSoftwareRenderer: Bool) -> (data: Data, cinemaDrawn: Bool)? {
             // RELREVIEW1124: this call's own cinema frames (see `processSinglePhoto`).
             let (result, reports) = CameraCinemaReportCapture.capture {
                 CameraLightEffectEncoder.apply(effect, to: data, stampFields: stampFields,
@@ -200,7 +200,7 @@ actor DeferredPhotoProcessing {
                     "rendered": String(result != nil)
                 ].merging(effect.cinemaStack?.diagnosticFields ?? [:]) { current, _ in current })
             }
-            return result
+            return result.map { ($0, CameraLightEffect.cinemaDrawn(reports)) }
         }
 
         /// APRALL2801: apply the software depth-of-field blur to processed still
@@ -221,14 +221,17 @@ actor DeferredPhotoProcessing {
         func processMultiPhoto(originalData: Data, selection: MultiPhotoLUTSelection,
                                library: LUTLibrary, outputFormat: MultiPhotoOutputFormat,
                                lightEffect: CameraLightEffect? = nil,
-                               usesSoftwareRenderer: Bool) throws -> (data: Data, lutIdentifier: String, lutIntensity: Double) {
+                               usesSoftwareRenderer: Bool) throws
+            -> (data: Data, lutIdentifier: String, lutIntensity: Double, cinemaDrawn: Bool) {
             try Task.checkCancellation()
             let processor = MultiPhotoImageProcessor(
                 processor: usesSoftwareRenderer ? backgroundImageProcessor : imageProcessor)
-            let result = try processor.process(originalData: originalData, selection: selection,
-                                               library: library, outputFormat: outputFormat,
-                                               lightEffect: lightEffect)
-            return (result.data, result.lutIdentifier, result.lutIntensity)
+            let (result, reports) = try CameraCinemaReportCapture.capture {
+                try processor.process(originalData: originalData, selection: selection,
+                                      library: library, outputFormat: outputFormat,
+                                      lightEffect: lightEffect)
+            }
+            return (result.data, result.lutIdentifier, result.lutIntensity, CameraLightEffect.cinemaDrawn(reports))
         }
 
         func processComposition(

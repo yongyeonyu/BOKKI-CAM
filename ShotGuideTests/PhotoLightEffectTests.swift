@@ -51,6 +51,13 @@ final class PhotoLightEffectTests: XCTestCase {
 
     /// Off: the job carries no effect, the processed still has no light fields, and its pixels are the original's.
     @MainActor
+    /// RELFIX1125: a queued job's metadata may still carry a renamed or merged look id.
+    func testWrittenMetadataNamesTodaysLook() {
+        let fields = CaptureMetadataSnapshot.currentLookFields(["lutIdentifier": "shotguide-hong_kong_street", "lutIntensity": "1"])
+        XCTAssertEqual(fields, ["lutIdentifier": "shotguide-tokyo_street", "lutIntensity": "1"])
+        XCTAssertEqual(CaptureMetadataSnapshot.currentLookFields(["captureMode": "video"]), ["captureMode": "video"])
+    }
+
     func testOffLeavesTheProcessedStillAsBefore() async throws {
         let original = try makeLampJPEG()
         let processing = DeferredPhotoProcessing()

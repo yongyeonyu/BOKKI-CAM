@@ -353,6 +353,7 @@ extension CameraCaptureService {
         do {
             result = embedPhotoMetadata(
                 in: try await performPhotoCapture(requested, defersPortraitEffects: defersPortraitEffects,
+                                                  lateMetadata: metadataSnapshot,
                                                   onShutterReleased: onShutterReleased),
                 snapshot: metadataSnapshot,
                 codec: requested.photoCodec
@@ -470,7 +471,8 @@ extension CameraCaptureService {
             settings: requested
         )
         let result = embedPhotoMetadata(
-            in: try await performPhotoCapture(requested, allowsFocusStack: false),
+            in: try await performPhotoCapture(requested, allowsFocusStack: false,
+                                              lateMetadata: metadataSnapshot),
             snapshot: metadataSnapshot,
             codec: requested.photoCodec
         )
@@ -517,7 +519,8 @@ extension CameraCaptureService {
                 in: try await performPhotoCapture(
                     requested,
                     prioritization: .speed,
-                    allowsFocusStack: false
+                    allowsFocusStack: false,
+                    lateMetadata: metadataSnapshot
                 ),
                 snapshot: metadataSnapshot,
                 codec: requested.photoCodec
@@ -580,6 +583,7 @@ extension CameraCaptureService {
         prioritization: AVCapturePhotoOutput.QualityPrioritization = .quality,
         allowsFocusStack: Bool = true,
         defersPortraitEffects: Bool = false,
+        lateMetadata: CaptureMetadataSnapshot? = nil,
         onShutterReleased: (@Sendable () -> Void)? = nil
     ) async throws -> CaptureResult {
         let horizonRoll = pendingHorizonPhotoRoll
@@ -604,7 +608,7 @@ extension CameraCaptureService {
                    )
                }
            ) {
-            let stacked = try await performFocusStackCapture(settings, plan: focusPlan)
+            let stacked = try await performFocusStackCapture(settings, plan: focusPlan, lateMetadata: lateMetadata)
             onShutterReleased?()
             return finalizedPhotoResult(stacked, settings: settings, defersPortraitEffects: defersPortraitEffects,
                                         horizonRoll: horizonRoll)
@@ -613,6 +617,7 @@ extension CameraCaptureService {
             settings,
             prioritization: prioritization,
             focusStackPlan: focusPlan,
+            lateMetadata: lateMetadata,
             onShutterReleased: onShutterReleased
         )
         return finalizedPhotoResult(native, settings: settings, defersPortraitEffects: defersPortraitEffects,
@@ -623,6 +628,7 @@ extension CameraCaptureService {
         _ settings: ShotGuideCaptureSettings,
         prioritization: AVCapturePhotoOutput.QualityPrioritization,
         focusStackPlan: FocusStackPlan,
+        lateMetadata: CaptureMetadataSnapshot? = nil,
         onShutterReleased: (@Sendable () -> Void)? = nil
     ) async throws -> CaptureResult {
         let nativeCaptureStarted = ProcessInfo.processInfo.systemUptime
@@ -702,7 +708,8 @@ extension CameraCaptureService {
                     await self?.photoCaptureTimedOut(id: requestID)
                 }
                 photoRequests[requestID] = PhotoRequest(delegate: delegate, continuation: continuation, timeout: timeout,
-                    savesLateDelivery: settings.saveToPhotos || bakesPhotoEffects)
+                    savesLateDelivery: settings.saveToPhotos || bakesPhotoEffects,
+                    lateMetadata: lateMetadata, codec: settings.photoCodec)
                 // PHAPQ01010: count native shutter submissions independently of Photos outputs.
                 CameraDiagnostics.shared.record("photo_native_request_begin", fields: [
                     "request_id": String(photoSettings.uniqueID),
@@ -908,7 +915,8 @@ extension CameraCaptureService {
 
     private func performFocusStackCapture(
         _ settings: ShotGuideCaptureSettings,
-        plan: FocusStackPlan
+        plan: FocusStackPlan,
+        lateMetadata: CaptureMetadataSnapshot?
     ) async throws -> CaptureResult {
         guard let device = currentVideoInput?.device else { throw CaptureError.notConfigured }
         let startedAt = Date()
@@ -926,7 +934,8 @@ extension CameraCaptureService {
                     try await self.performNativePhotoCapture(
                         settings,
                         prioritization: .quality,
-                        focusStackPlan: .nativeSingleFrame
+                        focusStackPlan: .nativeSingleFrame,
+                        lateMetadata: lateMetadata
                     )
                 },
                 setFocus: { position in
