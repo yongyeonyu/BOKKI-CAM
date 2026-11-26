@@ -939,6 +939,10 @@ extension GuideEditorView {
 
     func releaseCameraForAlbum() {
         guard showingRecentCapture, albumCameraRelease != nil else { return }
+#if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+        // MENUSWEEP1126: stopping the camera also ends the sweep, so the album keeps it while a sweep presses buttons.
+        if UISweepRegistry.isRunning { return }
+#endif
         albumCameraRelease?.cancel()
         albumCameraRelease = nil
         camera.stop()

@@ -715,8 +715,11 @@ private final class DeviceSceneAdapter: SceneMonitorDevice {
         get { device.activeMaxExposureDuration.seconds }
         set {
             let format = device.activeFormat
-            let clamped = min(max(newValue, format.minExposureDuration.seconds), format.maxExposureDuration.seconds)
-            device.activeMaxExposureDuration = CMTime(seconds: clamped, preferredTimescale: 1_000_000_000)
+            guard newValue.isFinite else { return }
+            // EXPCLAMP1121: clamped on the CMTime; rounded seconds can pass the format's limit.
+            let requested = CMTime(seconds: newValue, preferredTimescale: 1_000_000_000)
+            device.activeMaxExposureDuration = CMTimeMinimum(
+                CMTimeMaximum(requested, format.minExposureDuration), format.maxExposureDuration)
         }
     }
     var frameDurationSeconds: Double { device.activeVideoMaxFrameDuration.seconds }

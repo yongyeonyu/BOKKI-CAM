@@ -78,8 +78,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State var overlayGridPhotoLoadError: String?
     @State var showingRecentCapture = false
     @State var albumCameraRelease: Task<Void, Never>?
-    @State var showingAdvancedSettings = false
-    @State var showingDualRecordingSettings = false
     @State var controlsExpanded = false
     @State var focusPoint: CGPoint?
     @State var focusClearTask: Task<Void, Never>?
@@ -270,7 +268,6 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .task(id: actionCaptureRequest.id) {
                 guard let request = actionCaptureRequest.id else { return }
                 showingRecentCapture = false
-                showingAdvancedSettings = false
                 showingCreatorSettings = false
                 controlsExpanded = false
                 await camera.captureFromActionIntent(request)

@@ -14,7 +14,7 @@ final class CameraChromeLayoutTests: XCTestCase {
             rideHUDDerivedOutput: .synchronizedHUD, rideHUDMapBackgroundEnabled: true,
             isRideHUDEditing: false, isCustomLayoutEditing: false,
             onToggleRideHUD: {}, onSelectRideHUDStyle: { _ in }, onToggleRideHUDDerivedOutput: {},
-            onSetRideHUDOpacity: { _ in }, onSetRideHUDMapBackgroundEnabled: { _ in },
+            rideHUDOpacity: 1, onSetRideHUDOpacity: { _ in }, onSetRideHUDMapBackgroundEnabled: { _ in },
             creatorPromptPresentation: .overlay, onSelectCreatorPromptPresentation: { _ in },
             prompterAvailable: true, onTogglePrompter: {})
         try await withMountedView(bar.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

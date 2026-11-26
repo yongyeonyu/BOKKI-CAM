@@ -205,7 +205,7 @@ extension CameraCaptureService {
         settings.flashMode = .off
         return try await withCheckedThrowingContinuation { continuation in
             let delegate = CalibrationRAWDelegate { continuation.resume(with: $0) }
-            photoOutput.capturePhoto(with: settings, delegate: delegate)
+            capturePhotoCatching(settings, delegate: delegate)
             // CALIBEND1101: a RAW that never arrives must not leave the Checker waiting forever.
             DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
                 delegate.fail(CaptureError.unsupported("RAW photo did not arrive in 10 s"))
@@ -219,10 +219,22 @@ extension CameraCaptureService {
         settings.flashMode = .off
         return try await withCheckedThrowingContinuation { continuation in
             let delegate = CalibrationRAWDelegate(wantsRAW: false) { continuation.resume(with: $0) }
-            photoOutput.capturePhoto(with: settings, delegate: delegate)
+            capturePhotoCatching(settings, delegate: delegate)
             DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
                 delegate.fail(CaptureError.unsupported("Photo did not arrive in 10 s"))
             }
+        }
+    }
+
+    /// CALIBEXC1126: settings the output rejects raise an Objective-C exception, which Swift cannot catch.
+    private func capturePhotoCatching(_ settings: AVCapturePhotoSettings, delegate: CalibrationRAWDelegate) {
+        var caught: NSError?
+        let output = photoOutput
+        if !SGRunCatchingObjCException({ output.capturePhoto(with: settings, delegate: delegate) }, &caught) {
+            CameraDiagnostics.shared.record("calibration_capture_exception", fields: [
+                "reason": caught?.localizedDescription ?? "unknown"
+            ])
+            delegate.fail(CaptureError.captureFailed(caught?.localizedDescription ?? "capturePhoto"))
         }
     }
 

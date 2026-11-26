@@ -996,7 +996,7 @@ extension GuideEditorView {
 
     @ViewBuilder
     var settingsPanelOverlay: some View {
-        if showingCreatorSettings || showingLUTPicker || showingDualRecordingSettings {
+        if showingCreatorSettings || showingLUTPicker {
             ZStack {
                 Color.black.opacity(0.42)
                     .ignoresSafeArea()
@@ -1013,11 +1013,6 @@ extension GuideEditorView {
                             presentation: Binding(get: { creatorPromptPresentation }, set: setCreatorPromptPresentation),
                             dimming: creatorPromptDimmingBinding,
                             isRecording: camera.isRecording || camera.countdown != nil,
-                            onDone: closeSettingsPanels
-                        )
-                    } else if showingDualRecordingSettings {
-                        DualAspectRecordingSettingsView(
-                            camera: camera,
                             onDone: closeSettingsPanels
                         )
                     } else if showingLUTPicker {
@@ -1052,8 +1047,6 @@ extension GuideEditorView {
                             )
                         }
                     }
-                    // Advanced Settings merged into the main settings panel;
-                    // its dedicated sheet was removed.
                 }
                 .frame(maxWidth: 620, maxHeight: 720)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -1067,9 +1060,7 @@ extension GuideEditorView {
 
     func closeSettingsPanels() {
         showingCreatorSettings = false
-        showingDualRecordingSettings = false
         showingLUTPicker = false
-        showingAdvancedSettings = false
     }
 
     @ViewBuilder

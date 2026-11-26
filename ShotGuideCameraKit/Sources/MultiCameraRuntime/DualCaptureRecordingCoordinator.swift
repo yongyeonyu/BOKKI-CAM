@@ -905,9 +905,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             let frontInput: AVAssetWriterInput
             let frontPixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
             if frontNeedsResize {
-                let input = AVAssetWriterInput(
-                    mediaType: .video,
-                    outputSettings: videoSettings(
+                let input = try writableVideoInput(
+                    frontWriter,
+                    settings: videoSettings(
                         for: frontFormat,
                         frameRate: frontFrameRate,
                         bitRate: bitratePlan.appliedFrontBitsPerSecond,
@@ -927,9 +927,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 )
                 frontInput = input
             } else {
-                frontInput = AVAssetWriterInput(
-                    mediaType: .video,
-                    outputSettings: videoSettings(
+                frontInput = try writableVideoInput(
+                    frontWriter,
+                    settings: videoSettings(
                         for: frontFormat,
                         frameRate: frontFrameRate,
                         bitRate: bitratePlan.appliedFrontBitsPerSecond,
@@ -942,9 +942,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             let backInput: AVAssetWriterInput
             let backPixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
             if backNeedsResize {
-                let input = AVAssetWriterInput(
-                    mediaType: .video,
-                    outputSettings: videoSettings(
+                let input = try writableVideoInput(
+                    backWriter,
+                    settings: videoSettings(
                         for: backFormat,
                         frameRate: backFrameRate,
                         bitRate: bitratePlan.appliedBackBitsPerSecond,
@@ -964,9 +964,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 )
                 backInput = input
             } else {
-                backInput = AVAssetWriterInput(
-                    mediaType: .video,
-                    outputSettings: videoSettings(
+                backInput = try writableVideoInput(
+                    backWriter,
+                    settings: videoSettings(
                         for: backFormat,
                         frameRate: backFrameRate,
                         bitRate: bitratePlan.appliedBackBitsPerSecond,
@@ -1745,9 +1745,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         let input: AVAssetWriterInput
         let adaptor: AVAssetWriterInputPixelBufferAdaptor?
         if needsResize {
-            let scaledInput = AVAssetWriterInput(
-                mediaType: .video,
-                outputSettings: videoSettings(
+            let scaledInput = try writableVideoInput(
+                writer,
+                settings: videoSettings(
                     for: format,
                     frameRate: profile.frameRate,
                     bitRate: profile.videoBitsPerSecond,
@@ -1767,9 +1767,9 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             )
             input = scaledInput
         } else {
-            input = AVAssetWriterInput(
-                mediaType: .video,
-                outputSettings: videoSettings(
+            input = try writableVideoInput(
+                writer,
+                settings: videoSettings(
                     for: format,
                     frameRate: profile.frameRate,
                     bitRate: profile.videoBitsPerSecond,
@@ -1812,6 +1812,16 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
         writer.startSession(atSourceTime: startTime)
         return (writer, input, adaptor, audioInput)
+    }
+
+    /// WRITERKEY1126: `AVAssetWriterInput` raises an Objective-C exception for settings the writer cannot take.
+    private func writableVideoInput(
+        _ writer: AVAssetWriter, settings: [String: Any], sourceFormatHint: CMFormatDescription? = nil
+    ) throws -> AVAssetWriterInput {
+        guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
+            throw captureErrorFactory("The multi-camera video writer cannot use these video settings.")
+        }
+        return AVAssetWriterInput(mediaType: .video, outputSettings: settings, sourceFormatHint: sourceFormatHint)
     }
 
     /// REVMC1116 (#4): the scaled copy is taken from the adaptor's pool (recycled IOSurfaces, no

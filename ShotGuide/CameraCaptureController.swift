@@ -179,6 +179,8 @@ final class CameraCaptureController {
         }
     }
     var isRecordingPaused = false
+    /// PAUSE1126: a second tap before the first change lands asked for the same change again and showed an error.
+    @ObservationIgnored var recordingPauseChangeInFlight = false
     var isQuickTake = false
     /// REMAIN1120 B3: the running camera session was interrupted (a call, another app) and has not resumed.
     var isSessionInterrupted = false

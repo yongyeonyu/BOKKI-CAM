@@ -21,6 +21,7 @@ struct DualPreviewLayoutBar: View {
     let onToggleRideHUD: () -> Void
     let onSelectRideHUDStyle: (RideHUDStyle) -> Void
     let onToggleRideHUDDerivedOutput: () -> Void
+    let rideHUDOpacity: Double
     let onSetRideHUDOpacity: (Double) -> Void
     let onSetRideHUDMapBackgroundEnabled: (Bool) -> Void
     let creatorPromptPresentation: CreatorPromptPresentation
@@ -187,7 +188,7 @@ struct DualPreviewLayoutBar: View {
                         } label: {
                             Label(
                                 "\(Int(opacity * 100))%",
-                                systemImage: abs(opacity - 1) < 0.01 ? "circle.fill" : "circle"
+                                systemImage: abs(opacity - rideHUDOpacity) < 0.01 ? "circle.fill" : "circle"
                             )
                         }
                         .disabled(isRecording || isRideHUDEditing)

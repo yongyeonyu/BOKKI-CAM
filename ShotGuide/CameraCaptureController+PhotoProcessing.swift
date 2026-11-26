@@ -875,9 +875,11 @@ extension CameraCaptureController {
         // RELQA1121: an independent-lens Dual Aspect take records outside `captureService`; pausing it threw
         // "not recording" and showed an error for every tap (also from the Watch remote).
         guard isRecording, !isBusy, !settings.usesMultiCamSession, settings.mode != .timeLapse,
-              !dualAspectIndependentGraphActive else { return }
+              !dualAspectIndependentGraphActive, !recordingPauseChangeInFlight else { return }
+        recordingPauseChangeInFlight = true
         Task { [weak self] in
             guard let self else { return }
+            defer { recordingPauseChangeInFlight = false }
             do {
                 if isRecordingPaused {
                     try await captureService.resumeRecording()

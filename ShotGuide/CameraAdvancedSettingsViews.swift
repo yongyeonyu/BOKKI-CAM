@@ -22,37 +22,6 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-struct DualAspectRecordingSettingsView: View {
-    let camera: CameraCaptureController
-    let onDone: () -> Void
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if !camera.dualAspectLensOptions.isEmpty {
-                    DualAspectLensPickerBar(
-                        configuration: camera.dualAspectPreviewConfiguration.lensConfiguration,
-                        previewConfiguration: camera.dualAspectPreviewConfiguration,
-                        onSelectSourcePolicy: camera.setDualAspectSourcePolicy,
-                        onSetMirror: camera.setDualAspectMirror
-                    )
-                    .disabled(camera.isRecording || camera.isBusy)
-                } else {
-                    Text("Dual Recording Is Unavailable.")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .navigationTitle("Dual Recording")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onDone)
-                }
-            }
-        }
-    }
-}
-
 extension CameraProcessingQuality {
     var title: String {
         switch self {

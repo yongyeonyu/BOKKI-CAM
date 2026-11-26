@@ -595,6 +595,7 @@ extension GuideEditorView {
                         onToggleRideHUD: { setRideHUDEnabled(!camera.settings.rideHUDEnabled) },
                         onSelectRideHUDStyle: setRideHUDStyle,
                         onToggleRideHUDDerivedOutput: toggleRideHUDDerivedOutput,
+                        rideHUDOpacity: rideHUDOpacity,
                         onSetRideHUDOpacity: setRideHUDOpacity,
                         onSetRideHUDMapBackgroundEnabled: setRideHUDMapBackgroundEnabled,
                         creatorPromptPresentation: creatorPromptPresentation,
