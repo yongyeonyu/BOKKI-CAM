@@ -797,8 +797,8 @@ extension CameraCaptureController {
     /// `lut_preview_deferred` diagnostic cannot drift apart.
     private func lutPreviewFramesRequired(for configuration: ShotGuideCaptureSettings) -> Bool {
         VideoModeStabilizationPolicy.lutPreviewFramesRequired(
-            // LIGHTVID1114: the viewfinder draws a Video take's Light effect from frames, like a look.
-            lutRequiresFrames: selectedLUTRequiresPreviewFrames || activeVideoLightEffect(configuration) != nil,
+            // LIGHTVID1114 / LIGHTPREV1127: the viewfinder draws the Light effect from frames, like a look.
+            lutRequiresFrames: selectedLUTRequiresPreviewFrames || viewfinderLightEffect(for: configuration) != nil,
             sharesHighRateMovieData: configuration.sharesHighRateMovieData,
             intent: stabilizationOnHasNoEffect(configuration) ? .off : configuration.effectiveVideoStabilizationIntent,
             recordingPreference: configuration.lookaheadCheckPreference

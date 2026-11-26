@@ -47,6 +47,34 @@ final class PhotoLightEffectTests: XCTestCase {
         XCTAssertEqual(CameraCaptureController.loadPhotoLightEffect(defaults: defaults), changed)
     }
 
+    /// LIGHTPREV1127: the Photo and Portrait viewfinder draws the effect the next still carries.
+    @MainActor
+    func testPhotoViewfinderDrawsTheLightEffectOfTheNextStill() throws {
+        guard !CameraCaptureController.shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else {
+            throw XCTSkip("Run with -ShotGuideUITestNoPreferencePersistence")
+        }
+        let controller = CameraCaptureController()
+        controller.photoCinema = CameraCinemaStack()
+        var light = controller.photoLightEffect
+        light.mode = .glow
+        controller.photoLightEffect = light
+        var settings = ShotGuideCaptureSettings.default
+        settings.mode = .photo
+        XCTAssertNotNil(controller.viewfinderLightEffect(for: settings))
+        XCTAssertTrue(controller.singlePreviewFrameDeliveryRequired(for: settings))
+        settings.mode = .portrait
+        XCTAssertNotNil(controller.viewfinderLightEffect(for: settings))
+        settings.photoCodec = .raw
+        XCTAssertNil(controller.viewfinderLightEffect(for: settings))
+        settings.photoCodec = .heif
+        settings.mode = .multiPhoto
+        XCTAssertNil(controller.viewfinderLightEffect(for: settings))
+        light.mode = .off
+        controller.photoLightEffect = light
+        settings.mode = .photo
+        XCTAssertNil(controller.viewfinderLightEffect(for: settings))
+    }
+
     // MARK: Saved photo
 
     /// Off: the job carries no effect, the processed still has no light fields, and its pixels are the original's.

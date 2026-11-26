@@ -27,6 +27,7 @@
 - Video의 LUT ↔ Action은 함께 켜지지 않는다: Action을 켜면 LUT를 끄고, LUT를 고르면 Action을 끈다. 손떨림 On은 LUT와 공존하고, 실제 보정이 되는 형식에서만 미리보기 LUT가 빠진다(LUTON1108).
 - 영상 LUT는 실시간 그레이딩만 고를 수 있다(VIDLIVE1112). 예외는 그림 효과 8개(Brussels·Florence·Mumbai·Rio·Mexico City·Montreal·Cape Town·New York): 일반 Video에서 원본으로 녹화한 뒤 정지 후 그레이딩한다. Naples는 사진 전용. 실시간 LUT 촬영은 LUT 전 원본을 남기지 않는다.
 - night_glow LUT 이름은 Bangkok.
+- Light 미리보기(11/27, LIGHTPREV1127): Photo·Portrait 뷰파인더도 저장 사진에 넣을 Light(시네마 포함)를 보여 준다. RAW와 Multi Photo는 보여 주지 않는다.
 - Horizon 저장 해상도는 ±15° 크롭 뒤 4:3(1514×2018) 그대로 둔다.
 - Dual Aspect 전면 칸은 기본으로 화면·저장 모두 미러, 칸별 미러를 끄면 그 선택을 유지한다(FRMIR1108).
 - Multi Photo: 망원 없는 기종은 있는 후면 렌즈 2개로 연다(TWOLENS1114). Multi Photo Merge(합성)는 숨겼다(MERGEOFF1120, `MultiPhotoMergeMode.isOffered = false`). 코드는 남아 있어 `true`로 되돌리면 다시 열리지만 제공 기능으로 설명하지 않는다. 합성이 켜졌을 때 Processed + 합성 촬영은 합성본 + 역할별 사진 3장 모두 결과물이다(MPOUT1112).

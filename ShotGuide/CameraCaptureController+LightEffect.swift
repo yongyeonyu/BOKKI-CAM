@@ -17,7 +17,7 @@ struct CameraLightPanelSource: @unchecked Sendable {
 }
 
 /// GLOW1114 / STAR1114 (user): the Light setting for saved photos and its panel in the look picker.
-/// Nothing here touches the live preview while the panel is closed, and nothing runs while recording.
+/// LIGHTPREV1127 (user): the Photo and Portrait viewfinder shows the effect too. The panel does not run while recording.
 extension CameraCaptureController {
     nonisolated static func loadPhotoLightEffect(defaults: UserDefaults = .standard) -> CameraLightEffectSettings {
         CameraLightEffectSettings(defaults: defaults)
@@ -56,6 +56,7 @@ extension CameraCaptureController {
         CameraDiagnostics.shared.record("cinema_effect_changed", fields: value.diagnosticFields.merging(
             ["camera_mode": settings.mode.rawValue]) { current, _ in current })
         renderLightPanelStill()
+        refreshPhotoViewfinderEffect()
         // A Video take with cinema techniques is written from the data output, like a live-graded one.
         if settings.mode == .video {
             if settings.liveLUTRecording != liveLUTRecordingWanted(settings) { applySettings(settings) }
@@ -100,8 +101,20 @@ extension CameraCaptureController {
         return photoLightAndCinemaEffect   // CINEMA1122
     }
 
-    /// LIGHTVID1114: what the viewfinder draws: the effect a Video take started now would record.
-    var viewfinderLightEffect: CameraLightEffect? { activeVideoLightEffect(settings) }
+    /// LIGHTVID1114 / LIGHTPREV1127: what the viewfinder draws: the effect a Photo or Portrait still taken now
+    /// carries, or a Video take started now would record.
+    var viewfinderLightEffect: CameraLightEffect? { viewfinderLightEffect(for: settings) }
+
+    func viewfinderLightEffect(for settings: ShotGuideCaptureSettings) -> CameraLightEffect? {
+        guard settings.mode == .photo || settings.mode == .portrait else { return activeVideoLightEffect(settings) }
+        return settings.photoCodec == .raw ? nil : photoLightAndCinemaEffect
+    }
+
+    private func refreshPhotoViewfinderEffect() {
+        guard settings.mode == .photo || settings.mode == .portrait else { return }
+        if viewfinderLightEffect != nil { Task.detached(priority: .utility) { LiveLightTrailRenderer.warmUp() } }
+        refreshPreviewFrameDeliveryAfterControlChange()   // the viewfinder draws the effect from frames
+    }
 
     /// Clockwise turn from the picture on screen to the take as it is watched (a phone held sideways under a
     /// portrait screen records a landscape take).
@@ -121,6 +134,7 @@ extension CameraCaptureController {
             ])
         }
         renderLightPanelStill()
+        refreshPhotoViewfinderEffect()
         // LIGHTVID1114: a Video take with the effect is written from the data output, like a live-graded one.
         if settings.mode == .video {
             if value.mode != .off { Task.detached(priority: .utility) { LiveLightTrailRenderer.warmUp() } }

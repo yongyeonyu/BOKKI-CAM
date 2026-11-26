@@ -160,7 +160,7 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 
 ## Light 효과 (GLOW1114·STAR1114)
 
-설정은 `camera.photo.light.*` 기본값이라 실행 인자로 바로 켭니다(숫자는 글자로 넘겨도 읽음). 모드는 `off|glow|starlight`.
+Photo·Portrait에서 효과가 켜져 있으면 뷰파인더에도 그립니다(LIGHTPREV1127). 설정은 `camera.photo.light.*` 기본값이라 실행 인자로 바로 켭니다(숫자는 글자로 넘겨도 읽음). 모드는 `off|glow|starlight`.
 
 ```bash
 # Glow 켜고 촬영 프로브 (각도 270 = 아래로)
