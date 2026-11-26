@@ -324,9 +324,15 @@ extension CameraCaptureService {
             // session transaction, so a change in what we bake has to reconfigure.
             // SAVEHW1101: without deferred delivery there is no switch to change, so no rebuild.
             || (configuredBakesPhotoEffects != bakesPhotoEffects && photoOutput.isAutoDeferredPhotoDeliverySupported)
+        CameraDiagnostics.shared.record("photo_shutter_configuration", fields: [
+            "rebuild": String(needsConfiguration), "graph_matches": String(graphMatches), "input_matches": String(inputMatches),
+            "bakes": "\(configuredBakesPhotoEffects)>\(bakesPhotoEffects)",
+            "resolution_changed": String(previousSettings.photoResolution != requested.photoResolution)
+        ])
         if needsConfiguration {
             // SHUTFREE1101: earlier photos may still be processing; a rebuilt graph would cut them off.
             await waitForPhotosInFlight()
+            bakesPhotoEffects = bakesEffects
             // TFIX1026A: `configuredBakesPhotoEffects` is latched by
             // `configureSession`, so it always reflects the committed graph.
             try configureSession(for: requested)
@@ -444,6 +450,36 @@ extension CameraCaptureService {
             metadata: timedMetadata, photoPayload: savedResult.photoPayload,
             savedToPhotos: savedResult.savedToPhotos,
             pendingSave: savedResult.pendingSave)
+    }
+
+    /// PHOTO48FIRST1126: changes deferred delivery ahead of the shutter. Only the photo output's
+    /// switches move; a shutter press that still finds a difference rebuilds the graph as before.
+    func syncPhotoBakesEffects(_ bakes: Bool) async {
+        guard !movieOutput.isRecording, horizonLockRecorder == nil, timeLapseRecorder == nil else { return }
+        await waitForPhotosInFlight()
+        // A shot in progress owns the flag (it decides how that shot is saved); the controller asks again after it.
+        guard lifecycle != .countdown, lifecycle != .capturingPhoto, photoRequests.isEmpty else { return }
+        // Kept even with no session to switch yet: the next session transaction reads it (the app's launch).
+        bakesPhotoEffects = bakes
+        // Re-read after the wait: a shutter, a mode change or a take may have configured the session since.
+        guard isConfigured, currentSettings.mode == .photo || currentSettings.mode == .portrait,
+              session.outputs.contains(photoOutput), photoOutput.isAutoDeferredPhotoDeliverySupported,
+              configuredBakesPhotoEffects != bakes else { return }
+        session.beginConfiguration()
+        configurePhotoQualityPipeline(for: currentSettings)
+        do {
+            try Self.commitCatchingObjCException(session)
+        } catch {
+            CameraDiagnostics.shared.record(error: error, event: "photo_bake_switch_failed")
+            return
+        }
+        configuredBakesPhotoEffects = bakesPhotoEffects
+        CameraDiagnostics.shared.record("photo_bake_switch_applied", fields: [
+            "bakes": String(bakesPhotoEffects), "mode": currentSettings.mode.rawValue,
+            "deferred": String(photoOutput.isAutoDeferredPhotoDeliveryEnabled),
+            "maximum": "\(photoOutput.maxPhotoDimensions.width)x\(photoOutput.maxPhotoDimensions.height)"
+        ])
+        prepareStillPhotoSettings(for: currentSettings)
     }
 
     func capturePhotoWhileRecording(
@@ -750,6 +786,7 @@ extension CameraCaptureService {
         var captureTelemetry: [String: String] = [
             "mode": settings.mode.rawValue,
             "capture_ms": timedMetadata["photoNativeCaptureMilliseconds"] ?? "unavailable",
+            "resolved_width": timedMetadata["photoResolvedWidth"] ?? "unavailable",
             "requested_priority": String(photoSettings.photoQualityPrioritization.rawValue),
             "output_max_priority": String(photoOutput.maxPhotoQualityPrioritization.rawValue),
             "zero_shutter_lag": String(photoOutput.isZeroShutterLagEnabled),
@@ -1429,6 +1466,7 @@ extension CameraCaptureService {
             ) { await CameraHardwareDiscovery.requestAuthorization(for: .audio) }
         }
         recordingAudioPlan = takeAudioPlan
+        bakesPhotoEffects = bakesEffects
         requested = requested.applyingRecordingAudioPlan(takeAudioPlan)
         if takeAudioPlan.silentBecauseMicrophoneUnavailable {
             CameraDiagnostics.shared.record("recording_audio_plan", fields: takeAudioPlan.diagnosticFields

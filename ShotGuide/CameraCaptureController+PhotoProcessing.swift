@@ -1042,6 +1042,8 @@ extension CameraCaptureController {
             defer {
                 if captureTaskCoordinator.finish(if: captureGeneration) {
                     isBusy = false
+                    // PHOTO48FIRST1126: a burst answers for its own frames; put the shutter's answer back.
+                    syncPhotoBakesEffects()
                 }
             }
             do {

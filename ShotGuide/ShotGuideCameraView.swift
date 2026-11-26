@@ -352,6 +352,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .onChange(of: camera.settings.horizonLockMode.isEnabled, initial: true) { _, enabled in
                 camera.levelMonitor.setViewfinderLeveling(enabled)   // BGMIN1101
             }
+            .onChange(of: camera.expectedPhotoBakesEffects, initial: true) { _, _ in
+                camera.syncPhotoBakesEffects()   // PHOTO48FIRST1126
+            }
             .onChange(of: camera.levelMonitorNeeded) { _, _ in
                 if camera.hasActiveCaptureSession { camera.syncLevelMonitor() }   // LITE1103
             }

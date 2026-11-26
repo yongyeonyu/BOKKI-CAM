@@ -1191,6 +1191,36 @@ extension CameraCaptureController {
             && (settings.photoStampDate || settings.photoStampCamera || settings.photoStampPlace))
     }
 
+    /// PHOTO48FIRST1126: what the next shutter press would answer, from the same choices `capture` reads.
+    var expectedPhotoBakesEffects: Bool {
+        guard settings.mode == .photo || settings.mode == .portrait else { return false }
+        let lut = currentLUTSelectionSnapshot(allowsCreativeEffect: settings.photoCodec != .raw).item
+        var portraitEffects = settings.mode == .portrait
+            && settings.photoCodec != .raw && !settings.livePhotoEnabled ? settings.portraitEffects : nil
+        if capability.hardwareApertureStatus.isSupported { portraitEffects?.backgroundBlurEnabled = false }
+        return photoBakesEffects(
+            lut: lut,
+            hasProcessing: activeRegionalLUT?.hasEffect == true
+                || activePhotoLightEffect(codec: settings.photoCodec) != nil,
+            softwareApertureFNumber: activeSoftwareApertureFNumber,
+            portraitRenderingRequired: portraitEffects?.requiresRendering(
+                lighting: settings.portraitLightingEffect,
+                intensity: Double(settings.portraitLightingIntensity)
+            ) == true,
+            settings: settings
+        )
+    }
+
+    /// Puts that answer on the photo output when the choice changes. A switch first made at the shutter
+    /// rebuilt the graph and the 48 MP request that followed came back as 12 MP (iPhone 18 Pro Max).
+    func syncPhotoBakesEffects() {
+        guard !isRecording, recordingStartTask == nil, recordingFinalizeTask == nil else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            await captureService.syncPhotoBakesEffects(expectedPhotoBakesEffects)
+        }
+    }
+
     func captureMetadataSnapshot(
         capturedAt: Date = Date(),
         mediaFields: [String: String] = [:]

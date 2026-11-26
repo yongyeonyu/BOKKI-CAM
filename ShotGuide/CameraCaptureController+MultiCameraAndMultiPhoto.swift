@@ -917,6 +917,7 @@ extension CameraCaptureController {
                     isBusy = false
                     countdown = nil
                     updateVideoRotation()
+                    syncPhotoBakesEffects()
                 }
             }
             /// This shot is still current, or its shutter was already released (so it owns its result).
@@ -985,6 +986,8 @@ extension CameraCaptureController {
                             self.isBusy = false
                             self.countdown = nil
                             self.updateVideoRotation()
+                            // PHOTO48FIRST1126: an effect changed during this shot is applied once it is delivered.
+                            self.syncPhotoBakesEffects()
                             CameraDiagnostics.shared.record("photo_shutter_released_at_exposure", fields: [
                                 "milliseconds": String(Int((ProcessInfo.processInfo.systemUptime - shutterStartedAt) * 1_000))])
                         }
