@@ -8,7 +8,8 @@ final class ProductDiagnosticsTests: XCTestCase {
         private var stored: [(ProductDiagnostics.Level, String, [String: String])] = []
         var logs: [(ProductDiagnostics.Level, String, [String: String])] { lock.withLock { stored } }
         func start(projectToken: String) {}
-        func flush() {}
+        var onFlush: (() -> Void)?
+        func flush() { onFlush?() }
         func log(_ level: ProductDiagnostics.Level, _ body: String, attributes: [String: String]) {
             lock.withLock { stored.append((level, body, attributes)) }
         }
@@ -85,6 +86,23 @@ final class ProductDiagnosticsTests: XCTestCase {
         XCTAssertEqual(sanitized["elapsed_seconds"], "2.5")
     }
 
+    // ERRSEND1126: the recent events carry many fields; none may tell free space or a time counted from boot.
+    func testRecentEventsCarryNoStorageOrBootClock() {
+        let hidden = [
+            "available_storage_bytes": "92160000000", "remaining_bytes": "10", "last_pts_seconds": "683936.8",
+            "launch_uptime": "683106.1", "first_pts_ns": "1", "recordingVideoStartPTS": "5",
+            "capture_timestamp": "1", "epoch_seconds": "9", "motion_host_seconds": "4",
+            "front_first_seconds": "613804.5"
+        ]
+        let kept = ["attempts": "2", "elapsed_seconds": "2.5", "timeout_seconds": "30",
+                    "available_memory_bytes": "3322361752", "ghosts": "0", "commit_milliseconds": "5000"]
+        let sanitized = ProductDiagnosticsRedactor.sanitizedAttributes(hidden.merging(kept) { a, _ in a })
+        XCTAssertEqual(sanitized, kept)
+        let text = ProductDiagnosticsRecentEvents.text(
+            [.init(time: 0, event: "step", fields: hidden)], now: 1)
+        XCTAssertEqual(text, "-1.0s step")
+    }
+
     func testRateLimitPerEvent() {
         let limiter = ProductDiagnosticsRateLimiter()
         XCTAssertTrue(limiter.admit("a_failed", now: 0))
@@ -93,6 +111,69 @@ final class ProductDiagnosticsTests: XCTestCase {
         var admitted = 1
         for second in 1...100 where limiter.admit("a_failed", now: Double(second) * 3) { admitted += 1 }
         XCTAssertEqual(admitted, ProductDiagnosticsRateLimiter.maximumPerEvent)
+    }
+
+    // ERRSEND1126: the camera stopping is sent like an error.
+    func testAnInterruptedCameraCarriesTheRecentEventsAndIsFlushed() {
+        let flushed = expectation(description: "flush")
+        flushed.assertForOverFulfill = false
+        let sink = RecordingSink()
+        sink.onFlush = { flushed.fulfill() }
+        ProductDiagnostics.errorFlushDelay = 0
+        ProductDiagnostics.startForTests(sink: sink)
+        ProductDiagnostics.report(event: "errsend_before", fields: ["mode": "photo"], isError: false)
+        ProductDiagnostics.report(event: "capture_session_interrupted", fields: ["reason": "3"], isError: false)
+        wait(for: [flushed], timeout: 5)
+        ProductDiagnostics.drainForTests()
+        let sent = sink.logs.first { $0.1 == "capture_session_interrupted" }
+        XCTAssertEqual(sent?.0, .warn)
+        XCTAssertEqual(sent?.2["reason"], "3")
+        XCTAssertTrue(sent?.2["recent_log"]?.contains("errsend_before mode=photo") == true)
+        XCTAssertTrue(ProductDiagnostics.isUrgent(event: "recording_ended_by_system", level: .warn))
+        XCTAssertFalse(ProductDiagnostics.isUrgent(event: "video_frames_dropped", level: .warn))
+    }
+
+    // ERRSEND1126: an error takes what led to it and leaves at once; an ordinary warning does neither.
+    func testAnErrorCarriesTheRecentEventsAndIsFlushed() {
+        let flushed = expectation(description: "flush")
+        flushed.assertForOverFulfill = false
+        let sink = RecordingSink()
+        sink.onFlush = { flushed.fulfill() }
+        ProductDiagnostics.errorFlushDelay = 0
+        ProductDiagnostics.startForTests(sink: sink)
+        ProductDiagnostics.report(event: "errsend_step", fields: [
+            "mode": "photo", "app_version": "1", "title": "My trip", "cue": "hello world", "output": "대본"
+        ], isError: false)
+        ProductDiagnostics.report(event: "errsend_session_timeout", fields: [:], isError: false)
+        ProductDiagnostics.report(event: "errsend_save", fields: ["support_code": "6A988A3A", "recent_log": "x y"],
+                                  isError: true)
+        wait(for: [flushed], timeout: 5)
+        ProductDiagnostics.drainForTests()
+        let mine = sink.logs.filter { $0.1.hasPrefix("errsend") }
+        XCTAssertEqual(mine.map(\.1), ["errsend_session_timeout", "errsend_save"])
+        XCTAssertNil(mine[0].2["recent_log"])
+        XCTAssertEqual(mine[1].2["support_code"], "6A988A3A")
+        let log = mine[1].2["recent_log"] ?? ""
+        XCTAssertTrue(log.contains("errsend_step cue=<text> mode=photo output=<text>"), log)
+        XCTAssertTrue(log.contains("errsend_session_timeout"), log)
+        XCTAssertFalse(log.contains("errsend_save"), log)
+        for hidden in ["trip", "hello", "대본", "x y", "app_version"] { XCTAssertFalse(log.contains(hidden), hidden) }
+    }
+
+    func testTheRecentLogKeepsItsNewestLinesAndSurvivesTheLastRedaction() {
+        let recent = ProductDiagnosticsRecentEvents()
+        for index in 0..<200 {
+            recent.append(.init(time: Double(index), event: "step_\(index)",
+                                fields: ["detail": String(repeating: "a", count: 150)]))
+        }
+        XCTAssertEqual(recent.snapshot().count, ProductDiagnosticsRecentEvents.capacity)
+        let text = ProductDiagnosticsRecentEvents.text(recent.snapshot(), now: 200)
+        XCTAssertLessThanOrEqual(text.count, ProductDiagnosticsRecentEvents.maximumLength)
+        XCTAssertTrue(text.hasSuffix(String(repeating: "a", count: 150)))
+        XCTAssertTrue(text.contains("-1.0s step_199"))
+        XCTAssertFalse(text.contains("step_140 "))
+        let sent = ProductDiagnosticsRedactor.sanitizedAttributes(["recent_log": text])["recent_log"]
+        XCTAssertEqual(sent, text)
     }
 
     func testTokenMustBeSet() {

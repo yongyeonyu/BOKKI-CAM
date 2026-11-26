@@ -8,7 +8,7 @@
 	<array/>
 	<key>NSPrivacyCollectedDataTypes</key>
 	<!-- POSTHOG1116 (owner decision 11/16, replaces LISTURL1116): when an error occurs, error information (camera/session
-	     settings, error codes) is sent automatically to PostHog (US) to fix the problem. No videos, photos, file names or
+	     settings, error codes, the support code and recent diagnostic events) is sent automatically to PostHog (US) to fix the problem. No videos, photos, file names or
 	     personal data; not linked to the user, no tracking. Crashes arrive from MetricKit as type/code/signal only. -->
 	<array>
 		<dict>

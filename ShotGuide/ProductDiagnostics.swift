@@ -7,6 +7,9 @@ import PostHog
 /// POSTHOG1116 (owner decision 2026-11-16, same policy as BOKKI Encoder): when something goes wrong, the
 /// problem is sent to PostHog Logs (US) so it can be fixed. Only warnings and errors leave the device.
 ///
+/// ERRSEND1126 (owner decision 2026-11-26): an error, a lost take and an interrupted camera are sent at once,
+/// with the diagnostic events that led to them (`recent_log`).
+///
 /// Privacy rules, enforced here rather than at each call site:
 /// - No usage events, no screen or app-lifecycle events, no session replay, no person profiles.
 /// - A log carries the event name, device model, app/OS versions, capture settings (mode, codec,
@@ -35,6 +38,14 @@ enum ProductDiagnostics {
     /// Where logs go. Tests swap in a recorder; the app uses PostHog.
     nonisolated(unsafe) static var sink: ProductDiagnosticsSink = PostHogDiagnosticsSink()
     private static let limiter = ProductDiagnosticsRateLimiter()
+    private static let recent = ProductDiagnosticsRecentEvents()
+    /// ERRSEND1126: an error waits this long (so errors that come together leave together), and two error
+    /// flushes are this far apart (a flush while one is in flight delivered a batch twice).
+    nonisolated(unsafe) static var errorFlushDelay: TimeInterval = 1
+    static let errorFlushSpacing: TimeInterval = 5
+    // Only touched on `workQueue`.
+    nonisolated(unsafe) private static var errorFlushPending = false
+    nonisolated(unsafe) private static var lastErrorFlush = -TimeInterval.infinity
     nonisolated(unsafe) private static var started = false
     private static let crashReporter = ProductDiagnosticsCrashReporter()
     /// E8: redaction and the SDK's file writes run here, never on the caller (the video data queue
@@ -60,6 +71,18 @@ enum ProductDiagnostics {
         workQueue.async { sink.flush() }
     }
 
+    private static func scheduleErrorFlush() {
+        guard !errorFlushPending else { return }
+        errorFlushPending = true
+        let now = ProcessInfo.processInfo.systemUptime
+        let delay = max(errorFlushDelay, lastErrorFlush + errorFlushSpacing - now)
+        workQueue.asyncAfter(deadline: .now() + delay) {
+            errorFlushPending = false
+            lastErrorFlush = ProcessInfo.processInfo.systemUptime
+            sink.flush()
+        }
+    }
+
     #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
     /// PAIDQA1120: `-ShotGuideDebugDiagnosticsSelfTest <tag>` sends one warning and one error through the
     /// same path as a real problem, so delivery can be checked in PostHog Logs (`selftest_tag`).
@@ -71,10 +94,10 @@ enum ProductDiagnostics {
             CameraDiagnostics.shared.record("diagnostics_selftest_timeout", fields: [
                 "selftest_tag": tag, "sample_file_name": "IMG_0001.MOV", "reason": "saved to /private/var/mobile/a/b.mov"
             ])
+            // The error sends itself (ERRSEND1126).
             CameraDiagnostics.shared.record(
                 error: NSError(domain: "BOKKISelfTest", code: 1120),
                 event: "diagnostics_selftest", fields: ["selftest_tag": tag])
-            flush()   // once: a second flush while the first is in flight delivered the batch twice
         }
     }
     #endif
@@ -127,17 +150,38 @@ enum ProductDiagnostics {
         "stabilization_degraded": .warn
     ]
 
+    /// ERRSEND1126: warnings the user sees as the camera stopping; sent like an error, as are `lossEvents`.
+    static let interruptionEvents: Set<String> = [
+        "capture_session_interrupted", "multi_photo_service_capture_session_interrupted"
+    ]
+
+    static func isUrgent(event: String, level: Level) -> Bool {
+        level != .warn || interruptionEvents.contains(event) || lossEvents[event] != nil
+    }
+
     /// Called by `CameraDiagnostics.record` for every event; sends the problem ones.
     static func report(event: String, fields: [String: String], isError: Bool) {
         // Cheap checks stay on the caller so the 2 s / 20 limits count at report time, in call order.
-        guard started, let level = level(forEvent: event, isError: isError),
-              !isBackgroundInterruption(event: event, fields: fields),
-              limiter.admit(event, now: ProcessInfo.processInfo.systemUptime) else { return }
+        guard started else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let level = level(forEvent: event, isError: isError)
+        // The history is taken before this event joins it.
+        let urgent = level.map { isUrgent(event: event, level: $0) } ?? false
+        let history = urgent ? recent.snapshot() : nil
+        recent.append(.init(time: now, event: event, fields: fields))
+        guard let level, !isBackgroundInterruption(event: event, fields: fields),
+              limiter.admit(event, now: now) else { return }
         let sink = sink
         workQueue.async {
             var attributes = ProductDiagnosticsRedactor.sanitizedAttributes(fields)
             attributes["event"] = event
+            attributes[ProductDiagnosticsRecentEvents.attributeKey] = nil
+            if let history, !history.isEmpty {
+                attributes[ProductDiagnosticsRecentEvents.attributeKey] =
+                    ProductDiagnosticsRecentEvents.text(history, now: now)
+            }
             sink.log(level, event, attributes: attributes)
+            if urgent { scheduleErrorFlush() }
         }
     }
 
@@ -156,13 +200,19 @@ enum ProductDiagnostics {
     #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
     /// Tests only: route logs to `sink` as if the SDK had started.
     static func startForTests(sink: ProductDiagnosticsSink) {
-        self.sink = sink
+        workQueue.sync {
+            self.sink = sink
+            errorFlushPending = false
+            lastErrorFlush = -.infinity
+        }
         limiter.reset()
+        recent.reset()
         started = true
     }
 
     static func stopForTests() {
         started = false
+        errorFlushDelay = 1
         sink = PostHogDiagnosticsSink()
     }
     #endif
@@ -194,8 +244,22 @@ enum ProductDiagnosticsRedactor {
         // RELREVIEW1123: the DiskSpace reason E174.1 forbids sending free space off the device.
         "free_bytes",
         // RELREVIEW1124: a time counted from boot is SystemBootTime (35F9.1) data; only elapsed times may leave the device.
-        "log_host_seconds"
+        "log_host_seconds",
+        // ERRSEND1126: free or needed space under its other names.
+        "storage_bytes", "remaining_bytes"
     ]
+
+    /// ERRSEND1126 (35F9.1): words of a key whose value is a clock reading counted from boot.
+    private static let clockWords: Set<String> = ["pts", "uptime", "timestamp", "timestamps", "epoch", "host", "ns"]
+    private static let wordPattern = try! NSRegularExpression(pattern: "[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+
+    /// A boot clock can also hide under a plain `…_seconds` key; no duration the app logs is over an hour.
+    static func isClockReading(_ key: String, _ value: String) -> Bool {
+        let words = wordPattern.matches(in: key, range: NSRange(key.startIndex..., in: key))
+            .compactMap { Range($0.range, in: key).map { key[$0].lowercased() } }
+        if !clockWords.isDisjoint(with: words) { return true }
+        return words.contains("seconds") && (Double(value).map { $0 > 3_600 } ?? false)
+    }
 
     /// Safe keys that contain a blocked fragment.
     private static let allowedKeys: Set<String> = [
@@ -217,11 +281,15 @@ enum ProductDiagnosticsRedactor {
         ]
     }()
 
-    static func redact(_ text: String) -> String {
-        let redacted = patterns.reduce(text) { partial, entry in
+    private static func redactPatterns(_ text: String) -> String {
+        patterns.reduce(text) { partial, entry in
             let range = NSRange(partial.startIndex..., in: partial)
             return entry.0.stringByReplacingMatches(in: partial, range: range, withTemplate: entry.1)
         }
+    }
+
+    static func redact(_ text: String) -> String {
+        let redacted = redactPatterns(text)
         return redacted.count > maximumValueLength ? String(redacted.prefix(maximumValueLength)) + "…" : redacted
     }
 
@@ -246,11 +314,66 @@ enum ProductDiagnosticsRedactor {
     /// `convergence_timeout` or a code stays.
     static func sanitizedAttributes(_ fields: [String: String]) -> [String: String] {
         fields.reduce(into: [:]) { result, entry in
-            guard !isBlockedKey(entry.key) else { return }
+            guard !isBlockedKey(entry.key), !isClockReading(entry.key, entry.value) else { return }
+            // ERRSEND1126: built line by line under the same rules; only its own length limit applies.
+            if entry.key == ProductDiagnosticsRecentEvents.attributeKey {
+                result[entry.key] = String(redactPatterns(entry.value).suffix(ProductDiagnosticsRecentEvents.maximumLength))
+                return
+            }
             let isSentence = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
                 .contains(where: \.isWhitespace)
             result[entry.key] = isErrorTextKey(entry.key) && isSentence ? redactedText : redact(entry.value)
         }
+    }
+}
+
+/// ERRSEND1126: the last diagnostic events, kept in memory and sent only with an error, as one line each:
+/// seconds before the error, event name, then `key=value`. A value that is not a short code or number
+/// (it has a space or a non-ASCII character) is replaced, so no typed text or file name goes along.
+final class ProductDiagnosticsRecentEvents: @unchecked Sendable {
+    struct Entry: Sendable {
+        let time: TimeInterval
+        let event: String
+        let fields: [String: String]
+    }
+
+    static let attributeKey = "recent_log"
+    static let capacity = 60
+    static let maximumLength = 8_000
+    /// Already on the record itself.
+    private static let repeatedKeys: Set<String> = ["app_version", "build_number", "device_model", "diagnostic_schema"]
+
+    private let lock = NSLock()
+    private var entries: [Entry] = []
+
+    func reset() { lock.withLock { entries.removeAll() } }
+
+    func append(_ entry: Entry) {
+        lock.withLock {
+            entries.append(entry)
+            if entries.count > Self.capacity { entries.removeFirst(entries.count - Self.capacity) }
+        }
+    }
+
+    func snapshot() -> [Entry] { lock.withLock { entries } }
+
+    /// Oldest first; when it is too long the oldest lines go.
+    static func text(_ entries: [Entry], now: TimeInterval) -> String {
+        var lines: [String] = []
+        var length = 0
+        for entry in entries.reversed() {
+            let fields = ProductDiagnosticsRedactor.sanitizedAttributes(
+                entry.fields.filter { !repeatedKeys.contains($0.key) && $0.key != attributeKey })
+            let pairs = fields.sorted { $0.key < $1.key }.map { key, value in
+                let isCode = value.allSatisfy { $0.isASCII && !$0.isWhitespace }
+                return "\(key)=\(isCode ? value : ProductDiagnosticsRedactor.redactedText)"
+            }
+            let line = ([String(format: "-%.1fs", max(0, now - entry.time)), entry.event] + pairs).joined(separator: " ")
+            length += line.count + 1
+            if length > maximumLength { break }
+            lines.append(line)
+        }
+        return lines.reversed().joined(separator: "\n")
     }
 }
 

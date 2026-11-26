@@ -228,12 +228,14 @@ extension CameraCaptureController {
 
     func publishError(_ error: Error) {
         let description = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        let diagnosticID = String(CameraDiagnostics.shared.sessionIdentifier.prefix(8))
         CameraDiagnostics.shared.record(error: error, event: "camera_error_presented", fields: [
             "mode": settings.mode.rawValue,
             "position": settings.position.rawValue,
-            "access_state": String(describing: accessState)
+            "access_state": String(describing: accessState),
+            // ERRSEND1126: the code the alert shows, so a reported screen can be found in the logs.
+            "support_code": diagnosticID
         ])
-        let diagnosticID = String(CameraDiagnostics.shared.sessionIdentifier.prefix(8))
         lastError = "\(description)\nSupport code: \(diagnosticID)"
     }
 
