@@ -27,6 +27,8 @@
 - Video의 LUT ↔ Action은 함께 켜지지 않는다: Action을 켜면 LUT를 끄고, LUT를 고르면 Action을 끈다. 손떨림 On은 LUT와 공존하고, 실제 보정이 되는 형식에서만 미리보기 LUT가 빠진다(LUTON1108).
 - 영상 LUT는 실시간 그레이딩만 고를 수 있다(VIDLIVE1112). 예외는 그림 효과 8개(Brussels·Florence·Mumbai·Rio·Mexico City·Montreal·Cape Town·New York): 일반 Video에서 원본으로 녹화한 뒤 정지 후 그레이딩한다. Naples는 사진 전용. 실시간 LUT 촬영은 LUT 전 원본을 남기지 않는다.
 - night_glow LUT 이름은 Bangkok.
+- LUT 이름(11/26): Otaru·Nice·Naples·Tromso를 확정한다. 이름은 BOKKI Filter와 같게 유지한다(11/26 두 앱의 id·이름 53개 일치).
+- Light 효과 순서(11/26): 인물 사진은 효과 뒤에 배경 흐림을 적용하는 지금 순서를 유지한다.
 - Light 미리보기(11/27, LIGHTPREV1127): Photo·Portrait 뷰파인더도 저장 사진에 넣을 Light(시네마 포함)를 보여 준다. RAW와 Multi Photo는 보여 주지 않는다.
 - Horizon 저장 해상도는 ±15° 크롭 뒤 4:3(1514×2018) 그대로 둔다.
 - Dual Aspect 전면 칸은 기본으로 화면·저장 모두 미러, 칸별 미러를 끄면 그 선택을 유지한다(FRMIR1108).

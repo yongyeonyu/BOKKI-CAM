@@ -8,13 +8,15 @@
 - 소스 줄 번호는 파일 분리로 바뀌었으니 함수·타입 이름으로 찾습니다. 옛 `파일:줄` 근거는 `git show <커밋>:<파일>`: `git log -- test.md`로 이력을 보고, 핵심은 `357e420`(옛 backlog.md+test.md), `1903d9a`(11/2 이전), `5a5ab11`(11/12까지), `26a3176`(11/12~17 측정 기록), `e3ea6e4`(11/16에 지운 리뷰·점검·결정 문서). 정해진 제품 결정은 `docs/shotguide-session-protocol.md`, 기종별 규칙은 `docs/device-feature-table.md`.
 - 줄임말: `dv`=`docs/development-validation.md`, `ver/`=`docs/verification/`. 실기기 실행은 `/tmp/bokki-device-<UDID>.lock`(mkdir) 잠금, 임시 파일은 `/Volumes/BOKKICamWork/tmp/<요청ID>/`(서명 빌드는 이미지 마운트 필요: `/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/BOKKICamWork.sparseimage`).
 
-## 1. 현재 상태 (2026-11-26)
+## 1. 현재 상태 (2026-11-27)
 
 - main: `7fa6642` NEXT1126(복구 세션 한정·저장 형식 고정·경고창 하나·P3, `origin/main`에 push됨), `c7e1484` ERRSEND1126(에러 즉시 전송, `origin/main`에 push됨), `8c65c7f` RELFIX1125(남은 P2 7건), `e4d8d9b` DOCUPD1125(test.md 1·2절), `70e334f` PRVBLACK1125(실패한 시작 뒤 뷰파인더 연결), `e591078` PRVBLACK1125(첫 연결 전 녹화 뒤 재연결), `66d2264` PROVIDSTOR1124(iOS 27 ProRes와 Pro Video Storage), `64caca2`·`70967a9`·`d83726d` RELREVIEW1124 후속(파킹 잡 원본 저장 재시도, Horizon Lock 프리페치 입양, 메뉴 스윕 후면 시작), `831d8a1` IMPL1124(11/24 결정 6건).
 - TestFlight: 1.0.3 **빌드 151**(`7fa6642` 기준, 150 이후 NEXT1126 포함) 11/26 업로드, Delivery `522e5b0e-2f2a-471e-adad-a9b2d9f3dd61`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/validation/TF151/verification.json`). 테스터 화면 노출과 151 설치본의 기기 실행은 미확인. 1.0.3 심사에 연결된 빌드는 149(바꾸지 않음).
 - 기기: 11/25 [11](iOS 27.2.1)·[18](iOS 27.3) 모두 `devicectl` 연결됨(`available (paired)`).
 - 단위 테스트(기기 전체, `Scripts/run_device_unit_tests.sh <UDID>`): [11] 11/26 NEXT1126(`7fa6642`와 같은 코드) 전체 983개 실행, 건너뜀 41, 실패 1 `RideHUDLayoutTests.testHUDSPD1003LiveMapFollowsPositionAtEverySpeedWithNorthFixed`(-1.4917, 기대 -1.4327±0.05), 그 클래스만 다시 38/0(`build/validation/NEXT1126-unit11c/`·`-unit11d/`). 같은 날 `d85b2a3` 전체 980개 실행에서는 9개 실패(지도 스냅샷 `foregroundMapPrecomputeRequired`·오디오 세션·계속 작업·HUD 지도, 다음 실행에서 통과, 원인 미확인; `NEXT1126-unit11/`). [18] 11/25 `e4d8d9b` 기준 전체 975개 실패 0(`build/validation/UNIT18-HEAD-20261125/unit.log`), RELFIX1125 전체 실행은 976개 중 테스트 id 오타 1건 실패 후 해당 클래스 10/0.
 - 호스트(11/23): ShotGuideCameraKit 실패 0, CameraLUTKit 297/0(건너뜀 22)+3/0, CameraContracts 156/0+42, CameraOverlayKit 19/0+47. CameraQualityKit 164/0(건너뜀 5). RELREVIEW1123 2차 수정 뒤 ShotGuideCameraKit·CameraQualityKit 실패 0, 앱 Debug 빌드 성공(기기 설치·실행 안 함).
+- B151·FIX1126(11/26, FIX1126은 `06062d7`): 151 코드(`673f57a`) [11] 전체 983개 실행, 건너뜀 41, 실패 0(`build/validation/B151-unit11/`). 같은 코드 [18]은 983개 중 28개 실패, 그 28개 재실행도 모두 실패(카메라 중단 사유 1=앱이 백그라운드, 시작 때 기기 잠김 오류; 화면이 꺼졌거나 다른 앱이 앞에 있던 것으로 추정, 이후 다른 앱 사용 중이라 중단; `B151-unit18/`·`B151-unit18b/`). FIX1126 수정: HUD 투명도 메뉴 체크 표시, 일시정지 연타 오류, 보정 촬영 2곳 ObjC 예외 보호(`calibration_capture_exception`), Multi Camera 녹화기 영상 입력 6곳 `canApply`, `CaptureEngine` 노출 상한 `CMTime` clamp, 켜는 곳 없던 Dual Recording 설정 화면 제거, 메뉴 스윕 중에는 앨범이 카메라를 놓지 않음(최근 항목이 영상이면 첫 시나리오 뒤 스윕이 끊기던 것). FIX1126 확인: [11] 전체 983/건너뜀 41/실패 0(`FIX1126-unit11/`), [11] 메뉴 스윕 17개 시나리오·컨트롤 552개·가려짐 0·무반응 0(`MENUSWEEP1121/20261126T210656/`), [11] Video·Multi Camera·Dual Aspect·Creator 3초 녹화와 사진 2장 `completed`, 모드 전환 40회 `session_churn_stress_finished`(`IP11NIGHT1101/FIX1126-ip11*`), [11] 결제 4상태 화면(`FIX1126-access/`, 만료 상태는 카메라가 시작되지 않음), ShotGuideCameraKit 호스트 실패 0과 서명 없는 Release generic iOS 빌드 성공(`FIX1126-host/`).
+- FIX1126 [18](11/26): 전체 983개, 건너뜀 36, 실패 0(`build/validation/FIX1126-unit18/`). 프로브(`IP11NIGHT1101/FIX1126*-ip18/`): 시네마 neoNoir 4K30 평균 17.9 ms·그리지 못한 프레임 0·HEVC 2160×2880 저장, Multi Photo 2장 `completed`, ProRes 422+HDR 4K30은 `apcn` 2160×2880 저장되지만 파일 태그가 Rec.709(요청·활성 표시는 HDR인데 고른 포맷의 색공간이 sRGB뿐). [18] 메뉴 스윕 17개 시나리오·컨트롤 544개·가려짐 0·변화 없음 3(`MENUSWEEP1121/20261126T222916/`; 1x 줌 2건과 "Go to First Line"은 이미 현재값, 결함 아님). 48 MP 문제는 3-0.
 - 밤샘 결과(NIGHT1123): `build/validation/NIGHT1123/`, `build/validation/IP11NIGHT1101/NIGHT1123-*.results.jsonl`, 메뉴 스윕 `build/validation/MENUSWEEP1121/2026112*`.
 - UI 테스트(`ShotGuideUITests`)는 안 돌림(DEVCTL1030). PostHog: Debug 수신 확인(ERRSEND1126 시험 에러가 두 iPhone에서 약 1분 안에 도착), Release(`production`) 수신 미확인.
 - ERRSEND1126(11/26, `c7e1484`, 빌드 150부터 포함): 에러·유실·카메라 중단은 약 1초 뒤 바로 전송하고(5초 간격 제한), 직전 진단 기록 `recent_log`(최대 60줄·8000자)와 에러 화면의 `support_code`를 함께 보낸다. 백그라운드 사유(reason 1) 중단은 보내지 않음. 저장 공간·부팅 기준 시각 값은 뺌. About·`docs/app-support-privacy.md`·`PrivacyInfo.xcprivacy` 문구 갱신. [18] `ProductDiagnosticsTests` 11/0(`build/validation/ERRSEND1126-3/`), 두 iPhone에서 `-ShotGuideDebugDiagnosticsSelfTest <tag>` 수신과 `recent_log`에 저장 공간·시각 값이 없음을 확인.
@@ -36,11 +38,11 @@
 ```text
 BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다음 루트 test.md를 읽어라. 필요한 주제 문서는 docs/README.md 목록에서 고른다.
 
-현재 상태(2026-11-26): main은 NEXT1126(7fa6642)까지 origin/main에 push됨. TestFlight 최신은 빌드 151(7fa6642, NEXT1126까지 포함), 심사에 연결된 빌드는 149. 심사 빌드는 151을 기기 확인한 뒤 교체하기로 함(교체는 내가 말할 때). 마지막 테스트: [11] NEXT1126 전체 983개 중 건너뜀 41·실패 1(지도 테스트, 클래스 재실행 38/0, 11/26), [18]은 RELFIX1125 전체에서 테스트 오타 1건 실패 후 해당 클래스 10/0(11/25). RELFIX1125는 11/26 대부분 기기 확인, 남은 것은 3-0. PRVBLACK1125·PROVIDSTOR1124는 [11][18] 프로브 확인(3-0·4-0 해당 줄).
+현재 상태(2026-11-27): main은 FIX1126 `06062d7`·PHOTO48FIRST1126 `4c8dae0`·LIGHTPREV1127 `5f4ef4d`와 문서 커밋까지 origin/main에 push됨(11/27, 빌드 151에는 없음). TestFlight 최신은 빌드 151(7fa6642, NEXT1126까지 포함), 심사에 연결된 빌드는 149. 심사 빌드는 151을 기기 확인한 뒤 교체하기로 함(교체는 내가 말할 때; 11/26 [11]·[18] 단위 테스트 통과, [18] 메뉴 스윕 통과, [18] 48 MP 첫 장 12 MP는 수정·[18] 확인(PHOTO48FIRST1126, 3-0)). FIX1126·PHOTO48FIRST1126·LIGHTPREV1127은 새 빌드가 필요(1절, 3-0). 마지막 테스트: [18] 11/27 전체 984개 건너뜀 36·실패 0(LIGHTPREV1127-unit18, 그 전 실행의 지도 테스트 12개 실패는 재실행에서 통과), [11] 11/27 전체 984개 건너뜀 42·실패 1(`testHUDSPD1003LiveMapFollowsPositionAtEverySpeedWithNorthFixed` 지도 축척 0.05 허용 초과, `LIGHTPREV1127-unit11`), 그 테스트만 재실행 통과(`LIGHTPREV1127-unit11-map`). RELFIX1125는 11/26 대부분 기기 확인, 남은 것은 3-0. PRVBLACK1125·PROVIDSTOR1124는 [11][18] 프로브 확인(3-0·4-0 해당 줄).
 
 먼저 할 것: 아래 우선순위.
 
-우선순위: test.md 2-1 액션 아이템 표 순서. 사용자 손 작업([손], A1–A3, 11/26 현재 ASC 상품 등록·계약·세금·은행 모두 아직)은 대신하지 말고 상태만 묻는다. 코드·기기 작업은 2-1 표 순서로. 5절 결정 대기는 내가 정할 때까지 구현하지 않는다.
+우선순위: (1) PHOTO48FIRST1126 남은 확인(3-0) (2) test.md 2-1 액션 아이템 표 순서. 사용자 손 작업([손], A1–A3, 11/26 현재 ASC 상품 등록·계약·세금·은행 모두 아직)은 대신하지 말고 상태만 묻는다. 코드·기기 작업은 2-1 표 순서로. 5절 결정 대기는 내가 정할 때까지 구현하지 않는다.
 
 지킬 것: UIMIN1017A(요청 없이 메뉴·설정·컨트롤 추가 금지, 중복 UI 금지, 필요해 보이면 보고에서 제안), 앱 UI 문구는 영어만, LUT 이름은 도시(중국 도시 제외), 커밋·push·브랜치·TestFlight는 내가 요청할 때만, 실기기는 xcrun devicectl로 직접 실행(DEVCTL1030)하고 잠금 /tmp/bokki-device-<UDID>.lock은 mkdir로 잡고 남의 잠금은 지우지 않는다, 시험 전 기기에 남은 ShotGuide 프로세스를 정리한다(두 프로세스가 겹치면 메모리 측정이 무효), 임시 파일은 /Volumes/BOKKICamWork/tmp/<요청ID>/ 아래에 만들고 끝나면 그 폴더만 지운다, build/install만으로 실기기 기능을 통과시키지 않는다, 필터 엔진(Packages/CameraLUTKit) 공개 API를 바꾸면 BOKKI Filter 빌드도 확인한다.
 
@@ -60,8 +62,8 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 | A7 | 결제 기기 확인: 시계 늦은 기기·구매 제한 기기·StoreKit 샌드박스 0원 체험 구매·복원·재설치, 만료 뒤 촬영 거절 | [11][손] | 3-0 |
 | A8 | Multi Camera: 늦은 시작 복구(멈춤 재현 방법 필요), Speaker·Split 프롬프터 후 레이아웃 유지, 4초 시작 제한 | [11][18] | 3-0 |
 | A9 | 저장 경로 기기 확인: writer 실패 부분 저장, 처리 포기 원본 게시, 은퇴 표식, Horizon 켠 사진·Multi Photo 메모리 | [11] | 3-0 |
-| A10 | [18] 돌아오면: 시네마 4K 테이크 눈 확인, 24·48 MP 시네마 사진, ProRes+HDR 메타데이터, 음성 따라가기 실제 목소리, [18] 메뉴 스윕·단위 테스트 | [18] | 3-0, 4 |
-| A13 | BOKKI Filter 후속: 옛 LUT id(`Shared/base-looks.json`, `VideoPreviewTests.swift`), 엔진 추가분 빌드 확인 | Filter 채팅 | 3-0, 3-1 |
+| A10 | [18]: PHOTO48FIRST1126·LIGHTPREV1127 남은 확인(3-0), ProRes+HDR 처리, 시네마 4K 테이크 눈 확인, 24·48 MP 시네마 사진, 음성 따라가기 실제 목소리 | [18] | 3-0, 4 |
+| A13 | BOKKI Filter 후속: 옛 LUT id(`BOKKIFilterTests/VideoPreviewTests.swift` 11행), 엔진 추가분 빌드 확인 | Filter 채팅 | 3-0, 3-1 |
 | A14 | 5절 결정 대기 항목(11/24에 인터벌 안내·Release 설정·가격 표기·LUT 이름은 정하고 구현함) | 사용자 결정 + 코드 | 5 |
 
 ## 3. 해야 할 일 — 코드
@@ -80,7 +82,11 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
   - 기타: VoiceOver 실행 취소·다시 실행 라벨, 노출 버튼 라벨/값 정리, 시험 보고서 정리 블록을 `SHOTGUIDE_RECORDING_ACCEPTANCE`로.
 - [ ] 사용자 작업(ASC): 인앱 구입 Non-Consumable `com.taption.shotguide.trial7`, Reference Name `7-Day Trial`, 가격 Free, 표시 이름 "7-Day Trial", 심사 스크린샷 넣고 다음 버전과 함께 제출. 등록 전에는 키체인 체험으로 동작.
 - [ ] RELFIX1123 기기 미확인: [18]·[11] 4K 시네마 테이크 눈 확인([11] 4K30은 프레임당 60.8 ms라 새 화면이 절반쯤인지(추정) 움직임도 볼 것, 5절; 디테일·디오프터·스텝 프린팅 고스트·아나모픽 가장자리), 24·48 MP 시네마 사진 메모리·시간, StoreKit 샌드박스 0원 체험 구매·복원·재설치, About의 Unlock 버튼, writer 실패 부분 저장(파편 MOV가 `isCompleteMovie`를 통과하는지), 처리 실패 원본 게시, 은퇴 표식, Multi Cam 시작 제한.
-- [ ] BOKKI Filter 후속: `Shared/base-looks.json` 89·95행과 `VideoPreviewTests.swift` 11행의 옛 LUT id, 시네마 축소 경로는 Metal CIContext 필요(Filter 빌드 미확인).
+- [ ] BOKKI Filter 후속: `BOKKIFilterTests/VideoPreviewTests.swift` 11행의 옛 LUT id `shotguide-hong_kong_street`(11/26 `Shared/base-looks.json`의 id·이름 53개는 CAM과 모두 같음), 시네마 축소 경로는 Metal CIContext 필요(Filter 빌드 미확인).
+- [ ] [11][18] FIX1126 기기 미확인: HUD 투명도 체크 표시·일시정지 연타(손), 보정 촬영 예외·녹화기 설정 거절(재현 방법 없음).
+- [ ] [11][18][손] PHOTO48FIRST1126(11/26 수정, `4c8dae0`): 앱이 굽는 효과(룩·Light·스탬프 등)의 유무가 바뀌면 지연 전달 스위치를 셔터 전에 반영(`syncPhotoBakesEffects`, 로그 `photo_bake_switch_applied`; 셔터의 재구성은 남은 차이에만, `photo_shutter_configuration`). 원인은 셔터에서 그래프를 다시 구성한 직후의 48 MP 요청이 12 MP로 해석되던 것(`IP11NIGHT1101/PHOTO48A~F-ip18`). [18] 확인(11/27 `PHOTO48I-ip18`): Light Glow 켠 채 실행 3회, 효과 Off→Glow 전환 뒤 2초·0.2초 촬영 모두 2장씩 8064, 셔터 재구성 0(세 번째 실행은 두 장 저장 뒤 앱이 백그라운드로 가 보고서 없이 시간 초과). 플래그는 촬영 중에는 바꾸지 않고 촬영 뒤 다시 반영하며, 세션이 아직 없을 때(실행 직후)는 값만 남긴다. 남은 것: 효과를 고를 때 뷰파인더 끊김 [손], 룩 메뉴·시네마·24 MP, 실행 직후 Action 버튼 촬영, 버스트 뒤 첫 장, Light Off 첫 장(지연 전달 `proxy`, 원본 8064)의 사진 앱 최종 크기 [손]. [11]은 48 MP가 없고 11/27 12 MP 촬영에서 셔터 재구성 0.
+- [ ] [11][18][손] LIGHTPREV1127(11/27, `5f4ef4d`): Photo·Portrait 뷰파인더에 Light·시네마 표시(`viewfinderLightEffect(for:)`, 효과가 켜지면 `preview_frame_delivery_policy single_enabled true`, 끄면 `native_layer`). [18] 화면 확인(`build/validation/LIGHTPREV1127/`): Starlight 갈래가 보이고 Glow는 실내 장면이라 옅음, Off는 기본 미리보기, Portrait는 처리 미리보기 전환만 확인(광원 없는 근접 장면). [11] 확인(11/27, `IP11NIGHT1101/LIGHTPREV1127-ip11`, `LIGHTPREV1127-11/`): Photo Glow·Starlight·Off, Portrait Glow 촬영 각 2장(3024×4032, 셔터 재구성 0, 저장본 `light_effect_applied render_ms` 0.8–2.6 s), Starlight 갈래·Glow(0.6/0.5/0°) 줄기가 화면에 보임, 효과·시네마를 모두 끄면 `native_layer`. Portrait Glow는 광원이 없는 장면이라 처리 미리보기 전환만 확인. 남은 것: 저장본과 모양 비교, 밤 점광원, 가로·전면(미러라 기울인 Glow 각도), 패널에서 켜고 끌 때 끊김, HDR 미리보기(rgba16Float면 안 그림), 발열·프레임률.
+- [ ] [18] ProRes+HDR 파일이 HDR이 아님(위 11/26 결과): ProRes에서 HDR 표시를 끄거나 알릴지, HLG 포맷을 고를 수 있는지 확인 필요.
 - [ ] [11][18] NEXT1126 기기 미확인(단위 테스트만): 런타임 오류 복구 뒤 재실행에서 고른 설정이 돌아오는지(오류를 만들 방법 필요), 촬영 뒤 저장 전에 MOV·PNG 설정을 바꿔도 촬영 때 형식으로 저장, 경고창이 겹칠 때 순서, `photo_request_rejected`(재현 방법 없음). [18] 전체 실행·프로브 없음.
 - [ ] RELFIX1125 남은 기기 확인(11/26에 ① GPU 풀 정리 [11] 3.3~7.7 MB·[18] 5.3~9.7 MB 회수, ② 시네마를 그린 사진만 `cinemaEffect` 기록, ⑤ 늦게 온 사진의 촬영 시각·위치, ⑦ 고지 파일 확인 `build/validation/RELFIXDEV1126/`): ② 시네마가 건너뛴 사진은 `cinemaEffect` 없음, ③ 대기 작업의 옛 LUT id가 새 id로 쓰임(둘 다 단위 테스트만), ④ [11] `camera_system_pressure_changed`([18]은 확인), ⑥ [손] 잠금 화면 캡처 저장 실패 때 "Capture Not Saved" 알림.
 - [ ] [11][18] ERRSEND1126 미확인: 실제 카메라 중단(전화·다른 앱, reason 1 이외)이 기기에서 전송되는지(단위 테스트만), Release(`production`) 수신, About 화면 문구.
@@ -119,7 +125,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 
 ### 3-3. 오디오
 - [ ] REVIEW1111 AirPods(`AirPodsTrackRecorder.swift` 등, 기기 확인 필요): 정지·일시정지·재개가 메인에서 `AVAudioSession` 대기+메인 액터 직접 읽기 3곳(AIRQUEUE1109 뒤 재확인), 경로 변경 뒤 엔진 재시작 1회 실패 시 끝까지 무음, `openTracks` 잠금 없는 두 스레드 접근·`installTap` ObjC 예외 미처리, 3채널 입력의 "AirPods 양쪽 채널" 변환 미동작(`AudioChannelRemap.swift`), 촬영 중 오디오 형식 변경이 Horizon writer 실패(`HorizonLockRecorder.swift`).
-- [ ] CODEREV1107 G8-4: AirPods 탭 콜백이 writeLock을 잡은 채 약 1초마다 저널 JSON 인코딩·원자 교체. G1-5: 일시정지 연타 시 두 번째 `pause()`가 `notRecording`을 던져 오류 배너.
+- [ ] CODEREV1107 G8-4: AirPods 탭 콜백이 writeLock을 잡은 채 약 1초마다 저널 JSON 인코딩·원자 교체.
 
 ### 3-4. 화질·색·LUT
 - [ ] COLORREF1118: 입력 보정이 룩 기준이라 Multi Photo 초광각·망원에도 광각 매트릭스 적용(렌즈별 보정 미구현). REVIEW1116: 손상·누락 기본 LUT 큐브를 `lastSkippedCubes`에만 남기고 앱(`CameraLUTLibrary.swift`)이 진단으로 안 알림. REVIEW1117: SDR P3 sRGB 밖 색 보존(`72532cd`)으로 SDR P3 스냅샷 기대값이 달라질 수 있음.
@@ -138,12 +144,12 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 ### 3-6. UI·접근성
 - [ ] REVIEW1117 [11]: 렌즈 막대 `.disabled`를 완전히 빼면 `bottomControls`의 `View.opacity`에서 EXC_BAD_ACCESS(원인 미상, `.disabled(isRecording && 전 프리셋 잠김)`으로 우회, 로그 `/Volumes/BOKKICamWork/logs/review1117-ui-keep/`는 외장 이미지라 없을 수 있음). 접근성 identifier 없음: Codec·Audio Files·Performance Policy·Encoding Quality·Encoder Topology 메뉴, Front Screen Light 토글, `customPreviewLayoutMenu` 버튼.
 - [ ] AUDIT1113: LUT 선택 화면이 기종별 fps 제한을 안 보이고 조용히 뺌(D3) / 사진 타이머 카운트다운 취소 불가 / Pro→일반 기종 복원 시 저장된 Multi Photo 모드가 "사용 불가"와 내부 토큰 노출 / 용어·철자 혼재(Multi Camera/MultiCam, Colour/Color), VoiceOver가 내부 값을 읽음 / 빈 실행 화면·온보딩 없음·5배 기종 줌 칩에 4와 5 나란히 / 메모리 부족 알림이 녹화 중 아닐 때도 뜸.
-- [ ] CODEREV1107: G7-2 HUD 투명도 메뉴가 45% 선택해도 100%에 체크(`CameraDualPreviewLayoutBar.swift`) / G2-35 지도 경로 마지막 구간 1초 스로틀 / G3-9 접근성 readback Text가 슬롯마다 생겨 VoiceOver가 의미 없는 항목 3개 / G4-10 저장 가이드 `try?`가 손상 파일을 "No Saved Guides"로 숨김 / G6-10 처리 큐 위/아래 연타 시 첫 이동이 되돌아감 / G1-13 iCloud 진행률이 뒤로 갈 수 있음 / G4-14 최근 사진 썸네일이 늦은 요청에 덮임 / G6-11 "Originals Awaiting Save" 수에 로컬 전용 항목 포함.
+- [ ] CODEREV1107: G2-35 지도 경로 마지막 구간 1초 스로틀 / G3-9 접근성 readback Text가 슬롯마다 생겨 VoiceOver가 의미 없는 항목 3개 / G4-10 저장 가이드 `try?`가 손상 파일을 "No Saved Guides"로 숨김 / G6-10 처리 큐 위/아래 연타 시 첫 이동이 되돌아감 / G1-13 iCloud 진행률이 뒤로 갈 수 있음 / G4-14 최근 사진 썸네일이 늦은 요청에 덮임 / G6-11 "Originals Awaiting Save" 수에 로컬 전용 항목 포함.
 - [ ] 디자인 토큰 점검 실패(기준선 +68곳, 25개 파일, 출시 뒤 정리, `docs/design-system.md:199-203`의 2·3단계). UXOPT06 상단 크롬을 `BokkiColors`·`BokkiTextStyle`·`BokkiSpacing`으로(수치 유지, 전후 스크린샷), UXOPT07 프리뷰 위 텍스트는 스크림 위·최소 10pt, UXOPT10 2탭 넘는 설정·중복 조작 감사(감사까지만), UXOPT05 모드 레일·줌 스트립 적용 여부·사유 문장 12개 검수, UXOPT03 정지 이벤트에 `recording_elapsed_seconds` 상시 기록.
 
 - [ ] RELQA1121 리뷰에서 나온 것 중 고치지 않은 UI 항목(코드 읽기로만 확인):
   - [11][18] 눌러 보기(11/22 코드 수정, 빌드만): Portrait 상단 조리개 슬라이더가 `PortraitModeBar`·"Portrait effects" 값과 같이 움직이는지(`softwareApertureBinding`이 `settings.mode`를 읽음). `apertureControlSupported`의 `mode == .portrait`(Portrait에서 조리개 버튼 숨김, APRPOR1017B)는 여전히 항상 거짓 — 숨기면 Portrait를 끌 토글이 없어져 그대로 둠(결정 필요).
-  - 죽은 UI 남은 것: `showingDualRecordingSettings`·`showingAdvancedSettings`와 `DualAspectRecordingSettingsView` 분기(`ShotGuideCameraView.swift`, `GuideEditorView+Previews.swift`)는 켜는 곳이 없음. 연결하지 말고 제거(UIMIN1017A). `captureBurst`·`setOrientationLock`·`setMultiPhotoCompositionFOV`는 UI 호출자가 없어짐(지울지 확인).
+  - 호출자 없는 함수: `captureBurst`·`setOrientationLock`·`setMultiPhotoCompositionFOV`는 UI 호출자가 없음, `DualAspectLensPickerBar`도 FIX1126 뒤 쓰는 곳 확인 필요(지울지 확인).
   - Presentation이 Prompter 메뉴(`CameraDualPreviewLayoutBar.swift`)와 Display settings(`CameraCreatorPromptSettingsView.swift`) 두 곳에 있음(UIMIN1017A 중복, 어느 쪽을 남길지 결정 필요).
   - 오버레이 프롬프트 프레임 최소 크기(140×96)에서 Restart·설정·연필이 잘림, 세로에서 정한 프레임을 가로에서 그대로 씀(`CreatorPromptFrameEditor.swift`).
   - 빈 대본으로 녹화하면 안내 문구 "Tap to enter teleprompter script."가 대본처럼 재생됨, 공백만 있는 대본은 안내 없이 빈 칸.
@@ -154,7 +160,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
   - [18] 11/22 스윕: Creator 단일 센서 + Overlay + 빈 대본에서 센서 설정 버튼(화면 오른쪽, 프롬프트 위쪽 경계)이 프롬프트 터치 영역 안(`blocked_by=creatorPrompt`). 접근성 호출로는 열림, 손가락 터치는 [손] 확인. Video에서 HUD를 켜면 나침반의 "Waiting for GPS"·N 표시가 줌 버튼 1·2 위에 겹침(`video--shotguide.camera.zoom.0.5--no_change.jpg`).
   - 개발자 문구: "writer back-pressure"(`CameraResourceStatusPanel.swift`), "Background PIP + HUD composition", VoiceOver가 읽는 보이지 않는 `Text("overlay photo state")`. 흐려진 컨트롤의 이유가 VoiceOver 힌트에만 있음(Live Photo·Stabilization·Mic·Horizon).
 - [ ] RELQA1121 결제(코드 읽기로 확인, 정책 결정 필요): 기기 시계를 뒤로 돌리면 체험이 끝나지 않음(`TimeFloor.advance`가 저장된 시각만 돌려줌, 권장: 저장 시각보다 1시간 넘게 과거면 만료로 판정) / 만료 뒤 촬영 진입점에 접근 검사가 없음(`allowsUse`를 촬영·녹화 시작에서 확인) / 체험 만료된 구매자는 콜드 스타트마다 StoreKit 응답까지 검은 화면(마지막 `unlocked`를 키체인에 저장) / 잠금화면 카메라용 접근 날짜를 두 Task가 따로 읽고 써서 덮어쓸 수 있음(`ShotGuideCameraIntent.swift`·`+SavingAndStatus.swift`) / 녹화 유예 중 0.25초마다 키체인 읽기·쓰기.
-- [ ] RELQA1121 크래시 후보(잡을 수 없는 ObjC 예외) 남은 것: `MultiCameraCaptureGraphRuntime.swift`의 HDR 전환(패키지 안이라 `SGRunCatchingObjCException`을 쓸 수 없음, 주석에 "일부 포맷은 예외"), 보정용 `capturePhoto` 2곳(`+PreviewAndCalibration.swift`). `DualCaptureRecordingCoordinator`의 영상 writer 입력 6곳은 코덱이 h264/hevc로 고정이라 알려진 원인은 없으나 `canApply` 검사 없음. `activeMaxExposureDuration` 설정 4곳도 CMTime 기준 clamp로 바꿀 것. 11/22에 감싼 것(빌드만, 예외 재현은 못 함): 사진 `capturePhoto(with:)`(`photo_capture_exception`), `AirPodsTrackRecorder`의 `installTap`.
+- [ ] RELQA1121 크래시 후보(잡을 수 없는 ObjC 예외) 남은 것: `MultiCameraCaptureGraphRuntime.swift`의 HDR 전환(패키지 안이라 `SGRunCatchingObjCException`을 쓸 수 없음, 주석에 "일부 포맷은 예외").
 
 ### 3-7. 동시성·상태·안정성
 - [ ] 보류 설정 칸이 하나라 바쁜 동안 바꾼 두 번째 변경이 첫 번째를 덮음(AUDIT1113), 카메라 시작 중 EV 변경 유실, `flipCamera`가 busy 중 조용히 무시됨, 볼륨 버튼·카메라 컨트롤 셔터가 바쁜 동안 꺼짐, `MultiPhotoCaptureService` 일부 상태를 큐 밖에서 읽고 씀, 녹화 중 보류된 프리뷰 바인딩 미재시도.
@@ -324,7 +330,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 ### 4-6. LUT·색·Light
 - [ ] [11][18] 실제 HLG 파일(지금 BT.709 10비트 기록), HLG 프로브 28/30 정지, 강도 50% ΔE 1.33, HDR gain map(LUT·16:9·Horizon 후 보존) [18], 센서 보정 실제 텅스텐·고ISO, 스탬프·얼굴 보정 실촬영, 도시 룩 실카메라·저장 체감, LUT 메뉴 썸네일·상단 아이콘·국기, Multi Photo 스탬프·실제 얼굴 미리보기 속도·프레임 드롭 설정, 사진 수평 % 값과 저장 크기, 인물(토글·저장 모드 복원·심도 슬라이더·LUT 경계·발열), 48MP proxy +2초 교체·`all_saved_ms` 의미(SAVEHW1101).
 - [ ] [18] HDRCUBE1116(퇴근 후): 엔진이 큐브 단계에서 1.0 넘는 하이라이트·sRGB 밖 색을 보존(`72532cd`, 단위 테스트만). ①실제 HLG 영상·게인맵 사진에 서울 룩 적용 시 하이라이트 눌림 없음 ②HDRGLOW1117(`9b09ad5`) halation·bloom 1.0 위 유지: [11]은 합성 HLG 프로브만 통과, [18]에서 `-ShotGuideUITestLiveLUTParity` 재실행, HLG 녹화 가능해지면 실녹화.
-- [ ] [11][18] GLOW1114·STAR1114 Light 효과: Off/Glow/Starlight 저장본, 세로·가로(좌/우)·앞카메라에서 Glow 0°/90°가 보는 방향, Starlight 6갈래 정립, 룩 없음/있음·HEIC/JPEG·원본 보관 정책·인물·연사·Live Photo·Multi Photo 렌즈별. 패널 정지 화면 [손]: 열 때마다 새로 잡힘, 기본 미리보기 한 장 받기 최대 2초, 닫은 뒤 `preview_frame_delivery_policy native_preview_only`, 가로 각도. [18] 48MP 저장 시간·메모리(`light_effect_applied` `render_ms`, 피크 메모리). 명령은 `dv` "Light 효과".
+- [ ] [11][18] GLOW1114·STAR1114 Light 효과: Off/Glow/Starlight 저장본, 세로·가로(좌/우)·앞카메라에서 Glow 0°/90°가 보는 방향, Starlight 6갈래 정립, 룩 없음/있음·HEIC/JPEG·원본 보관 정책·인물·연사·Live Photo·Multi Photo 렌즈별. 패널 정지 화면 [손]: 열 때마다 새로 잡힘, 기본 미리보기 한 장 받기 최대 2초, 효과 Off로 닫은 뒤 기본 미리보기 복귀(LIGHTPREV1127: 켠 채면 처리 미리보기 유지), 가로 각도. [18] 48MP 저장 시간·메모리(`light_effect_applied` `render_ms`, 피크 메모리). 명령은 `dv` "Light 효과".
 - [ ] [11][18] LIGHTVID1114 영상 Light: 작은 불빛 밤 장면 세기·길이, 가는 네온 Starlight 잔존, 가로 방향, HDR 화면, 미리보기 프레임률 영향, 화면과 저장본 한 프레임 일치, LUT 병용·10bit HDR·전면·60fps(`-camera.video.light.maxFrameRate`)·장시간 발열. 범위 밖 촬영(Horizon Lock·타임랩스·ProRes·Multi Cam·PiP·Dual Aspect·Cinematic·촬영 후 LUT)에서 Light 항목이 꺼져 보이는지. 설정 키 `camera.photo.light.*`가 사진·영상 공용. 절차는 `dv` "영상 Light".
 - [ ] [11][18] LOOKMATCH1114 Otaru(`shotguide-otaru_snow`): 눈 없는 장면·인물·밝은 장면(+0.86스톱, 날아갈 수 있음)·영상(비교 `CameraLookMatchTests`, `build/validation/LOOKMATCH1114/`). 새 필터 실기기 미리보기·저장 사진·영상·실제 얼굴 [손]: LUTSTEP1111 London·Seville·Marseille(기기 색 일치), CLOUDY1111 Nice(맑은 날), PRINT1111 Naples(사진 전용, 영상 모드에서 빠짐)·NIGHT1111 Tromso, LUTSAPPORO1111 Sapporo, LUTJEJU1111 Jeju. LUTPIXEL1111·LUTTONE1111 고사양 LUT: 10비트·HLG 일치 프로브(`-ShotGuideUITestLiveLUTParity x420`), 10분 발열, iPhone 18 Pro(19,2), 프로브가 정상 녹화를 `failed`로 적는 원인.
 - [ ] [18][손] Chart 측정과 Berlin·Dublin·Helsinki·Zurich 튜닝(DUBLIN1111 강화·CLOUDY1111 Helsinki 피부 보존 0.75 기기 미확인, 절차 `docs/lut-recipe.md`), Custom·가져온 LUT 튜닝·실제 얼굴 색, Seoul 얼굴 뽀샤시·주름 완화·LUT 목록 얼굴+반짝이 아이콘, 실제 인물 조명별 사진, LIVECOLOR1105 실시간·후처리 색 비교.
@@ -346,11 +352,10 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 정해진 결정은 `docs/shotguide-session-protocol.md`. 추천 기본값이 파일에 있던 것은 `(기본)`으로 표시했고 없는 것은 비워 둡니다.
 
 - [ ] BOKKI Filter(`~/Documents/BOKKI Filter`) 기획: 화면·D-Log·내보내기·`BOKKI Editor` 연결·가격 구조(유료 다운로드는 프로모 코드 버전·플랫폼당 100개, 인앱은 오퍼 코드). LITE1103: 최적안 후보(`idea.md`: 1순위 Dual Aspect 실시간 LUT, 2순위 Video+LUT 설정을 Filter로). W1 이후 승인(W0 결과로 3-11 순위 재작성, 효과 없는 항목 제외). 번들 ID 출시 뒤 재결정(지금 `com.taption.shotguide`, 11/8 결정).
-- [ ] LUT 이름 확정: Otaru(LOOKMATCH1114, 임시), Nice(CLOUDY1111), Naples·Tromso(PRINT1111·NIGHT1111). 11/12에 사용자가 London·Seville·Marseille·Nice·Naples·Tromso를 확정한 기록과 어긋나 `확인 필요`.
 - [ ] 화면·동작: GRIDHIER1111 맨 위 `Off`와 `Turn built-in grid off` 합치기(제안만). UXOPT04 사유 불일치(모드 전환 편집 해제 사유가 [18] `waveform_unsupported`·[11] `waveform_disabled`; `supportsAudioWaveform`에 멀티캠 조건을 넣으면 dualCapture 웨이브폼 UI가 사라짐) 및 UXOPT08 주 동작 하단·44pt·8pt 배치(화면 변경, 승인 필요). 포맷 메뉴 고정값 표시, `timeLapse.interval` 복원 의도, `audio_group_drag_ended` 유지.
 - [ ] 동작: dualCapture 선두 검정 처리안(3-8). 호라이즌 비동기화 H5·세그먼트 교체 H10(`ver/S2-HWPATH.md`). serious부터 안정화 단계를 낮추는 것이 CRITFL1005와 맞는지(EDGE1101). limited UX·마이크 거부 설정 이동·`.addOnly`. 단일 카메라 readback 공백 1초 한도. Release 빌드 설정 명시(`SWIFT_COMPILATION_MODE=wholemodule`, 최적화 수준, dSYM, 동시성 검사). 영상 Light 촬영 시 손떨림 보정 고정 여부.
-- [ ] NEXT1126 [11] 4K30 시네마(neoNoir)가 프레임 예산의 두 배(60.8 ms): 그대로 둠 / iPhone 11급은 4K에서 시네마를 막거나 30 fps 상한을 1080p로 / 번짐 레이어를 더 낮춤. 눈 확인 뒤 정함(추천: 눈 확인 먼저).
-- [ ] Light 효과(GLOW1114): ①인물 사진은 효과 뒤 배경 흐림으로 배경 빛줄기도 흐려짐(맨 끝에 두면 날짜 스탬프에도 빛줄기) ②Live Photo 움직임 영상엔 없음 ③녹화 중 사진엔 안 넣음 ④Multi Photo 패널은 참고 사진 ⑤대기열에 Light 단계 표시 없음.
+- [ ] NEXT1126 [11] 4K30 시네마(neoNoir)가 프레임 예산의 두 배(60.8 ms): 그대로 둠 / iPhone 11급은 4K에서 시네마를 막거나 30 fps 상한을 1080p로 / 번짐 레이어를 더 낮춤. 11/26 사용자 선택: 눈 확인 먼저, 그 뒤에 정함.
+- [ ] Light 효과(GLOW1114): ②Live Photo 움직임 영상엔 없음 ③녹화 중 사진엔 안 넣음 ④Multi Photo 패널은 참고 사진 ⑤대기열에 Light 단계 표시 없음.
 - [ ] 16:9 해상도 손실(HZFULL1117, 현재 동작 유지로 기록), VOICEISO1027을 끄는 컨트롤(UIMIN1017A상 제안만), 라이트 모드 크롬 고정·액센트 시안·사이트 재생성 시점, 액션+1920x1440 처리·연사(제스처 연결·전용 컨트롤·제거).
 
 - 11/24 결정 구현 완료(DECIDE1124, 기기 확인 전): 사진 인터벌이 한 바퀴를 건너뛰면 상태 문구로 안내, Release 구성(앱·확장 3곳)에 `-O`·`dwarf-with-dsym` 명시, 결제 화면 요약에 StoreKit 가격 표기(상품 등록 뒤에야 값이 나옴, A1). Maldives·Bali·Santorini·Jeju LUT 이름은 그대로 두기로 함(LUTNOCN1031 규칙 문구 확인 필요). 검증: Release generic iOS 빌드 성공만, 기기·단위 테스트 미실행.
