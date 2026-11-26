@@ -206,7 +206,15 @@ final class CameraCaptureController {
     var resourceHealth = CameraResourceHealth.unavailable
     var resourceHistory: [CameraResourceHistorySample] = []
     var recentThumbnail: UIImage?
-    var recentResult: CaptureResult?
+    var recentResult: CaptureResult? {
+        didSet {
+            // RELFIX1126: the album reads the saved asset, so the full capture payload (5–12 MB) is not
+            // held until the next shot. Readback runs keep it to report the original's size.
+            if recentResult?.photoPayload != nil, !captureReliabilityReadbackRequested {
+                recentResult?.photoPayload = nil
+            }
+        }
+    }
     /// PHSAVE1025: how many Photos transactions are still outstanding. The
     /// shutter is free while this is non-zero — that is the point of the
     /// decoupling, so the UI must be able to say "saving" without claiming the
@@ -639,7 +647,15 @@ final class CameraCaptureController {
     let multiCamService = MultiCamCaptureService()
     let dualAspectLensService = DualAspectLensCaptureService()
     let captureSessionCoordinator = CaptureSessionCoordinator()
-    let multiPhotoCaptureService = MultiPhotoCaptureService()
+    let multiPhotoCaptureService: MultiPhotoCaptureService = {
+        let service = MultiPhotoCaptureService()
+        service.photoSubmissionGuard = { submit in
+            var caught: NSError?
+            if SGRunCatchingObjCException({ submit() }, &caught) { return nil }
+            return caught ?? CaptureError.captureFailed("The photo request was rejected.")
+        }
+        return service
+    }()
     let frameProcessor = CameraFrameProcessor()
     let rawBurstMerger = FocusStackMerger()
     let burstMerger = CameraBurstMerger()
@@ -790,6 +806,7 @@ final class CameraCaptureController {
     // that cannot sustain the restored heavy mode (e.g. multiPhoto on A13) shows
     // a working native preview instead of a permanent white screen.
     var hasAttemptedSafeModeFallback = false
+    var recoveryHold: CameraRecoveryHold?   // RECSESS1126
     var isGraphRecoveryInProgress = false
     var hasCompletedInitialCameraCheck = false
     var activeCaptureSignature: CaptureGraphSignature?

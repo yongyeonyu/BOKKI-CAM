@@ -1067,7 +1067,7 @@ extension CameraCaptureController {
                     if applied > 0,
                        abs(self.settings.simulatedAperture - applied) > 0.001 {
                         self.settings.simulatedAperture = applied
-                        Self.saveSettings(self.settings)
+                        self.persistSettings(self.settings)
                     }
                 } catch is CancellationError {
                     return
@@ -1097,7 +1097,7 @@ extension CameraCaptureController {
                         let applied = appliedCapability.zoomReadback.appliedDisplayFactor
                         if abs(self.settings.zoomFactor - applied) > 0.01 {
                             self.settings.zoomFactor = applied
-                            Self.saveSettings(self.settings)
+                            self.persistSettings(self.settings)
                         }
                     }
                 }
@@ -1262,7 +1262,7 @@ extension CameraCaptureController {
                 guard let self else { return }
                 _ = try await captureService.focusCinematicSubject(command: command)
                 settings.cinematicFocusBehavior = .tracking
-                Self.saveSettings(settings)
+                persistSettings(settings)
             } catch {
                 self?.publishError(error)
             }

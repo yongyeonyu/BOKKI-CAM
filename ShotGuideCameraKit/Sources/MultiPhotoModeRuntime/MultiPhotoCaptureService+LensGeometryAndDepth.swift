@@ -94,7 +94,11 @@ extension MultiPhotoCaptureService {
 
     // `-camera.multiPhoto.calibrationProbe YES`: one `lens_calibration_probe` line per feed per preview
     // configuration, with the raw numbers.
+    #if DEBUG
     static let calibrationProbeEnabled = UserDefaults.standard.bool(forKey: "camera.multiPhoto.calibrationProbe")
+    #else
+    static let calibrationProbeEnabled = false
+    #endif
 
     func emitCalibrationProbe(role: MultiCameraRole, sampleBuffer: CMSampleBuffer) {
         func floats(_ data: Data?) -> [Float] {

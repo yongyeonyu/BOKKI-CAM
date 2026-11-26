@@ -30,6 +30,7 @@
 - Horizon 저장 해상도는 ±15° 크롭 뒤 4:3(1514×2018) 그대로 둔다.
 - Dual Aspect 전면 칸은 기본으로 화면·저장 모두 미러, 칸별 미러를 끄면 그 선택을 유지한다(FRMIR1108).
 - Multi Photo: 망원 없는 기종은 있는 후면 렌즈 2개로 연다(TWOLENS1114). Multi Photo Merge(합성)는 숨겼다(MERGEOFF1120, `MultiPhotoMergeMode.isOffered = false`). 코드는 남아 있어 `true`로 되돌리면 다시 열리지만 제공 기능으로 설명하지 않는다. 합성이 켜졌을 때 Processed + 합성 촬영은 합성본 + 역할별 사진 3장 모두 결과물이다(MPOUT1112).
+- 런타임 오류 복구(RECSESS1126, 11/26): Photo·후면·비율·Live Photo 폴백은 이번 실행에만 적용하고 다음 실행은 사용자가 고른 설정으로 연다. 사용자가 복구 화면에서 모드·카메라를 직접 바꾸면 그 선택을 저장한다.
 - 저장 공간: 남은 공간 500 MB 미만이면 녹화를 시작하지 않고, 녹화 중 200 MB 아래면 멈추고 저장한다. 안내는 OK 버튼 있는 알림창(STORAGE1114).
 - 위치 태그는 기본 켜짐, 설정의 `Location Tagging`으로 끌 수 있다. HUD 지도는 유지하고 수집 데이터로 선언하지 않는다(타일 요청은 처리방침 본문에 설명, LISTURL1116). 법적 고지는 설정 맨 아래 About 한 줄. "Calibrate with BOKKI Chart" 메뉴는 그대로 둔다(11/14).
 - 하지 않음(11/5): ProRes RAW, 사진 브라케팅, 스마트 프레이밍 추천, Edge Light, 시네마틱 사후 초점 편집, 외부 USB-C 카메라, 음악 틀고 녹화, HDR 저장 중 SDR 뷰파인더, Multi Camera 녹화 중 LUT 미리보기 끄기.

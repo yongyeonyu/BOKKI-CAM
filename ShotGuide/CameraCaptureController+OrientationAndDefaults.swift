@@ -250,6 +250,9 @@ extension CameraCaptureController {
 
     func persistModeProfile() {
         guard modePreferencesEnabled, !restoringModePreferences else { return }
+        // RECSESS1126: the saved profiles (and which one launches) stay the user's during a fallback.
+        releaseRecoveryHold(unlessActiveFor: settings)
+        guard recoveryHold == nil else { return }
         var profile = CameraModeSettingsProfile(settings: settings)
         profile.sensorRotations = Dictionary(uniqueKeysWithValues: sensorRotations.map { ($0.key.rawValue, $0.value) })
         profile.photoResolutions = Dictionary(uniqueKeysWithValues: multiPhotoResolutions.map { ($0.key.rawValue, $0.value) })

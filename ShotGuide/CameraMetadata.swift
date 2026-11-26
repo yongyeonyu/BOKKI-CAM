@@ -124,6 +124,9 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
     /// file this snapshot is written into already carries the correction: false for an original, true
     /// only for output that went through the correction (see `gradedOutput`).
     var colorReference: CameraColorReference? = nil
+    /// SAVEFMT1126: the file format chosen when this capture was made. A save that runs later uses it
+    /// instead of the setting at that moment; nil (older pending work) falls back to the current setting.
+    var saveFormat: CaptureSaveFormat? = nil
 
     /// SENSLUT1101: the sensor state recorded with a take or still, if it was.
     var sensorContext: CameraLUTSensorContext? {
@@ -145,7 +148,8 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             appVersion: AppVersionInfo.current.version,
             buildNumber: AppVersionInfo.current.build,
             mediaFields: mediaFields,
-            colorReference: colorReference
+            colorReference: colorReference,
+            saveFormat: SaveFormatConverter.currentFormat
         )
     }
 
@@ -159,7 +163,8 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             appVersion: appVersion,
             buildNumber: buildNumber,
             mediaFields: mediaFields.merging(fields) { _, new in new },
-            colorReference: colorReference
+            colorReference: colorReference,
+            saveFormat: saveFormat
         )
     }
 
@@ -188,7 +193,8 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
         CaptureMetadataSnapshot(
             capturedAt: date, location: location, manufacturer: manufacturer,
             hardwareModel: hardwareModel, operatingSystem: operatingSystem, appVersion: appVersion,
-            buildNumber: buildNumber, mediaFields: mediaFields, colorReference: colorReference)
+            buildNumber: buildNumber, mediaFields: mediaFields, colorReference: colorReference,
+            saveFormat: saveFormat)
     }
 
     /// PHOTOLOSS1118: one snapshot per burst frame, each at least a millisecond after the one before
@@ -207,7 +213,8 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
         CaptureMetadataSnapshot(
             capturedAt: capturedAt, location: location, manufacturer: manufacturer,
             hardwareModel: hardwareModel, operatingSystem: operatingSystem, appVersion: appVersion,
-            buildNumber: buildNumber, mediaFields: mediaFields, colorReference: reference)
+            buildNumber: buildNumber, mediaFields: mediaFields, colorReference: reference,
+            saveFormat: saveFormat)
     }
 
     /// The snapshot for a file whose pixels were produced by a look render.

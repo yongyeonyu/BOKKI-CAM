@@ -428,7 +428,7 @@ extension CameraCaptureController {
         if LaunchArguments.has(.debugSaveReset) {
             settings.videoContainerChoice = .mov
             settings.photoPNGChoice = false
-            Self.saveSettings(settings)
+            saveSettings(settings)
         }
         #endif
         settings.microphoneMode = defaults.string(forKey: "camera.audio.microphoneMode")
@@ -461,6 +461,17 @@ extension CameraCaptureController {
         defaults.removeObject(forKey: "camera.video.includeAudio")
         defaults.removeObject(forKey: "camera.includeAudio")
         return settingsByEnforcingHorizonLockHDRCompatibility(settings)
+    }
+
+    /// RECSESS1126: every save goes through here, so a runtime-error fallback is not written
+    /// over the camera the user chose.
+    func persistSettings(_ value: ShotGuideCaptureSettings) {
+        releaseRecoveryHold(unlessActiveFor: value)
+        Self.saveSettings(recoveryHold?.settingsToPersist(value) ?? value)
+    }
+
+    func releaseRecoveryHold(unlessActiveFor value: ShotGuideCaptureSettings) {
+        if let hold = recoveryHold, !hold.isActive(for: value) { recoveryHold = nil }
     }
 
     // RESUME1007: inject launch arguments for isolated preference tests; production retains its guard.
@@ -714,5 +725,41 @@ extension CameraCaptureController {
         guard shouldPersistCapturePreferences(arguments: ProcessInfo.processInfo.arguments) else { return }
         guard let data = try? JSONEncoder().encode(configuration) else { return }
         defaults.set(data, forKey: "camera.dualAspect.previewConfiguration")
+    }
+}
+
+/// RECSESS1126 (owner decision 2026-11-26): the camera a runtime error falls back to (Photo, rear
+/// camera, Live Photo off) is for this run only; the next launch returns to the user's choice. The
+/// hold ends as soon as the user changes the mode, the camera or Live Photo.
+struct CameraRecoveryHold: Equatable {
+    let chosen: ShotGuideCaptureSettings
+    let fallback: ShotGuideCaptureSettings
+
+    /// Nil when the recovery keeps the same camera selection, so there is nothing to hold.
+    init?(chosen: ShotGuideCaptureSettings, fallback: ShotGuideCaptureSettings) {
+        guard chosen.mode != fallback.mode || chosen.position != fallback.position
+                || chosen.lensID != fallback.lensID
+                || chosen.livePhotoEnabled != fallback.livePhotoEnabled else { return nil }
+        self.chosen = chosen
+        self.fallback = fallback
+    }
+
+    /// The lens and the format are not compared: the fallback start picks them on its own.
+    func isActive(for current: ShotGuideCaptureSettings) -> Bool {
+        current.mode == fallback.mode && current.position == fallback.position
+            && current.livePhotoEnabled == fallback.livePhotoEnabled
+    }
+
+    /// `current` with the user's camera selection, so other preferences changed meanwhile are kept.
+    func settingsToPersist(_ current: ShotGuideCaptureSettings) -> ShotGuideCaptureSettings {
+        var result = current
+        result.mode = chosen.mode
+        result.position = chosen.position
+        result.lensID = chosen.lensID
+        result.livePhotoEnabled = chosen.livePhotoEnabled
+        result.videoResolution = chosen.videoResolution
+        result.frameRate = chosen.frameRate
+        result.aspectRatio = chosen.aspectRatio
+        return result
     }
 }

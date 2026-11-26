@@ -12,6 +12,8 @@ struct DeferredPhotoSaveItem {
     let pairedVideoData: Data?
     let pairedVideoFilename: String?
     var isDeferredProxy = false
+    /// SAVEFMT1126: the format chosen at capture time.
+    var saveFormat: CaptureSaveFormat? = nil
 }
 
 /// RELREVIEW1124: what one batch transaction produced. `createdUnverified` holds assets the transaction made
@@ -105,7 +107,7 @@ struct DeferredPhotoLibraryWriter {
         // processed still passes on its way to Photos. The file name follows, so the readback matches.
         let items = requested.map { item -> PhotoSaveItem in
             guard !item.isDeferredProxy, item.pairedVideoData == nil else { return item }
-            let converted = SaveFormatConverter.photoForSaving(item.data)
+            let converted = SaveFormatConverter.photoForSaving(item.data, format: item.saveFormat)
             guard converted.starts(with: [0x89, 0x50, 0x4E, 0x47]) else { return item }
             return PhotoSaveItem(
                 key: item.key, data: converted,

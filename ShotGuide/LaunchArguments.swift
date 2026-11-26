@@ -425,3 +425,19 @@ enum LaunchArguments {
         #endif
     }
 }
+
+/// RELFIX1126: settings with no control in the app, set by launch argument in device checks. A Release
+/// build ignores them.
+enum CameraDebugDefaults {
+    #if SHOTGUIDE_RECORDING_ACCEPTANCE
+    static func string(_ key: String) -> String? { UserDefaults.standard.string(forKey: key) }
+    static func bool(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
+    static func integer(_ key: String) -> Int? {
+        UserDefaults.standard.object(forKey: key) == nil ? nil : UserDefaults.standard.integer(forKey: key)
+    }
+    #else
+    static func string(_ key: String) -> String? { nil }
+    static func bool(_ key: String) -> Bool { false }
+    static func integer(_ key: String) -> Int? { nil }
+    #endif
+}

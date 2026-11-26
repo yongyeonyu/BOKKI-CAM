@@ -1177,7 +1177,8 @@ extension DeferredPhotoProcessing {
                 location: job.metadataSnapshot?.photoLibraryLocation,
                 pairedVideoData: pairedVideoData,
                 pairedVideoFilename: pairedVideoFilename,
-                isDeferredProxy: job.nativeMetadata["resourceType"] == "photoProxy"
+                isDeferredProxy: job.nativeMetadata["resourceType"] == "photoProxy",
+                saveFormat: job.metadataSnapshot?.saveFormat
             ))
         }
 

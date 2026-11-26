@@ -259,7 +259,8 @@ extension DeferredPhotoProcessing {
                     capturedAt: job.createdAt,
                     location: job.metadataSnapshot?.photoLibraryLocation,
                     pairedVideoData: pairedVideoData,
-                    pairedVideoFilename: pairedFilename
+                    pairedVideoFilename: pairedFilename,
+                    saveFormat: job.metadataSnapshot?.saveFormat
                 ))
                 if item.key.hasPrefix("derivative:") {
                     job.derivativePhotoLibraryIdentifiers[item.key.dropFirst("derivative:".count).description] = identifier

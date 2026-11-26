@@ -557,7 +557,7 @@ extension CameraCaptureController {
     private func reconcileExposureBias(_ applied: Float) {
         guard applied.isFinite, settings.exposureBias != applied else { return }
         settings.exposureBias = applied
-        Self.saveSettings(settings)
+        persistSettings(settings)
     }
 
     func scheduleExposureBias(_ requested: Float) {

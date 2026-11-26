@@ -234,13 +234,15 @@ extension CameraCaptureController {
         pendingRecoverySettings = nil
         recoveryModeAvailable = nil
         CameraLaunchJournal.clearRecovery()
+        recoveryHold = nil
         settings = recovered.enforcingAudioPolicy()
-        Self.saveSettings(settings)
+        persistSettings(settings)
         retryCameraStart()
     }
 
     func returnToPhotoMode() {
         clearPendingLaunchRecovery()
+        recoveryHold = nil
         var fallback = settings
         fallback.mode = .photo
         fallback.position = .back
@@ -248,7 +250,7 @@ extension CameraCaptureController {
         fallback.frameRate = 30
         fallback.livePhotoEnabled = false
         settings = fallback
-        Self.saveSettings(fallback)
+        persistSettings(fallback)
         retryCameraStart()
     }
 
@@ -359,7 +361,7 @@ extension CameraCaptureController {
         if previousSettings.effectiveMicrophoneMode != updated.effectiveMicrophoneMode {
             audioWaveforms = []
         }
-        Self.saveSettings(updated)
+        persistSettings(updated)
         if previousSettings.mode != updated.mode { persistModeProfile() }
         refreshPreviewFrameDeliveryAfterControlChange()
         if previousSettings.mode != updated.mode
@@ -859,7 +861,7 @@ extension CameraCaptureController {
                 )
                 Self.saveModeVideoFormatMemory(modeVideoFormatMemory)
             }
-            Self.saveSettings(settings)
+            persistSettings(settings)
         }
     }
 
@@ -886,7 +888,7 @@ extension CameraCaptureController {
         }
         if resolvedSettings != settings {
             settings = resolvedSettings
-            Self.saveSettings(settings)
+            persistSettings(settings)
         }
         CameraDiagnostics.shared.record("multicam_controls_reconciled", fields: [
             "requested_resolution": settings.videoResolution.rawValue,

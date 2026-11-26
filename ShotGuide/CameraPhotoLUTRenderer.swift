@@ -178,7 +178,7 @@ enum NaturalRAWDeveloper {
     /// BAYERZERO1121: which developer Natural uses. Apple's decoder unless the launch argument
     /// `-ShotGuideNaturalEngine zero` (or the same defaults key) asks for the app's own Metal demosaic.
     static var selectedEngine: RawDevelopEngine {
-        switch UserDefaults.standard.string(forKey: "ShotGuideNaturalEngine")?.lowercased() {
+        switch CameraDebugDefaults.string("ShotGuideNaturalEngine")?.lowercased() {
         case "zero", RawDevelopEngine.bokkiMetalZero.rawValue.lowercased(): .bokkiMetalZero
         default: .appleCIRAW
         }
@@ -224,7 +224,7 @@ enum NaturalRAWDeveloper {
     /// RAWSTACK1122: which stack a Natural shot takes. Off unless the launch argument
     /// `-ShotGuideNaturalStack uniform3` or `hdr3` (or the same defaults key) asks for one.
     static var selectedStackMode: RawBurstStackMode {
-        switch UserDefaults.standard.string(forKey: "ShotGuideNaturalStack")?.lowercased() {
+        switch CameraDebugDefaults.string("ShotGuideNaturalStack")?.lowercased() {
         case "uniform3", "uniform": .uniform3
         case "hdr3", "hdr", RawBurstStackMode.hdrBracket3.rawValue.lowercased(): .hdrBracket3
         default: .off

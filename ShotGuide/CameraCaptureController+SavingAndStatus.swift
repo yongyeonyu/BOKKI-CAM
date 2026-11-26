@@ -628,8 +628,11 @@ extension CameraCaptureController {
             fallback.lensID = nil
             fallback.livePhotoEnabled = false
         }
+        // RECSESS1126: set before `settings` changes, because the change is observed and saved.
+        releaseRecoveryHold(unlessActiveFor: settings)
+        recoveryHold = CameraRecoveryHold(chosen: recoveryHold?.chosen ?? settings, fallback: fallback)
         settings = fallback
-        Self.saveSettings(fallback)
+        persistSettings(fallback)
         updateSystemCameraContext()
         shutdownTask = Task { [self] in
             await previousShutdown?.value

@@ -525,9 +525,11 @@ extension MultiPhotoCaptureService {
                         // MERGESYNC1113 (probe): `-camera.multiPhoto.captureQuality speed` asks for the fastest
                         // shutter. iPhone 11 Pro, 11/13: with `balanced` the three requests leave within 3 ms but
                         // the wide's shutter comes 0.74 s after its request (ultra-wide and telephoto: under 0.1 s).
+                        #if DEBUG
                         if UserDefaults.standard.string(forKey: "camera.multiPhoto.captureQuality") == "speed" {
                             settings.photoQualityPrioritization = .speed
                         }
+                        #endif
                         let shutterSound = PhotoShutterSoundConfiguration.apply(
                             to: settings,
                             output: configured.output
@@ -566,10 +568,15 @@ extension MultiPhotoCaptureService {
                     }
                     if !self.captureOperation.isOperationValid(operation) { submissionGate.cancel() }
                     var submittedAt: [UInt64] = []
+                    var rejected: [(index: Int, error: Error)] = []
                     let submitted = submissionGate.submitIfActive {
-                        for request in requests {
+                        for (index, request) in requests.enumerated() {
                             submittedAt.append(DispatchTime.now().uptimeNanoseconds)
-                            request.output.capturePhoto(with: request.settings, delegate: request.delegate)
+                            if let error = self.photoSubmissionGuard({
+                                request.output.capturePhoto(with: request.settings, delegate: request.delegate)
+                            }) {
+                                rejected.append((index, error))
+                            }
                         }
                     }
                     guard submitted else {
@@ -578,6 +585,14 @@ extension MultiPhotoCaptureService {
                         }
                         coordinator.cancel(with: CancellationError())
                         return
+                    }
+                    // RELFIX1126: a refused request never calls its delegate, so it is reported here.
+                    for (index, error) in rejected {
+                        let role = outputs[submissionOrder[index]].role
+                        self.activeDelegates.removeValue(forKey: requests[index].delegateID)
+                        self.emit("photo_request_rejected", requests[index].fields.merging(
+                            ["error": error.localizedDescription]) { _, value in value })
+                        coordinator.receive(role: role, .failure(error))
                     }
                     // AUDIT1113 (A4): the deadline keeps the photos that arrived; silent lenses are reported.
                     // C5 (PAIDQA1120): a delegate that never answers is dropped when the deadline fires, so

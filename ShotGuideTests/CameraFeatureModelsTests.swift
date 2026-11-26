@@ -1286,6 +1286,58 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(CaptureGraphDescriptor.forSettings(settings).videoDataOutput)
     }
 
+    func testALERT1126OnlyTheMostUrgentAlertIsPresented() {
+        XCTAssertEqual(CameraAlert.front(takeFinishPending: true, thermalPending: true, errorPending: true), .finishTake)
+        XCTAssertEqual(CameraAlert.front(takeFinishPending: false, thermalPending: true, errorPending: true), .thermal)
+        XCTAssertEqual(CameraAlert.front(takeFinishPending: false, thermalPending: false, errorPending: true), .error)
+        XCTAssertNil(CameraAlert.front(takeFinishPending: false, thermalPending: false, errorPending: false))
+    }
+
+    func testSAVEFMT1126ACaptureKeepsTheFormatChosenWhenItWasMade() throws {
+        var png = ShotGuideCaptureSettings.default
+        png.photoPNGChoice = true
+        png.videoContainerChoice = .mp4
+        SaveFormatConverter.update(from: png)
+        defer { SaveFormatConverter.update(from: .default) }
+        let snapshot = CaptureMetadataSnapshot.current(location: nil)
+        SaveFormatConverter.update(from: .default)
+
+        let stored = try JSONDecoder().decode(CaptureMetadataSnapshot.self,
+                                              from: JSONEncoder().encode(snapshot.addingMediaFields([:])))
+        XCTAssertEqual(stored.saveFormat, CaptureSaveFormat(container: .mp4, photoAsPNG: true))
+        XCTAssertEqual(stored.settingCapturedAt(Date()).saveFormat, stored.saveFormat)
+        XCTAssertEqual(stored.settingColorReference(nil).saveFormat, stored.saveFormat)
+    }
+
+    func testRECSESS1126ARecoveryFallbackKeepsTheChosenCameraForTheNextLaunch() throws {
+        var chosen = ShotGuideCaptureSettings.default
+        chosen.mode = .video
+        chosen.position = .front
+        chosen.frameRate = 60
+        var fallback = chosen
+        fallback.mode = .photo
+        fallback.position = .back
+        fallback.lensID = nil
+        fallback.livePhotoEnabled = false
+        let hold = try XCTUnwrap(CameraRecoveryHold(chosen: chosen, fallback: fallback))
+
+        var running = fallback
+        running.lensID = "picked-by-the-start"
+        running.frameRate = 30
+        running.gridEnabled.toggle()
+        XCTAssertTrue(hold.isActive(for: running))
+        let persisted = hold.settingsToPersist(running)
+        XCTAssertEqual(persisted.mode, .video)
+        XCTAssertEqual(persisted.position, .front)
+        XCTAssertEqual(persisted.frameRate, 60)
+        XCTAssertEqual(persisted.lensID, chosen.lensID)
+        XCTAssertEqual(persisted.gridEnabled, running.gridEnabled)
+
+        running.mode = .portrait
+        XCTAssertFalse(hold.isActive(for: running))
+        XCTAssertNil(CameraRecoveryHold(chosen: chosen, fallback: chosen))
+    }
+
     func testVIDEN914A1HorizonFailureKeepsVideoAndRestoresUnlockedFrameRate() {
         var settings = ShotGuideCaptureSettings.default
         settings.mode = .video

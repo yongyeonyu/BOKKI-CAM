@@ -1173,8 +1173,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
 
     /// `-camera.preview.effectGuardThermal 0...3` reads the guard as if the phone were that hot (probe runs).
     private static let effectGuardThermalOverride: ProcessInfo.ThermalState? =
-        UserDefaults.standard.object(forKey: "camera.preview.effectGuardThermal")
-            .flatMap { _ in ProcessInfo.ThermalState(rawValue: UserDefaults.standard.integer(forKey: "camera.preview.effectGuardThermal")) }
+        CameraDebugDefaults.integer("camera.preview.effectGuardThermal")
+            .flatMap(ProcessInfo.ThermalState.init(rawValue:))
 
     /// LITE1103: a whole-frame look draws through the live grader's lattice instead of a Core Image graph per
     /// frame. False falls through to Core Image: styles and Seoul's glow need neighbouring pixels, and a new look

@@ -171,7 +171,7 @@ actor CameraPhotoLibraryImporter {
         _ url: URL,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws -> Bool {
-        let savedURL = await SaveFormatConverter.videoForSaving(url)
+        let savedURL = await SaveFormatConverter.videoForSaving(url, format: metadataSnapshot?.saveFormat)
         defer { if savedURL != url { try? FileManager.default.removeItem(at: savedURL) } }
         let pending = try stagePendingVideo(url: savedURL, metadataSnapshot: metadataSnapshot)
         let status = await requestPhotoLibraryAuthorizationIfNeeded()
@@ -312,7 +312,8 @@ actor CameraPhotoLibraryImporter {
         let id = UUID().uuidString
         let directory = try PendingPhotoLibraryMediaStore.root()
             .appendingPathComponent(id, isDirectory: true)
-        let data = isDeferredProxy || pairedVideoURL != nil ? data : SaveFormatConverter.photoForSaving(data)
+        let data = isDeferredProxy || pairedVideoURL != nil
+            ? data : SaveFormatConverter.photoForSaving(data, format: metadataSnapshot?.saveFormat)
         let fileExtension = PendingPhotoLibraryMediaStore.photoFileExtension(for: data)
         let payloadFilename = "media.\(fileExtension)"
         let pairedFilename = pairedVideoURL == nil ? nil : "paired.mov"
@@ -583,33 +584,34 @@ actor CameraPhotoLibraryImporter {
 }
 
 
+struct CaptureSaveFormat: Codable, Equatable, Sendable {
+    var container: CaptureVideoContainer = .mov
+    var photoAsPNG = false
+}
+
 /// SAVEFMT1030: save-time file format. Capture and the processing pipeline stay HEIC/JPEG and
 /// QuickTime; the finished file is converted just before it is staged for Photos. Any failure
 /// keeps the original file so a conversion problem can never lose a take.
 enum SaveFormatConverter {
-    private struct Choice: Sendable {
-        var container: CaptureVideoContainer = .mov
-        var photoAsPNG = false
-    }
-
     private static let choice = NSLock()
-    nonisolated(unsafe) private static var current = Choice()
+    nonisolated(unsafe) private static var current = CaptureSaveFormat()
 
     static func update(from settings: ShotGuideCaptureSettings) {
         choice.lock(); defer { choice.unlock() }
         // ProRes cannot live in MP4.
         let container: CaptureVideoContainer = settings.videoCodec == .proRes422 ? .mov : settings.videoContainer
-        current = Choice(container: container, photoAsPNG: settings.savesPhotoAsPNG)
+        current = CaptureSaveFormat(container: container, photoAsPNG: settings.savesPhotoAsPNG)
     }
 
-    private static var snapshot: Choice {
+    /// The format chosen now; a capture keeps it in its metadata snapshot (SAVEFMT1126).
+    static var currentFormat: CaptureSaveFormat {
         choice.lock(); defer { choice.unlock() }
         return current
     }
 
     /// Returns an MP4 copy of a finished movie when MP4 is selected, otherwise `url` unchanged.
-    static func videoForSaving(_ url: URL) async -> URL {
-        guard snapshot.container == .mp4, url.pathExtension.lowercased() == "mov" else { return url }
+    static func videoForSaving(_ url: URL, format: CaptureSaveFormat? = nil) async -> URL {
+        guard (format ?? currentFormat).container == .mp4, url.pathExtension.lowercased() == "mov" else { return url }
         let output = FileManager.default.temporaryDirectory
             .appendingPathComponent(url.deletingPathExtension().lastPathComponent + "-" + UUID().uuidString)
             .appendingPathExtension("mp4")
@@ -630,8 +632,8 @@ enum SaveFormatConverter {
     }
 
     /// Returns PNG data for a processed still when PNG is selected, otherwise `data` unchanged.
-    static func photoForSaving(_ data: Data) -> Data {
-        guard snapshot.photoAsPNG,
+    static func photoForSaving(_ data: Data, format: CaptureSaveFormat? = nil) -> Data {
+        guard (format ?? currentFormat).photoAsPNG,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let identifier = CGImageSourceGetType(source),
               let type = UTType(identifier as String),

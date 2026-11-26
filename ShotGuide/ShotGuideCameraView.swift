@@ -1208,19 +1208,26 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             get: {
                 // UXSTA1024K: the full-screen start-failure surface owns the message and the retry;
                 // a modal on top of it blocks that button.
-                camera.lastError != nil
+                frontAlert == .error
                     && camera.screenRecordingRecovery == nil
                     && !camera.isStartFailureSurfaced
             },
-            set: { if !$0 { camera.lastError = nil } }
+            // ALERT1126: an alert that only stepped aside for a more urgent one keeps its message.
+            set: { if !$0, frontAlert == .error { camera.lastError = nil } }
         )
     }
 
     private var thermalWarningPresented: Binding<Bool> {
         Binding(
-            get: { camera.thermalWarningMessage != nil },
-            set: { if !$0 { camera.dismissThermalWarning() } }
+            get: { frontAlert == .thermal },
+            set: { if !$0, frontAlert == .thermal { camera.dismissThermalWarning() } }
         )
+    }
+
+    private var frontAlert: CameraAlert? {
+        CameraAlert.front(takeFinishPending: camera.takeFinishPrompt != nil,
+                          thermalPending: camera.thermalWarningMessage != nil,
+                          errorPending: camera.lastError != nil)
     }
 
     private var sensorRAWReviewPresented: Binding<Bool> {
@@ -1245,4 +1252,16 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         formatter.zeroFormattingBehavior = [.pad]
         return formatter
     }()
+}
+
+/// ALERT1126: SwiftUI shows one alert at a time and drops the rest, so only the most urgent pending
+/// one is presented; the others follow once it is answered.
+enum CameraAlert: Equatable {
+    case finishTake, thermal, error
+
+    static func front(takeFinishPending: Bool, thermalPending: Bool, errorPending: Bool) -> CameraAlert? {
+        if takeFinishPending { return .finishTake }
+        if thermalPending { return .thermal }
+        return errorPending ? .error : nil
+    }
 }

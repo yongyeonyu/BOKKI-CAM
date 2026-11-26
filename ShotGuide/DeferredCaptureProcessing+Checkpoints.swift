@@ -213,7 +213,7 @@ extension DeferredCaptureProcessing {
         var converted: [String: URL] = [:]
         if kind == .video {
             for item in pending {
-                let output = await SaveFormatConverter.videoForSaving(item.url)
+                let output = await SaveFormatConverter.videoForSaving(item.url, format: job.metadataSnapshot?.saveFormat)
                 if output != item.url { converted[item.identity.path] = output }
             }
         }

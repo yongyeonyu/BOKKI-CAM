@@ -103,7 +103,9 @@ enum CapturePhotoLibraryWriter {
         var identifiers: [String] = []
         var mutationError: Error?
         var savedURLs: [URL] = []
-        for url in urls { savedURLs.append(await SaveFormatConverter.videoForSaving(url)) }
+        for url in urls {
+            savedURLs.append(await SaveFormatConverter.videoForSaving(url, format: metadataSnapshot?.saveFormat))
+        }
         defer {
             for (saved, original) in zip(savedURLs, urls) where saved != original {
                 try? FileManager.default.removeItem(at: saved)

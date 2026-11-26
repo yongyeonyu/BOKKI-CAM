@@ -1526,7 +1526,7 @@ struct CaptureResult: Sendable {
     /// Native photo plus the public auxiliary capture values used by the
     /// optional on-device portrait/focus pipeline. The native encoded image
     /// remains the source of truth when processing cannot be adopted.
-    let photoPayload: PhotoCapturePayload?
+    var photoPayload: PhotoCapturePayload?
     var savedToPhotos: Bool
     /// PHSAVE1025: the payload is already durably staged, but its Photos
     /// transaction has not run. Non-nil means "saving", not "saved" — the

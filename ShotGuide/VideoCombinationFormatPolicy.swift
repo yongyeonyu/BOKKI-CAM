@@ -185,11 +185,11 @@ enum VideoCombinationFormatPolicy {
 
 enum CameraCaptureColorSpacePolicy {
     /// LOGFILM1122: no control in the app yet; `-camera.video.appleLog YES` (or the same defaults key).
-    static var appleLogRequested: Bool { UserDefaults.standard.bool(forKey: "camera.video.appleLog") }
+    static var appleLogRequested: Bool { CameraDebugDefaults.bool("camera.video.appleLog") }
 
     /// `-camera.video.logLook baked` puts a look into a Log take's file; anything else keeps the Log original and
     /// shows the look on the viewfinder only.
-    static var logLookBaked: Bool { UserDefaults.standard.string(forKey: "camera.video.logLook")?.lowercased() == "baked" }
+    static var logLookBaked: Bool { CameraDebugDefaults.string("camera.video.logLook")?.lowercased() == "baked" }
 
     private static let activeLog = OSAllocatedUnfairLock(initialState: false)
     /// What the single camera was last set to: true while it delivers Apple Log.

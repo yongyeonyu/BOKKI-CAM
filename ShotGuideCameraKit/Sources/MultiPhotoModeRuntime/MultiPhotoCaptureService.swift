@@ -83,6 +83,10 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
 
     let queue = DispatchQueue(label: "com.taption.shotguide.multi-photo", qos: .userInitiated)
     let maxInMemoryBytes: Int
+    /// RELFIX1126: runs one `capturePhoto` call and returns the Objective-C exception it raised, if any
+    /// (a session stopped between the readiness check and the request). The app installs a guard that
+    /// catches it; this package has no Objective-C target of its own.
+    public var photoSubmissionGuard: @Sendable (() -> Void) -> Error? = { submit in submit(); return nil }
     var activeDelegates: [String: MultiPhotoDelegate] = [:]
     var captureTorchEnabled = false
     var captureTorchLastFailure: String?

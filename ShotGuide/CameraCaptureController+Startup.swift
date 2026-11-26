@@ -402,7 +402,7 @@ extension CameraCaptureController {
                         }
                         settings = initialSettings
                         needsInitialVideoDefaults = false
-                        Self.saveSettings(settings)
+                        persistSettings(settings)
                         CameraDiagnostics.shared.record("video_initial_format_selected", fields: [
                             "resolution": settings.videoResolution.rawValue,
                             "frame_rate": String(settings.frameRate),
@@ -433,7 +433,7 @@ extension CameraCaptureController {
                     }
                     if launchSettings != settings {
                         settings = launchSettings
-                        Self.saveSettings(settings)
+                        persistSettings(settings)
                     }
                 }
                 let requestedMode = settings.mode
@@ -549,7 +549,7 @@ extension CameraCaptureController {
                 if settings.dualBackLensID == nil {
                     settings.dualBackLensID = dualReport.backCameraID
                 }
-                Self.saveSettings(settings)
+                persistSettings(settings)
                 discovered.supportsDualCapture = dualReport.isSupported
                 discovered.supportsCreator = dualReport.isSupported
                 // TWOLENS1114: the plan is asked for the lenses this phone has (`capability` is assigned below).
@@ -696,7 +696,7 @@ extension CameraCaptureController {
                             )
                         }
                         settings = fallback
-                        Self.saveSettings(fallback)
+                        persistSettings(fallback)
                         capability = fallbackCapability.preservingCoordinatedModeSupport(from: capability)
                         publishError(CaptureError.unsupported(
                             dualReport.reason ?? "The front and back camera combination of this device does not support MultiCam."
@@ -1342,7 +1342,7 @@ extension CameraCaptureController {
             guard isLifecycleActive, lifecycleGeneration == generation else { return }
             settings = previous.settings
             dualAspectPreviewConfiguration = previous.aspect
-            Self.saveSettings(settings)
+            persistSettings(settings)
             multiCameraConfigurationNotice = "Keeping the previous camera setup. " + error.localizedDescription
             startupTask = nil
             isBusy = false
@@ -1367,7 +1367,7 @@ extension CameraCaptureController {
                 horizonUnlockedVideoFormat = nil
             }
             settings = recovered
-            Self.saveSettings(settings)
+            persistSettings(settings)
             publishDiagnosticsStatus(
                 "Horizon Lock was disabled: " + error.localizedDescription + " Video is ready."
             )
@@ -1415,7 +1415,7 @@ extension CameraCaptureController {
                 return
             }
             settings = fallback
-            Self.saveSettings(fallback)
+            persistSettings(fallback)
             capability = discovered.preservingCoordinatedModeSupport(from: capability)
             try await finishStartup(graph: .single, plan: plan)
             lastError = nil
