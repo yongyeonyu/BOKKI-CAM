@@ -11,7 +11,7 @@
 ## 1. 현재 상태 (2026-11-27)
 
 - main(11/27 `origin/main`에 push): FIX1126 `06062d7`, PHOTO48FIRST1126 `4c8dae0`, LIGHTPREV1127 `5f4ef4d`와 빌드 번호·문서 커밋. 이전 변경의 내용은 `git log`.
-- TestFlight: 1.0.3 **빌드 153**(`9030e69` 기준, 앱 코드는 152와 같음) 11/27 업로드, Delivery `8d7e5d36-a505-4f7a-9463-d0b12e37cb6c`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/testflight/20261127T000921Z/verification.json`). 테스터 화면 노출과 153 설치본의 기기 실행은 미확인. 1.0.3 심사에 연결된 빌드는 149(바꾸지 않음).
+- TestFlight: 1.0.3 **빌드 153**(`9030e69` 기준, 앱 코드는 152와 같음) 11/27 업로드, Delivery `8d7e5d36-a505-4f7a-9463-d0b12e37cb6c`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/testflight/20261127T000921Z/verification.json`). 테스터 화면 노출과 153 설치본의 기기 실행은 미확인. 1.0.3에 연결된 빌드는 153(11/28 교체, ASC readback 확인; 버전 상태 `PREPARE_FOR_SUBMISSION`, 제출 중인 심사 없음). 심사 메모도 153 내용으로 갱신(11/28, readback 일치).
 - 기기: [11] iPhone 11 Pro, [18] iPhone 18 Pro Max. 11/27 두 기기에서 단위 테스트를 실행했다.
 - 단위 테스트(`Scripts/run_device_unit_tests.sh <UDID>`, 11/27 `5f4ef4d`와 같은 코드): [18] 984개 건너뜀 36·실패 0(`build/validation/LIGHTPREV1127-unit18/`). [11] 984개 건너뜀 42·실패 1 `RideHUDLayoutTests.testHUDSPD1003LiveMapFollowsPositionAtEverySpeedWithNorthFixed`(지도 축척 0.05 허용 초과, `LIGHTPREV1127-unit11/`), 그 테스트만 재실행 통과(`-unit11-map/`). 같은 지도 테스트들은 11/26에도 간헐 실패(앱이 앞에 없으면 `foregroundMapPrecomputeRequired`로 추정, 원인 미확인).
 - 메뉴 스윕(11/26 FIX1126): [11] 17개 시나리오·컨트롤 552개·가려짐 0·무반응 0(`MENUSWEEP1121/20261126T210656/`), [18] 544개·가려짐 0·변화 없음 3(이미 현재값, `20261126T222916/`). 하네스 `Scripts/menu_sweep_ip11.sh`.
@@ -26,7 +26,7 @@
 ```text
 BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다음 루트 test.md를 읽어라. 필요한 주제 문서는 docs/README.md 목록에서 고른다.
 
-현재 상태(2026-11-27): main = origin/main에 FIX1126 `06062d7`·PHOTO48FIRST1126 `4c8dae0`·LIGHTPREV1127 `5f4ef4d`까지 push됨. TestFlight 빌드와 심사 연결 빌드(149)는 1절을 본다. 심사 빌드 교체는 내가 말할 때만(11/26 선택은 151 기기 확인 뒤였고 그 뒤 새 빌드가 올라감).
+현재 상태(2026-11-27): main = origin/main에 FIX1126 `06062d7`·PHOTO48FIRST1126 `4c8dae0`·LIGHTPREV1127 `5f4ef4d`까지 push됨. TestFlight 빌드와 심사 연결 빌드(153)는 1절을 본다. 심사 빌드 교체·심사 제출은 내가 말할 때만.
 마지막 테스트(11/27): [18] 984개 건너뜀 36·실패 0, [11] 984개 건너뜀 42·실패 1(지도 축척 테스트, 단독 재실행 통과).
 
 먼저 할 것: 아래 우선순위.
@@ -45,7 +45,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 | # | 할 일 | 누가·어디 | 절 |
 |---|---|---|---|
 | A1 | ASC에 체험 상품 `com.taption.shotguide.trial7`(비소모성 0원)과 해제 상품 `com.taption.shotguide.unlock` 등록, 계약·세금·은행 확인 | [손] | 3-0, 6 |
-| A2 | 심사 연결 빌드·메모 번호 교체(지금 149; 11/26 사용자 선택은 151 기기 확인 뒤 교체, 그 뒤 새 빌드가 올라가 대상 번호 확인 필요, 교체는 요청 시), 테스터 화면 노출 확인 | [손] | 6, 4-8 |
+| A2 | 제출 전 가격·인앱 상품 정리(6절; 연결 빌드·심사 메모는 11/28에 153으로 갱신), 테스터 화면 노출 확인 | [손] | 6, 4-8 |
 | A2b | 스토어 등록 남은 것(11/24 문구·스크린샷 6장(iPhone 6.7")·미리보기 영상 18초(886x1920)를 18개 언어에 올림, 전부 COMPLETE; 소스는 11랩스 사진·영상, 합성 `Scripts/store_shots_cam.py`·업로드 `Scripts/testflight/screenshots_upload.py`·`preview_upload.py`; 영상 SAR 1:1 아니면 ASC가 ASSET_FAILED; 6.5" 스크린샷 6장·영상도 18개 언어에 올림(COMPLETE); iPad는 iPhone 전용 앱이라 불필요; Duo 세트(`APP_IPHONE_DUO`)는 다른 앱 이미지라 10개 언어에서 삭제함(11/24); 11/24 점검: 1.0.3에 연결된 빌드는 132였고 148로 교체함, 인앱 상품 0개, 심사 연락처·메모는 채워짐, 앱 개인정보 답변은 API로 못 읽어 미확인; 실제 사람이 본 화면 확인은 남음): 인앱 구입 상품 `com.taption.shotguide.unlock`·`trial7` 등록과 상품 이름·설명 18개 언어(상품이 없어 못 올림), 심사 메모·연령 등급·앱 개인정보 답변 확인 | [손]+코드 | 6 |
 | A3 | 손 확인: Portrait 심도 슬라이더 빠르게 끌기, AirPods 녹음 중 일시정지·재개·정지, 결제 화면 Privacy 링크 탭, 인터벌 링 회전·00시 촬영, 인터벌 Enter 버튼, Portrait 연속 촬영 때 조절 화면 흐름 | [손][11] | 3-0 |
 | A7 | 결제 기기 확인: 시계 늦은 기기·구매 제한 기기·StoreKit 샌드박스 0원 체험 구매·복원·재설치, 만료 뒤 촬영 거절 | [11][손] | 3-0 |
@@ -73,7 +73,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 - [ ] RELFIX1123 기기 미확인: [18]·[11] 4K 시네마 테이크 눈 확인([11] 4K30은 프레임당 60.8 ms라 새 화면이 절반쯤인지(추정) 움직임도 볼 것, 5절; 디테일·디오프터·스텝 프린팅 고스트·아나모픽 가장자리), 24·48 MP 시네마 사진 메모리·시간, StoreKit 샌드박스 0원 체험 구매·복원·재설치, About의 Unlock 버튼, writer 실패 부분 저장(파편 MOV가 `isCompleteMovie`를 통과하는지), 처리 실패 원본 게시, 은퇴 표식, Multi Cam 시작 제한.
 - [ ] BOKKI Filter 후속: `BOKKIFilterTests/VideoPreviewTests.swift` 11행의 옛 LUT id `shotguide-hong_kong_street`(11/26 `Shared/base-looks.json`의 id·이름 53개는 CAM과 모두 같음), 시네마 축소 경로는 Metal CIContext 필요(Filter 빌드 미확인).
 - [ ] [11][18] FIX1126 기기 미확인: HUD 투명도 체크 표시·일시정지 연타(손), 보정 촬영 예외·녹화기 설정 거절(재현 방법 없음).
-- [ ] [11][18][손] PHOTO48FIRST1126(11/26 수정, `4c8dae0`): 앱이 굽는 효과(룩·Light·스탬프 등)의 유무가 바뀌면 지연 전달 스위치를 셔터 전에 반영(`syncPhotoBakesEffects`, 로그 `photo_bake_switch_applied`; 셔터의 재구성은 남은 차이에만, `photo_shutter_configuration`). 원인은 셔터에서 그래프를 다시 구성한 직후의 48 MP 요청이 12 MP로 해석되던 것(`IP11NIGHT1101/PHOTO48A~F-ip18`). [18] 확인(11/27 `PHOTO48I-ip18`): Light Glow 켠 채 실행 3회, 효과 Off→Glow 전환 뒤 2초·0.2초 촬영 모두 2장씩 8064, 셔터 재구성 0(세 번째 실행은 두 장 저장 뒤 앱이 백그라운드로 가 보고서 없이 시간 초과). 플래그는 촬영 중에는 바꾸지 않고 촬영 뒤 다시 반영하며, 세션이 아직 없을 때(실행 직후)는 값만 남긴다. 남은 것: 효과를 고를 때 뷰파인더 끊김 [손], 룩 메뉴·시네마·24 MP, 실행 직후 Action 버튼 촬영, 버스트 뒤 첫 장, Light Off 첫 장(지연 전달 `proxy`, 원본 8064)의 사진 앱 최종 크기 [손]. [11]은 48 MP가 없고 11/27 12 MP 촬영에서 셔터 재구성 0.
+- [ ] [11][18][손] PHOTO48FIRST1126(11/26 수정, `4c8dae0`): 앱이 굽는 효과(룩·Light·스탬프 등)의 유무가 바뀌면 지연 전달 스위치를 셔터 전에 반영(`syncPhotoBakesEffects`, 로그 `photo_bake_switch_applied`; 셔터의 재구성은 남은 차이에만, `photo_shutter_configuration`). 원인은 셔터에서 그래프를 다시 구성한 직후의 48 MP 요청이 12 MP로 해석되던 것(`IP11NIGHT1101/PHOTO48A~F-ip18`). [18] 확인(11/27 `PHOTO48I-ip18`): Light Glow 켠 채 실행 3회, 효과 Off→Glow 전환 뒤 2초·0.2초 촬영 모두 2장씩 8064, 셔터 재구성 0(세 번째 실행은 두 장 저장 뒤 앱이 백그라운드로 가 보고서 없이 시간 초과). 플래그는 촬영 중에는 바꾸지 않고 촬영 뒤 다시 반영하며, 세션이 아직 없을 때(실행 직후)는 값만 남긴다. [18] 추가 확인(11/28, `6d375f3` Debug, `IP11NIGHT1101/VERIFY153{,B,C}-ip18`): 48 MP Glow 연사 5장, 시네마 Neo Noir 2장, 룩 Berlin Gray 1장(처리본·원본) 저장 파일 모두 8064, 셔터 재구성 0. 24 MP Glow는 4회 실행 중 첫 회차 첫 장만 4032×3024(`photo_native_capture_telemetry resolved_width 4032 capture_ms 514`, 준비 완료 로그가 요청 직후), 둘째 장과 재실행 3회×2장은 5712 — 원인 미확인, 드묾. Light Off 첫 장(지연 전달 `proxy`)은 원본 파일 8064이고 60초 뒤에도 같은 파일, 11/28 첫 회차의 장시간 프로브에서는 저장 직후 PHAsset 크기가 4032×3024(`photo_dimensions_mismatch`). 프로브: 룩·시네마 사진은 `-ShotGuideUITestLUTShots <id|identity>`(+`-ShotGuideUITestShutterBurst N`), 시네마는 저장값이 이기므로 `-camera.photo.cinema x -camera.photo.cinema.preset neoNoir`; 장시간 사진 프로브는 `-ShotGuideUITestRecordingColorEffect`를 적용하지 않는다. 남은 것: 효과를 고를 때 뷰파인더 끊김 [손], 룩 메뉴에서 직접 고른 직후 촬영 [손], 24 MP 첫 장 12 MP 재현·원인, 실행 직후 Action 버튼 촬영, 버스트 뒤 첫 장, Light Off 첫 장의 사진 앱 최종 크기 [손]. [11]은 48 MP가 없고 11/27 12 MP 촬영에서 셔터 재구성 0.
 - [ ] [11][18][손] LIGHTPREV1127(11/27, `5f4ef4d`): Photo·Portrait 뷰파인더에 Light·시네마 표시(`viewfinderLightEffect(for:)`, 효과가 켜지면 `preview_frame_delivery_policy single_enabled true`, 끄면 `native_layer`). [18] 화면 확인(`build/validation/LIGHTPREV1127/`): Starlight 갈래가 보이고 Glow는 실내 장면이라 옅음, Off는 기본 미리보기, Portrait는 처리 미리보기 전환만 확인(광원 없는 근접 장면). [11] 확인(11/27, `IP11NIGHT1101/LIGHTPREV1127-ip11`, `LIGHTPREV1127-11/`): Photo Glow·Starlight·Off, Portrait Glow 촬영 각 2장(3024×4032, 셔터 재구성 0, 저장본 `light_effect_applied render_ms` 0.8–2.6 s), Starlight 갈래·Glow(0.6/0.5/0°) 줄기가 화면에 보임, 효과·시네마를 모두 끄면 `native_layer`. Portrait Glow는 광원이 없는 장면이라 처리 미리보기 전환만 확인. 남은 것: 저장본과 모양 비교, 밤 점광원, 가로·전면(미러라 기울인 Glow 각도), 패널에서 켜고 끌 때 끊김, HDR 미리보기(rgba16Float면 안 그림), 발열·프레임률.
 - [ ] [18] ProRes+HDR 파일이 HDR이 아님(위 11/26 결과): ProRes에서 HDR 표시를 끄거나 알릴지, HLG 포맷을 고를 수 있는지 확인 필요.
 - [ ] [11][18] NEXT1126 기기 미확인(단위 테스트만): 런타임 오류 복구 뒤 재실행에서 고른 설정이 돌아오는지(오류를 만들 방법 필요), 촬영 뒤 저장 전에 MOV·PNG 설정을 바꿔도 촬영 때 형식으로 저장, 경고창이 겹칠 때 순서, `photo_request_rejected`(재현 방법 없음). [18] 전체 실행·프로브 없음.
@@ -366,7 +366,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 ## 6. 출시·손 작업
 
 - [ ] 상품 등록(PAY1120 선행): ASC 앱 내 구입 `com.taption.shotguide.unlock`(비소모성, 참고 가격 $9.99 평생 해제) 등록 [손]. 유료 앱 계약·세금·은행 상태 확인 [손](SUBMIT1115: 11/16 미국 $9.99로 변경, 한국 17,000원·일본 1,500엔·영국 £9.99 자동 환산).
-- [ ] 1.0.3 심사: 연결된 빌드는 149(11/26 기준). 새 빌드로 바꿀 때 연결과 심사 메모의 빌드 번호를 함께 바꾸고 음성 따라가기(5번)·수정(6번) 항목은 유지. BOKKI Chart 심사 진행 확인. 심사 메모는 로컬 네트워크 권한을 BOKKI Chart(미출시) 보정용으로 설명하므로 Chart가 공개되지 않으면 심사자가 확인 못 함. 음성 따라가기는 [18]에서 실제 목소리로 재확인(메인 스레드 수정 `7646956` 뒤).
+- [ ] 1.0.3 심사: 연결된 빌드는 153(11/28 교체). 제출 전 확인(11/28 ASC 읽기): 인앱 상품 0개, 앱 자체 가격 USD 9.99 — 앱은 무료 다운로드+1회 구매 해제(PAY1120)라 이대로면 구매 해제를 팔 수 없고 유료 구매자에게도 결제 화면이 뜬다. 상품 등록과 앱 가격 Free 전환이 필요 [손]. 심사 메모는 `build/review-notes/review-notes-build153.txt`를 11/28 ASC에 반영(이전 132 본문은 `current-build132.txt`); 메모는 무료 다운로드·상품 등록을 전제로 적혀 있음. BOKKI Chart 심사 진행 확인. 심사 메모는 로컬 네트워크 권한을 BOKKI Chart(미출시) 보정용으로 설명하므로 Chart가 공개되지 않으면 심사자가 확인 못 함. 음성 따라가기는 [18]에서 실제 목소리로 재확인(메인 스레드 수정 `7646956` 뒤).
 - [ ] 사업자등록 [손]: 11/15 결정(유료 유지, 판매 시작 20일 안에 직접 등록, 업종·과세 유형은 세무서·세무사). EU 판매 [손]: EU 27개국 `CANNOT_SELL`(DSA 거래자 신고 없음 추정), 신고하면 주소·전화·메일이 EU 스토어에 공개.
 - [ ] REVIEW1111: HUD 지도 타일 요청(타일 좌표·IP가 `tiles.openfreemap.org`)을 ASC 개인정보 답변에 입력 [손]. ASC 영어·한국어 스크린샷 순서·문구, 8개 언어 설명 번역(원어민 검수 없음) [손]. 방침에 AirPods WAV·화면 녹화 반영·시행일 갱신(`docs/app-support-privacy.md`), 게시본에 옛 이름·심박수 문구 잔존 확인, WAV 보존 정책·LUT 가져오기 크기 상한. 블루투스 UID 평문 저장·확장 타깃 개인정보 매니페스트 미감사.
 - [ ] ERRSEND1126 문구: 게시한 처리방침(`bokkiyaw-site`)과 ASC 개인정보 답변이 새 전송 내용(오류 코드, Support code, 직전 진단 기록, PostHog 미국)과 맞는지 확인 [손].
