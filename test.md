@@ -11,7 +11,7 @@
 ## 1. 현재 상태 (2026-11-27)
 
 - main(11/27 `origin/main`에 push): FIX1126 `06062d7`, PHOTO48FIRST1126 `4c8dae0`, LIGHTPREV1127 `5f4ef4d`와 빌드 번호·문서 커밋. 이전 변경의 내용은 `git log`.
-- TestFlight: 1.0.3 **빌드 152**(`9de48b4` 기준, 151 이후 FIX1126·PHOTO48FIRST1126·LIGHTPREV1127 포함) 11/27 업로드, Delivery `2d27fa6b-5850-44f3-a0ec-ad5b8cd2ac3d`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/testflight/20261126T224859Z/verification.json`). 테스터 화면 노출과 152 설치본의 기기 실행은 미확인. 1.0.3 심사에 연결된 빌드는 149(바꾸지 않음).
+- TestFlight: 1.0.3 **빌드 153**(`9030e69` 기준, 앱 코드는 152와 같음) 11/27 업로드, Delivery `8d7e5d36-a505-4f7a-9463-d0b12e37cb6c`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/testflight/20261127T000921Z/verification.json`). 테스터 화면 노출과 153 설치본의 기기 실행은 미확인. 1.0.3 심사에 연결된 빌드는 149(바꾸지 않음).
 - 기기: [11] iPhone 11 Pro, [18] iPhone 18 Pro Max. 11/27 두 기기에서 단위 테스트를 실행했다.
 - 단위 테스트(`Scripts/run_device_unit_tests.sh <UDID>`, 11/27 `5f4ef4d`와 같은 코드): [18] 984개 건너뜀 36·실패 0(`build/validation/LIGHTPREV1127-unit18/`). [11] 984개 건너뜀 42·실패 1 `RideHUDLayoutTests.testHUDSPD1003LiveMapFollowsPositionAtEverySpeedWithNorthFixed`(지도 축척 0.05 허용 초과, `LIGHTPREV1127-unit11/`), 그 테스트만 재실행 통과(`-unit11-map/`). 같은 지도 테스트들은 11/26에도 간헐 실패(앱이 앞에 없으면 `foregroundMapPrecomputeRequired`로 추정, 원인 미확인).
 - 메뉴 스윕(11/26 FIX1126): [11] 17개 시나리오·컨트롤 552개·가려짐 0·무반응 0(`MENUSWEEP1121/20261126T210656/`), [18] 544개·가려짐 0·변화 없음 3(이미 현재값, `20261126T222916/`). 하네스 `Scripts/menu_sweep_ip11.sh`.
