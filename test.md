@@ -10,14 +10,14 @@
 
 ## 1. 현재 상태 (2026-11-28)
 
-- RELPAID1128(11/28 사용자 결정, main에 커밋·push): 유료 다운로드 US$4.99, 무료 체험·인앱 구입 없음. 구매 화면·접근 검사(앱·잠금화면 카메라 확장·`appContext`)·StoreKit 설정·인앱 상품 스크립트를 지움. ASC 앱 가격 US$4.99(한국 ₩7,700), EU 27개국 판매 지역 켬(175개 전부, readback), 18개 언어 설명·홍보 문구 반영. CameraContracts 호스트 시험 141/0 + swift-testing 42 통과, [11] 단위 테스트 982개·건너뜀 41·실패 0(`build/validation/RELPAID1128-unit11/`), 첫 화면에 구매 화면 없음. [18] 단위 테스트는 사용 중인 폰이라 중단(카메라 테스트 실패, `RELPAID1128-unit18/`), 다시 필요. 심사 연결 빌드 154에는 구매 화면이 있어 **제출 불가**(새 빌드 필요).
-- REVIEW1128(11/28, main에 커밋·push): `8c65c7f..b3966a8` 코드 리뷰에서 4건을 고침(3-0). TestFlight 154(심사 연결)에 포함.
+- RELPAID1128(11/28 사용자 결정, `ceea514`, main에 push): 유료 다운로드 US$4.99, 무료 체험·인앱 구입 없음. 구매 화면·접근 검사(앱·잠금화면 카메라 확장·`appContext`)·StoreKit 설정·인앱 상품 스크립트를 지움. ASC 앱 가격 US$4.99(한국 ₩7,700), 판매 지역 175곳(EU 27개국 포함), 18개 언어 설명·홍보 문구, 앱 개인정보 답변(충돌 데이터·기타 진단 데이터, 앱 기능, 연결 안 됨) 게시(readback). CameraContracts 호스트 시험 141/0 + swift-testing 42 통과.
+- REVIEW1128(11/28, main에 커밋·push): `8c65c7f..b3966a8` 코드 리뷰에서 4건을 고침(3-0). TestFlight 154부터 포함.
 - main(11/27 `origin/main`에 push): FIX1126 `06062d7`, PHOTO48FIRST1126 `4c8dae0`, LIGHTPREV1127 `5f4ef4d`와 빌드 번호·문서 커밋. 이전 변경의 내용은 `git log`.
-- TestFlight: 1.0.3 **빌드 154**(`4980244` 기준, REVIEW1128·PHOTO24FIRST1128 포함) 11/28 업로드, Delivery `d94dbbf3-b42d-4709-aa51-1a97d71367ee`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/testflight/20261128T060351Z/verification.json`). 이 archive가 `4980244`의 첫 Release 빌드이고, 그 커밋에서 단위 테스트는 다시 돌리지 않았다. 테스터 화면 노출과 154 설치본의 기기 실행은 미확인. 11/28 1.0.3 심사 연결 빌드를 154로 교체(아래 153 줄의 연결 기록은 교체 전).
-- 이전 TestFlight: 1.0.3 **빌드 153**(`9030e69` 기준, 앱 코드는 152와 같음) 11/27 업로드, Delivery `8d7e5d36-a505-4f7a-9463-d0b12e37cb6c`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/testflight/20261127T000921Z/verification.json`). 테스터 화면 노출과 153 설치본의 기기 실행은 미확인. 1.0.3에 연결된 빌드는 153(11/28 교체, ASC readback 확인; 버전 상태 `PREPARE_FOR_SUBMISSION`, 제출 중인 심사 없음). 심사 메모도 153 내용으로 갱신(11/28, readback 일치).
-- 기기: [11] iPhone 11 Pro, [18] iPhone 18 Pro Max. 11/27 두 기기에서 단위 테스트를 실행했다.
-- 단위 테스트(`Scripts/run_device_unit_tests.sh <UDID>`): 11/28 REVIEW1128 [11] 986개 건너뜀 41·실패 0(`build/validation/REVIEW1128-unit11/`), [18] 986개 건너뜀 36·실패 0(`REVIEW1128-unit18b/`). 이전 11/27 `5f4ef4d`와 같은 코드: [18] 984개 건너뜀 36·실패 0(`build/validation/LIGHTPREV1127-unit18/`), [11] 984개 건너뜀 42·실패 1 `RideHUDLayoutTests.testHUDSPD1003LiveMapFollowsPositionAtEverySpeedWithNorthFixed`(지도 축척 0.05 허용 초과, `LIGHTPREV1127-unit11/`), 그 테스트만 재실행 통과(`-unit11-map/`). 같은 지도 테스트들은 11/26에도 간헐 실패(앱이 앞에 없으면 `foregroundMapPrecomputeRequired`로 추정, 원인 미확인).
-- 메뉴 스윕(11/26 FIX1126): [11] 17개 시나리오·컨트롤 552개·가려짐 0·무반응 0(`MENUSWEEP1121/20261126T210656/`), [18] 544개·가려짐 0·변화 없음 3(이미 현재값, `20261126T222916/`). 하네스 `Scripts/menu_sweep_ip11.sh`.
+- TestFlight: 1.0.3 **빌드 155**(`ceea514` + 빌드 번호, `16d158f`) 11/28 업로드, Delivery·ASC build id `ec98df25-26aa-4f39-bcdf-40d896574850`, `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/testflight/20261128T110235Z/verification.json`). Release(확장 포함) 빌드 통과. 1.0.3에 연결하고 심사 메모를 유료 내용으로 교체(readback 일치, `PREPARE_FOR_SUBMISSION`, 제출 안 함). 테스터 화면 노출과 155 TestFlight 설치본 실행은 미확인.
+- 기기: [11] iPhone 11 Pro, [18] iPhone 18 Pro Max.
+- 단위 테스트(`Scripts/run_device_unit_tests.sh <UDID>`, 폰을 쓰는 중이면 카메라 테스트가 실패함): 11/28 RELPAID1128 [11] 982개 건너뜀 41·실패 0(`build/validation/RELPAID1128-unit11/`), [18] 982개 건너뜀 36·실패 0(`RELPAID1128-unit18b/`). 지도 테스트 `RideHUDLayoutTests`의 간헐 실패는 11/26·27에 있었음(앱이 앞에 없으면 `foregroundMapPrecomputeRequired`로 추정, 원인 미확인).
+- 메뉴 스윕(11/28 RELPAID1128 Debug): [11] 17개 시나리오·컨트롤 552개·가려짐 0·무반응 0(`MENUSWEEP1121/20261128T203139/`; 스윕 시작이 실행 45분 뒤여서 스크립트는 시간 초과, 결과는 따로 수집, 지연 원인 미확인). [18]은 11/26 544개·가려짐 0·변화 없음 3(`20261126T222916/`). 하네스 `Scripts/menu_sweep_ip11.sh`.
+- 모드별 촬영·저장(11/28 RELPAID1128 Debug, [11], `IP11NIGHT1101/RELPAID1128-ip11`): Video·Multi Camera·Dual Aspect·Creator 3초 녹화와 Photo·Portrait·Multi Photo 2장씩 모두 `completed`, 사진 앱 저장 readback.
 - 호스트(11/23): ShotGuideCameraKit 실패 0, CameraLUTKit 297/0(건너뜀 22)+3/0, CameraContracts 156/0+42, CameraOverlayKit 19/0+47, CameraQualityKit 164/0(건너뜀 5). 11/26 ShotGuideCameraKit 실패 0, 서명 없는 Release generic iOS 빌드 성공(`FIX1126-host/`).
 - UI 테스트(`ShotGuideUITests`)는 안 돌림(DEVCTL1030). PostHog: Debug 수신 확인(`-ShotGuideDebugDiagnosticsSelfTest <tag>`, 두 iPhone), Release(`production`) 수신 미확인.
 - 밤샘 결과(NIGHT1123): `build/validation/NIGHT1123/`, `build/validation/IP11NIGHT1101/NIGHT1123-*.results.jsonl`.
@@ -29,8 +29,8 @@
 ```text
 BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다음 루트 test.md를 읽어라. 필요한 주제 문서는 docs/README.md 목록에서 고른다.
 
-현재 상태(2026-11-28): RELPAID1128(유료 다운로드 US$4.99, 체험·인앱 구입 제거)을 main에 커밋·push했다(1절). 최신 TestFlight는 154(`4980244`)이고 구매 화면이 남아 있어 심사에 낼 수 없다. 출시 준비 남은 것은 6절(새 빌드·심사 연결·심사 메모, ASC 앱 개인정보 답변, 홈페이지). 커밋·빌드업·심사 제출은 내가 말할 때만.
-마지막 테스트(11/28, REVIEW1128): [11] 986개 건너뜀 41·실패 0, [18] 986개 건너뜀 36·실패 0.
+현재 상태(2026-11-28): 유료 다운로드 US$4.99(체험·인앱 구입 없음, RELPAID1128)이 main과 TestFlight 155에 반영됐고 155가 1.0.3 심사 버전에 연결돼 있다(심사 메모·앱 개인정보 게시 완료, 제출 안 함). 남은 출시 작업은 6절(제출, 홈페이지 운영 배포, [손]). 커밋·빌드업·심사 제출·운영 배포는 내가 말할 때만.
+마지막 테스트(11/28, RELPAID1128): [11] 982개 건너뜀 41·실패 0, [18] 982개 건너뜀 36·실패 0.
 
 24 MP Glow 첫 장이 드물게 12 MP로 나오는 문제(34회 중 4회)는 11/28 비교까지 원인 미확인(3-0 PHOTO48FIRST1126). 더 조사하려면 조건당 30회 이상이 필요하다(`PHOTO24A-ip18` 배치, 약 40초/회).
 
@@ -47,9 +47,9 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 
 | # | 할 일 | 누가·어디 | 절 |
 |---|---|---|---|
-| A1 | 유료 전환 마무리: 커밋·새 빌드·심사 연결 교체·심사 메모, ASC 앱 개인정보 답변, 홈페이지 | 승인·[손] | 6 |
-| A2 | 새 빌드 테스터 화면 노출과 설치본 확인 | [손] | 4-8 |
-| A2b | 스토어 등록 남은 것(11/24 문구·스크린샷 6장(iPhone 6.7")·미리보기 영상 18초(886x1920)를 18개 언어에 올림, 전부 COMPLETE; 소스는 11랩스 사진·영상, 합성 `Scripts/store_shots_cam.py`·업로드 `Scripts/testflight/screenshots_upload.py`·`preview_upload.py`; 영상 SAR 1:1 아니면 ASC가 ASSET_FAILED; 6.5" 스크린샷 6장·영상도 18개 언어에 올림(COMPLETE); iPad는 iPhone 전용 앱이라 불필요; Duo 세트(`APP_IPHONE_DUO`)는 다른 앱 이미지라 10개 언어에서 삭제함(11/24); 11/24 점검: 1.0.3에 연결된 빌드는 132였고 148로 교체함, 인앱 상품 0개, 심사 연락처·메모는 채워짐, 앱 개인정보 답변은 API로 못 읽어 미확인; 실제 사람이 본 화면 확인은 남음): 심사 메모·연령 등급·앱 개인정보 답변 확인 | [손]+코드 | 6 |
+| A1 | 심사 제출(사용자 지시 뒤), 홈페이지 운영 배포(대표 승인) | 승인 | 6 |
+| A2 | 빌드 155 테스터 화면 노출과 설치본 확인 | [손] | 4-8 |
+| A2b | 스토어 등록 남은 것(11/24 문구·스크린샷 6장(iPhone 6.7")·미리보기 영상 18초(886x1920)를 18개 언어에 올림, 전부 COMPLETE; 소스는 11랩스 사진·영상, 합성 `Scripts/store_shots_cam.py`·업로드 `Scripts/testflight/screenshots_upload.py`·`preview_upload.py`; 영상 SAR 1:1 아니면 ASC가 ASSET_FAILED; 6.5" 스크린샷 6장·영상도 18개 언어에 올림(COMPLETE); iPad는 iPhone 전용 앱이라 불필요; Duo 세트(`APP_IPHONE_DUO`)는 다른 앱 이미지라 10개 언어에서 삭제함(11/24); 11/24 점검: 1.0.3에 연결된 빌드는 132였고 148로 교체함, 심사 연락처·메모는 채워짐; 실제 사람이 본 화면 확인은 남음): 연령 등급 확인 | [손]+코드 | 6 |
 | A3 | 손 확인: Portrait 심도 슬라이더 빠르게 끌기, AirPods 녹음 중 일시정지·재개·정지, 인터벌 링 회전·00시 촬영, 인터벌 Enter 버튼, Portrait 연속 촬영 때 조절 화면 흐름 | [손][11] | 3-0 |
 | A8 | Multi Camera: 늦은 시작 복구(멈춤 재현 방법 필요), Speaker·Split 프롬프터 후 레이아웃 유지, 4초 시작 제한 | [11][18] | 3-0 |
 | A9 | 저장 경로 기기 확인: writer 실패 부분 저장, 처리 포기 원본 게시, 은퇴 표식, Horizon 켠 사진(11/28 장시간 사진 프로브는 `-ShotGuideDebugHorizon`이 적용되지 않아 `horizon_on=false`, 확인 못 함)·Multi Photo 메모리 | [11] | 3-0 |
@@ -344,7 +344,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 
 ### 4-8. 출시 (빌드)
 - [ ] [손] 최신 TestFlight 빌드(1절)의 테스터 화면 노출과 설치본 실기기 동작 확인(업로드는 ASC VALID·Internal 포함까지만 확인).
-- [ ] [11][18][손] RELPAID1128: 새 설치에서 구매 화면 없이 카메라가 바로 열림, 이전 빌드(구매 화면)에서 업데이트, 잠금화면 카메라·Controls 위젯이 첫 실행 전후에 열리고 저장됨.
+- [ ] [11][18][손] RELPAID1128: [18] 모드별 촬영·저장(큐 `IP11NIGHT1101/RELPAID1128-ip18.json`, `BOKKI_DEVICE=<UDID> python3 -I Scripts/devicectl_night_ip11.py RELPAID1128-ip18`), 155 TestFlight 설치본 새 설치와 구매 화면 빌드(154 이하)에서 업데이트 [손], 잠금화면 카메라·Controls 위젯이 첫 실행 전후에 열리고 저장됨 [손].
 - [ ] [손] QAREL1114 AUDIT1113 수정(Debug 삭제 후 TestFlight 새 설치로 권한 초기화): 마이크 거부 영상 10초(C3 소리 없이 저장·알림), 사진 권한 거부 후 허용(A3 찍어 둔 사진 들어감·"It will retry"), 처리 중 2회 강제 종료→Failed+Retry(B1), 사진 연속 촬영 직후 강제 종료·재실행 2회 저장, 위치 권한 문구. 결정 반영: Location Tagging 끈 사진에 위치 없음, About의 Privacy Policy·Open-Source Notices·메일 링크, 녹화 중 자동 정지 알림, 출력 크기 문구·앨범 이름("BOKKI CAM")·"Support code". 문제는 About 버전과 Support code를 남김. 사진 파일명 `ShotGuide-…`은 그대로.
 
 ## 5. 결정 대기
@@ -363,12 +363,12 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 
 ## 6. 출시·손 작업
 
-- [ ] RELPAID1128 남은 것: (1) 커밋·빌드업(사용자 요청) → 새 빌드를 1.0.3에 연결, 심사 메모를 `build/review-notes/review-notes-paid.txt`로 교체. (2) **ASC 앱 개인정보 답변이 "데이터가 수집되지 않음"**(11/28 웹 읽기)인데 앱은 오류 때 PostHog로 진단을 보내고 `PrivacyInfo.xcprivacy`는 충돌 데이터·기타 진단 데이터(앱 기능, 연결 안 됨, 추적 없음)를 선언 — 제출 전에 맞춰야 함. (3) 쓰지 않는 인앱 상품 2개(`unlock`·`trial7`, READY_TO_SUBMIT)는 심사에 넣지 않음, 삭제는 사용자 결정(지우면 상품 ID 재사용 불가).
-- [ ] 1.0.3 심사 준비(11/28 ASC): `PREPARE_FOR_SUBMISSION`, 연결 빌드 154(구매 화면 있음, 교체 필요). 갖춰진 것: 18개 언어 이름·부제·설명·키워드·홍보 문구·지원/마케팅/개인정보 URL, 언어별 스크린샷 6장(6.5"·6.7")과 미리보기 영상, 심사 연락처, 카테고리(사진 및 비디오·그래픽 및 디자인), 연령 4+(한국 전체, 브라질 AL; API의 `datingAndRelationships`·`sharedLocation`은 비어 있음), 콘텐츠 권한, 수출 규정(비면제 암호화 없음), 승인 후 자동 출시, 앱 가격 US$4.99, 판매 지역 175곳, 유료 앱 계약·은행·세금·DSA(EU 27개국)·한국 전자상거래 정보 활성(11/28 웹 읽기). BOKKI Chart는 App Store 무료 출시. 음성 따라가기는 [18] 실제 목소리 재확인. 심사 제출은 사용자가 말할 때만.
+- [ ] 1.0.3 심사 제출: 사용자가 말할 때만. 11/28 상태 `PREPARE_FOR_SUBMISSION`, 빌드 155 연결, 승인 후 자동 출시. 쓰지 않는 인앱 상품 2개(`unlock`·`trial7`, READY_TO_SUBMIT)는 심사에 넣지 않고 남겨 둠(11/28 결정).
+- [ ] ASC에 갖춰진 것(11/28): 18개 언어 이름·부제·설명·키워드·홍보 문구·지원/마케팅/개인정보 URL, 언어별 스크린샷 6장(6.5"·6.7")과 미리보기 영상, 심사 연락처, 카테고리(사진 및 비디오·그래픽 및 디자인), 연령 4+(한국 전체, 브라질 AL; API의 `datingAndRelationships`·`sharedLocation`은 비어 있음), 콘텐츠 권한, 수출 규정(비면제 암호화 없음), 승인 후 자동 출시, 앱 가격 US$4.99, 판매 지역 175곳, 유료 앱 계약·은행·세금·DSA(EU 27개국)·한국 전자상거래 정보 활성(11/28 웹 읽기). BOKKI Chart는 App Store 무료 출시. 음성 따라가기는 [18] 실제 목소리 재확인.
 - [ ] 사업자등록 [손]: 11/15 결정(유료 유지, 판매 시작 20일 안에 직접 등록, 업종·과세 유형은 세무서·세무사). EU 판매: 11/28 27개국 켬(DSA 활성).
 - [ ] REVIEW1111: HUD 지도 타일 요청(타일 좌표·IP가 `tiles.openfreemap.org`)을 ASC 개인정보 답변에 입력 [손]. ASC 영어·한국어 스크린샷 순서·문구, 8개 언어 설명 번역(원어민 검수 없음) [손]. 방침에 AirPods WAV·화면 녹화 반영·시행일 갱신(`docs/app-support-privacy.md`), 게시본에 옛 이름·심박수 문구 잔존 확인, WAV 보존 정책·LUT 가져오기 크기 상한. 블루투스 UID 평문 저장·확장 타깃 개인정보 매니페스트 미감사.
-- [ ] ERRSEND1126 문구: 게시한 처리방침(`bokkiyaw-site`)과 ASC 개인정보 답변이 새 전송 내용(오류 코드, Support code, 직전 진단 기록, PostHog 미국)과 맞는지 확인 [손].
-- [ ] 홈페이지(`bokkiyaw-site`): 별도 워크트리(브랜치 `cam-release-copy`)의 CAM 3개 페이지를 유료 US$4.99·인앱 없음으로 맞춤. 커밋·preview·실제 배포(대표 승인), 출시 후 App Store 링크. 운영 페이지는 아직 US$9.99.
+- [ ] ERRSEND1126 문구: 게시한 처리방침(`bokkiyaw-site`)이 새 전송 내용(오류 코드, Support code, 직전 진단 기록, PostHog 미국)과 맞는지 확인 [손].
+- [ ] 홈페이지(`bokkiyaw-site`): CAM 3개 페이지(US$4.99·인앱 없음·위치 태그 기본 켜짐·시행일 11/28)를 브랜치 `cam-release-copy` 커밋 `93488bf`(`53f299b` 위, push 안 함)로 만들어 preview(`https://preview.bokkiyaw.pages.dev`)에서 확인. 패치 `build/review-notes/cam-site-release.patch`. 운영 배포는 대표 승인 뒤(운영 페이지는 아직 US$9.99), 출시 후 App Store 링크.
 
 ## 7. 불확실 (재현·확인 먼저)
 
