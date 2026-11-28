@@ -3,6 +3,7 @@ import CameraMediaProcessing
 import enum CameraLUTRender.CameraLUTPresets
 import CameraHardwareKit
 import Foundation
+import ImagePipeline
 import StillModes
 import CameraCore
 import VideoModes
@@ -209,7 +210,10 @@ final class CameraRecordingRepeatProbe {
             "active_lens_id": camera.capability.activeVideoDeviceID ?? "unavailable",
             "applied_layout": appliedLayout,
             "applied_dual_video_configuration": String(describing: camera.appliedDualVideoConfiguration),
-            "applied_dual_aspect_configuration": String(describing: camera.dualAspectLensSupport.appliedConfiguration)
+            "applied_dual_aspect_configuration": String(describing: camera.dualAspectLensSupport.appliedConfiguration),
+            // NEXT1128: what jetsam counts, now and at its highest since launch.
+            "footprint_mb": String(Int(ProcessMemoryFootprint.current().footprintMegabytes)),
+            "footprint_peak_mb": String(Int(ProcessMemoryFootprint.current().lifetimePeakMegabytes))
         ]) { _, new in new }
         rows.append(row)
         await save("running")

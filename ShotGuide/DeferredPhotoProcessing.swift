@@ -6,6 +6,7 @@ import CameraMediaProcessing
 import CameraQualityRender
 import CoreLocation
 import CoreImage
+import enum MultiPhotoModeRuntime.MultiPhotoProductionResultPolicy
 import struct MultiPhotoModeRuntime.MultiPhotoStagedResult
 import enum CameraCore.CaptureOutputStoragePolicy
 import Foundation
@@ -95,6 +96,9 @@ actor DeferredPhotoProcessing {
         jobStore: DeferredPhotoJobStore = DeferredPhotoJobStore(),
         photoLibraryWriter: DeferredPhotoLibraryWriter = .live
     ) {
+        // NEXT1128: process-wide, as `stills` is; every cinema still this app draws takes the same size.
+        CameraCinemaProcessor.stills.spatialLongEdge = MultiPhotoProductionResultPolicy.cinemaStillLayerLongEdge(
+            physicalMemory: ProcessInfo.processInfo.physicalMemory)
         let foregroundContext = processingContext ?? CIContext(options: [.cacheIntermediates: false])
         let softwareContext = backgroundProcessingContext ?? CIContext(options: [
             .cacheIntermediates: false,
@@ -186,9 +190,12 @@ actor DeferredPhotoProcessing {
         func applyLightEffect(_ effect: CameraLightEffect, to data: Data, stampFields: [String: String],
                               usesSoftwareRenderer: Bool) -> (data: Data, cinemaDrawn: Bool)? {
             // RELREVIEW1124: this call's own cinema frames (see `processSinglePhoto`).
-            let (result, reports) = CameraCinemaReportCapture.capture {
-                CameraLightEffectEncoder.apply(effect, to: data, stampFields: stampFields,
-                                               context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext)
+            // NEXT1128: each lens's decoded and rendered pictures go before the next one starts.
+            let (result, reports) = autoreleasepool {
+                CameraCinemaReportCapture.capture {
+                    CameraLightEffectEncoder.apply(effect, to: data, stampFields: stampFields,
+                                                   context: usesSoftwareRenderer ? backgroundProcessingContext : processingContext)
+                }
             }
             // CINEMACOLOR1123: the still without a look goes through here.
             if effect.cinemaStack?.isEmpty == false {
@@ -226,10 +233,12 @@ actor DeferredPhotoProcessing {
             try Task.checkCancellation()
             let processor = MultiPhotoImageProcessor(
                 processor: usesSoftwareRenderer ? backgroundImageProcessor : imageProcessor)
-            let (result, reports) = try CameraCinemaReportCapture.capture {
-                try processor.process(originalData: originalData, selection: selection,
-                                      library: library, outputFormat: outputFormat,
-                                      lightEffect: lightEffect)
+            let (result, reports) = try autoreleasepool {
+                try CameraCinemaReportCapture.capture {
+                    try processor.process(originalData: originalData, selection: selection,
+                                          library: library, outputFormat: outputFormat,
+                                          lightEffect: lightEffect)
+                }
             }
             return (result.data, result.lutIdentifier, result.lutIntensity, CameraLightEffect.cinemaDrawn(reports))
         }

@@ -9,6 +9,8 @@ final class MultiPhotoProductionResultPolicyTests: XCTestCase {
         XCTAssertTrue(MultiPhotoProductionResultPolicy.holdsShutterUntilProcessed(physicalMemory: 2_900_000_000))
         XCTAssertFalse(MultiPhotoProductionResultPolicy.holdsShutterUntilProcessed(physicalMemory: 5_700_000_000))
         XCTAssertFalse(MultiPhotoProductionResultPolicy.holdsShutterUntilProcessed(physicalMemory: 12_000_000_000))
+        XCTAssertEqual(MultiPhotoProductionResultPolicy.cinemaStillLayerLongEdge(physicalMemory: 3_972_000_000), 2_016)
+        XCTAssertNil(MultiPhotoProductionResultPolicy.cinemaStillLayerLongEdge(physicalMemory: 12_000_000_000))
     }
 
     func testProductionRoleOrderRemainsRearWideThenTelephotoSequence() {

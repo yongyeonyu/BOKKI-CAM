@@ -476,6 +476,13 @@ public final class CameraCinemaProcessor: @unchecked Sendable {
             report.skipped = "unavailable"
             return finish(image)
         }
+        // NEXT1128: a still with only colour steps needs no work buffers; the composite draws it, tiled by Core Image.
+        // The one-pass chain holds three half-float pictures (about 290 MB at 12 MP), which Multi Photo's three
+        // stills could not afford on a 4 GB phone.
+        if !isTemporal, steps.allSatisfy(\.isColour) {
+            return finish(processReduced(image, canvas: canvas, layer: (width, height), steps: steps, stack: stack,
+                                         load: load, gpu: gpu, untaggedSpace: untaggedSpace, report: &report) ?? image)
+        }
         if width * height > pixelLimit || requestedLongEdge.map({ Double(max(width, height)) > $0 }) == true {
             guard let layer = Self.layerSize(width: width, height: height, requestedLongEdge: requestedLongEdge,
                                              pixelLimit: pixelLimit, largePictureLongEdge: largePictureLongEdge) else {

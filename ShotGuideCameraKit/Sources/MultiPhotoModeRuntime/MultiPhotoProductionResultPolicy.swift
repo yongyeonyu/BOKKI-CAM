@@ -38,6 +38,13 @@ public enum MultiPhotoProductionResultPolicy {
         Double(physicalMemory) / 1_073_741_824 < 5
     }
 
+    /// NEXT1128: the long edge a still's cinema blur, glow and lens layers run at on a 4 GB phone and smaller (the
+    /// colour stage and the detail stay at full size). nil runs them at the picture's own size. At 12 MP the layers'
+    /// full-size half-float buffers took iPhone 11 Pro past 1 GB during a three-lens take, and it was killed.
+    public static func cinemaStillLayerLongEdge(physicalMemory: UInt64) -> Double? {
+        holdsShutterUntilProcessed(physicalMemory: physicalMemory) ? 2_016 : nil
+    }
+
     public static func delivery(
         requestedRoles: [MultiCameraRole],
         capturedRoles: [MultiCameraRole]

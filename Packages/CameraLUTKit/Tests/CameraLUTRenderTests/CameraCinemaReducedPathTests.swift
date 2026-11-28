@@ -103,9 +103,17 @@ final class CameraCinemaReducedPathTests: XCTestCase {
         let stack = CameraCinemaStack(print: CameraCinemaPrint(intensity: 1, splitTone: 0.8, bleachBypass: 0.6))
         let processor = reduced()
         let out = Cinema.read(processor.process(source.image, canvas: source.canvas, stack: stack), w, h)
-        let full = Cinema.read(CameraCinemaProcessor(temporal: false).process(source.image, canvas: source.canvas, stack: stack), w, h)
+        // NEXT1128: stills with only colour steps take the composite too; a take's processor runs the one-pass chain.
+        let chain = CameraCinemaProcessor(temporal: true)
+        let full = Cinema.read(chain.process(source.image, canvas: source.canvas, stack: stack), w, h)
+        let still = CameraCinemaProcessor(temporal: false)
+        let direct = Cinema.read(still.process(source.image, canvas: source.canvas, stack: stack), w, h)
         XCTAssertNil(processor.lastReport.skipped)
+        XCTAssertNil(chain.lastReport.skipped)
+        XCTAssertNil(still.lastReport.skipped)
+        XCTAssertNil(still.lastReport.layerLongEdge)
         XCTAssertLessThan(Cinema.maxDifference(out, full), 0.002, "colour only: the same picture, pixel for pixel")
+        XCTAssertLessThan(Cinema.maxDifference(direct, full), 0.002, "a colour-only still matches the one-pass chain")
         XCTAssertGreaterThan(Cinema.maxDifference(out, source), 0.02, "and the print did draw")
     }
 
