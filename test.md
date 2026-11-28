@@ -10,9 +10,10 @@
 
 ## 1. 현재 상태 (2026-11-28)
 
-- REVIEW1128(11/28, main에 커밋·push): `8c65c7f..b3966a8` 코드 리뷰에서 4건을 고침(3-0). 빌드 153(심사 연결)에는 없는 수정이므로, 반영하려면 새 빌드업·심사 빌드 교체가 필요하다(사용자 요청 시).
+- REVIEW1128(11/28, main에 커밋·push): `8c65c7f..b3966a8` 코드 리뷰에서 4건을 고침(3-0). TestFlight 154에 포함됐고 빌드 153(심사 연결)에는 없다. 심사에 반영하려면 심사 빌드 교체가 필요하다(사용자 요청 시).
 - main(11/27 `origin/main`에 push): FIX1126 `06062d7`, PHOTO48FIRST1126 `4c8dae0`, LIGHTPREV1127 `5f4ef4d`와 빌드 번호·문서 커밋. 이전 변경의 내용은 `git log`.
-- TestFlight: 1.0.3 **빌드 153**(`9030e69` 기준, 앱 코드는 152와 같음) 11/27 업로드, Delivery `8d7e5d36-a505-4f7a-9463-d0b12e37cb6c`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/testflight/20261127T000921Z/verification.json`). 테스터 화면 노출과 153 설치본의 기기 실행은 미확인. 1.0.3에 연결된 빌드는 153(11/28 교체, ASC readback 확인; 버전 상태 `PREPARE_FOR_SUBMISSION`, 제출 중인 심사 없음). 심사 메모도 153 내용으로 갱신(11/28, readback 일치).
+- TestFlight: 1.0.3 **빌드 154**(`4980244` 기준, REVIEW1128·PHOTO24FIRST1128 포함) 11/28 업로드, Delivery `d94dbbf3-b42d-4709-aa51-1a97d71367ee`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/testflight/20261128T060351Z/verification.json`). 이 archive가 `4980244`의 첫 Release 빌드이고, 그 커밋에서 단위 테스트는 다시 돌리지 않았다. 테스터 화면 노출과 154 설치본의 기기 실행은 미확인.
+- 이전 TestFlight: 1.0.3 **빌드 153**(`9030e69` 기준, 앱 코드는 152와 같음) 11/27 업로드, Delivery `8d7e5d36-a505-4f7a-9463-d0b12e37cb6c`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/testflight/20261127T000921Z/verification.json`). 테스터 화면 노출과 153 설치본의 기기 실행은 미확인. 1.0.3에 연결된 빌드는 153(11/28 교체, ASC readback 확인; 버전 상태 `PREPARE_FOR_SUBMISSION`, 제출 중인 심사 없음). 심사 메모도 153 내용으로 갱신(11/28, readback 일치).
 - 기기: [11] iPhone 11 Pro, [18] iPhone 18 Pro Max. 11/27 두 기기에서 단위 테스트를 실행했다.
 - 단위 테스트(`Scripts/run_device_unit_tests.sh <UDID>`): 11/28 REVIEW1128 [11] 986개 건너뜀 41·실패 0(`build/validation/REVIEW1128-unit11/`), [18] 986개 건너뜀 36·실패 0(`REVIEW1128-unit18b/`). 이전 11/27 `5f4ef4d`와 같은 코드: [18] 984개 건너뜀 36·실패 0(`build/validation/LIGHTPREV1127-unit18/`), [11] 984개 건너뜀 42·실패 1 `RideHUDLayoutTests.testHUDSPD1003LiveMapFollowsPositionAtEverySpeedWithNorthFixed`(지도 축척 0.05 허용 초과, `LIGHTPREV1127-unit11/`), 그 테스트만 재실행 통과(`-unit11-map/`). 같은 지도 테스트들은 11/26에도 간헐 실패(앱이 앞에 없으면 `foregroundMapPrecomputeRequired`로 추정, 원인 미확인).
 - 메뉴 스윕(11/26 FIX1126): [11] 17개 시나리오·컨트롤 552개·가려짐 0·무반응 0(`MENUSWEEP1121/20261126T210656/`), [18] 544개·가려짐 0·변화 없음 3(이미 현재값, `20261126T222916/`). 하네스 `Scripts/menu_sweep_ip11.sh`.
@@ -27,7 +28,7 @@
 ```text
 BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다음 루트 test.md를 읽어라. 필요한 주제 문서는 docs/README.md 목록에서 고른다.
 
-현재 상태(2026-11-28): REVIEW1128 코드 리뷰 수정 4건·시험·프로브·문서를 main에 커밋·push했다(`git log`; 1절, 3-0). TestFlight·심사 연결 빌드(153)에는 이 수정이 없다. 심사 빌드 교체·심사 제출은 내가 말할 때만.
+현재 상태(2026-11-28): REVIEW1128 코드 리뷰 수정 4건·시험·프로브·문서를 main에 커밋·push했다(`git log`; 1절, 3-0). 최신 TestFlight는 154(11/28, `4980244`, VALID·Internal 확인, 설치본 미확인)이고 이 수정이 들어 있다. 심사 연결 빌드는 153(수정 없음). 심사 빌드 교체·심사 제출은 내가 말할 때만.
 마지막 테스트(11/28, REVIEW1128): [11] 986개 건너뜀 41·실패 0, [18] 986개 건너뜀 36·실패 0.
 
 24 MP Glow 첫 장이 드물게 12 MP로 나오는 문제(34회 중 4회)는 11/28 비교까지 원인 미확인(3-0 PHOTO48FIRST1126). 더 조사하려면 조건당 30회 이상이 필요하다(`PHOTO24A-ip18` 배치, 약 40초/회).
