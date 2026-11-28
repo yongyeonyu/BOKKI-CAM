@@ -659,12 +659,6 @@ extension CameraCaptureController {
             stopPhotoInterval(reason: "shutter")
             return
         }
-        // RELREVIEW1122: stop and cancel above still work; nothing new starts once use has ended.
-        guard CameraAccessGate.allowsNewCapture else {
-            if isPhotoIntervalRunning { stopPhotoInterval(reason: "access_ended") }
-            rejectCapture(for: settings.mode, reason: "access_ended")
-            return
-        }
         if !photoIntervalLoop.bypass, settings.mode == .photo, settings.photoIntervalSeconds > 0 {
             startPhotoInterval(source: source)
             return

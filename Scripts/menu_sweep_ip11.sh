@@ -33,7 +33,7 @@ lock="/tmp/bokki-device-$device.lock"
 mkdir "$lock" 2>/dev/null || { echo "기기를 다른 세션이 쓰고 있습니다: $lock" >&2; exit 1; }
 trap 'rmdir "$lock" 2>/dev/null || true' EXIT
 xcrun devicectl device install app --device "$device" /Volumes/BOKKICamWork/dd/Build/Products/Debug-iphoneos/ShotGuide.app > "$out/install.log" 2>&1
-args=(-ShotGuideAccess unlocked -ShotGuideUITestPerformance -ShotGuideUITestMenuSweep -ShotGuideUITestRunToken "$stamp")
+args=(-ShotGuideUITestPerformance -ShotGuideUITestMenuSweep -ShotGuideUITestRunToken "$stamp")
 [[ -n "$scenarios" ]] && args+=(-ShotGuideUITestMenuSweepScenarios "$scenarios")
 xcrun devicectl device process launch --device "$device" --terminate-existing com.taption.shotguide -- "${args[@]}" > "$out/launch.log" 2>&1
 remote="Documents/MENUSWEEP1121/$stamp"

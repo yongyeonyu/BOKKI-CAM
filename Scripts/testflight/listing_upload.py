@@ -49,7 +49,7 @@ def main():
     ibase = iexisting["en-US"]["attributes"]
     folder = os.path.join(ROOT, "store", "l10n")
     for name in sorted(os.listdir(folder)):
-        if not name.endswith(".json"):
+        if not name.endswith(".json") or name.startswith("captions-"):   # captions are for the screenshots
             continue
         locale = name[:-5]
         if only and locale not in only:

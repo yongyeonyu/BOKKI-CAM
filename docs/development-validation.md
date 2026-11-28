@@ -32,7 +32,6 @@ APP=/Volumes/BOKKICamWork/dd/Build/Products/Debug-iphoneos/ShotGuide.app
 xcrun devicectl device install app --device <ID> "$APP"
 xcrun devicectl device process launch --device <ID> com.taption.shotguide
 ```
-PAY1120: 접근은 7일 무료 체험 뒤 일회성 구매(StoreKit 상품 `com.taption.shotguide.unlock`)로 열린다. 체험 시작 전·종료 뒤에는 카메라 대신 구매 화면이 뜬다. 프로브·테스트 실행에는 앱 인자 `-- -ShotGuideAccess unlocked`를 붙인다(Debug·acceptance 빌드 전용, 값은 `notStarted|trial|expired|unlocked`이고 화면 확인에도 쓴다). `Scripts/run_device_unit_tests.sh`는 `unlocked`를 이미 넣는다. 로컬 StoreKit 파일은 `ShotGuide/Products.storekit`(스킴에 연결됨).
 `BSErrorCodeDescription = Locked`면 설치는 됐고 기기 잠금 때문에 실행만 실패한 것이다. 실행 전 기기 잠금 `/tmp/bokki-device-<ID>.lock`을 `mkdir`로 잡는다(남의 잠금은 지우지 않는다).
 
 ## 진단 로그
@@ -91,7 +90,7 @@ Scripts/menu_sweep_ip11.sh <UDID> "" --no-build  # 이미 빌드한 앱으로
 
 - 하는 일: 시나리오(Photo, Portrait, Video, Multi Photo, Multi Camera 3배치, Dual Aspect 2배치, Creator의 PiP/Single × Overlay/Separate × 빈 대본/대본)마다 접근성 트리에서 식별자(`shotguide.*`)가 있는 버튼을 모두 찾아 ① 위 레이어가 그 자리의 터치를 가져가는지 판정하고(`UISweepOcclusion`, 레이어는 화면이 `recordSweepLayers`로 등록) ② `accessibilityActivate()`로 눌러 화면·설정이 바뀌는지 본 뒤 ③ 연 것을 모두 닫습니다.
 - 결과: `build/validation/MENUSWEEP1121/<시각>/summary.txt`·`sweep.json`·`*.jpg`. `blocked`는 가려진 컨트롤, `no_change`는 눌러도 변화가 없는 컨트롤(캡처를 보고 판정: 이미 선택된 값 다시 누르기는 정상), `disabled`는 꺼진 컨트롤과 그 힌트, `not_pressed`는 일부러 안 누르는 것(셔터, 모드 레일, 삭제·구매·앱 밖으로 나가는 것).
-- 직접 실행: `-ShotGuideAccess unlocked -ShotGuideUITestPerformance -ShotGuideUITestMenuSweep [-ShotGuideUITestMenuSweepScenarios <접두어,…>] [-ShotGuideUITestRunToken <이름>]` → `Documents/MENUSWEEP1121/<이름>/sweep.json`, 로그 `menu_sweep_started`·`menu_sweep_step`·`menu_sweep_finished`.
+- 직접 실행: `-ShotGuideUITestPerformance -ShotGuideUITestMenuSweep [-ShotGuideUITestMenuSweepScenarios <접두어,…>] [-ShotGuideUITestRunToken <이름>]` → `Documents/MENUSWEEP1121/<이름>/sweep.json`, 로그 `menu_sweep_started`·`menu_sweep_step`·`menu_sweep_finished`.
 - 못 보는 것: 실제 손가락 제스처(드래그·핀치·길게 누르기), 시스템 메뉴 안쪽 항목, 등록하지 않은 레이어(깊이 모니터·스코프·HUD 위젯을 끌어다 놓은 위치), 녹화 중 상태. 이들은 `test.md`의 [손] 항목으로 확인합니다.
 - 새 화면 레이어가 터치를 받게 만들면 `recordSweepLayers`에 등록하고, 새 컨트롤에는 `accessibilityIdentifier("shotguide.…")`를 붙여야 스윕에 잡힙니다.
 

@@ -14,7 +14,7 @@
 
 ## 유지할 제품 결정
 - 출시 우선순위(11/4): Stop 직후 사진·영상 저장이 먼저다(30분 Multi Camera도). 그걸 못 지키는 기능은 끈다. 기능 순위 1 Multi Camera, 2 Horizon, 3 Action, 4 LUT, 5 HUD, 6 Enhanced Mic(AirPods 녹음은 따로 높음). 기능이 부딪히면 높은 순위를 지키고 낮은 쪽을 끄자고 제안한다. 해상도·FPS를 스스로 낮추지 않는다(CRITFL1005). 기기 기준은 iPhone 11 Pro가 최소, iPhone 18 Pro Max가 최대 사양(기종별 규칙은 [device-feature-table.md](device-feature-table.md)). 방향: 카메라는 원본과 설정 데이터를 남기고 사후 처리는 BOKKI Filter로 옮긴다.
-- 접근 정책(PAY1120): 7일 무료 체험 뒤 일회성 구매(`com.taption.shotguide.unlock`)로만 열린다. 첫 화면은 두 버튼 "Unlock Unlimited · 가격"과 "Free Trial · 7 Days"(체험 시작 전에만)이고 Restore Purchases는 아래에 작게 둔다. 체험이 끝나면 구매 버튼만 보인다.
+- 판매 방식(RELPAID1128, 11/28): App Store 유료 다운로드 US$4.99. 무료 체험·인앱 구입·앱 안 구매 화면·접근 잠금은 없다(PAY1120 폐기).
 - 마지막 모드·모드별 JSON 복원, 앱 시작 시 수평고정 OFF.
 - 사진 수평고정은 기기 방향을 따르고, 영상은 활성화 시점 방향 유지.
 - 수평고정: 4:3 기본(Video는 1:1도 허용), 활성화 시 초광각·최대 지원 해상도·그 해상도의 최대 FPS, 이후 수동 변경 허용. 요청값과 적용값을 구분 표시.

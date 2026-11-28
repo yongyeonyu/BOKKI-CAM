@@ -1,6 +1,6 @@
 # BOKKI CAM 작업 규칙
 
-BOKKI CAM(ShotGuide)은 유료 iPhone 카메라 앱이다(7일 무료 체험 → 1회 구매 해제). 한국어로 답하고, 앱 UI 문구는 영어만 쓴다.
+BOKKI CAM(ShotGuide)은 유료 iPhone 카메라 앱이다(App Store 유료 다운로드 US$4.99, 체험·인앱 구입 없음). 한국어로 답하고, 앱 UI 문구는 영어만 쓴다.
 
 ## 시작할 때 (이 순서로만 읽는다)
 1. 이 파일 → 2. 루트 `test.md`(현재 상태·**다음 프롬프트**·남은 일·검증 목록) → 3. 작업 주제의 문서만(`docs/README.md`에 표).

@@ -4,22 +4,12 @@ import Foundation
 struct ShotGuideCameraContext: Codable, Equatable, Sendable {
     var cameraPosition: String
     var mode: String
-    /// PAY1120: capture from the Lock Screen is allowed until this date (the trial's end; `distantFuture` once unlocked;
-    /// nil when there is no trial or unlock, or the app never said). The capture extension cannot read the app's keychain or
-    /// StoreKit state, so the app publishes this and the extension only compares it with the clock.
-    var accessAllowedUntil: Date?
 
-    static let `default` = ShotGuideCameraContext(cameraPosition: "back", mode: "photo", accessAllowedUntil: nil)
-
-    func allowsCapture(at now: Date) -> Bool {
-        guard let until = accessAllowedUntil else { return false }
-        return now < until
-    }
+    static let `default` = ShotGuideCameraContext(cameraPosition: "back", mode: "photo")
 }
 
 /// RELREVIEW1124: the one writer of the camera intent's app context. Two callers used to read the context, change their
-/// own field and write all of it back from separate Tasks, so the later write could restore the other's old field (a
-/// purchase's access date lost to a mode change). The publisher keeps each caller's latest value in memory, writes the
+/// own field and write all of it back from separate Tasks, so the later write could restore the other's old field. The publisher keeps each caller's latest value in memory, writes the
 /// whole context from one serial chain, and never reads the stored context after the first load.
 @MainActor
 final class ShotGuideCameraContextPublisher {
@@ -37,21 +27,12 @@ final class ShotGuideCameraContextPublisher {
 
     private let store: Store
     private var base: ShotGuideCameraContext?
-    private var accessOverride: Date??
     private var cameraOverride: (position: String, mode: String)?
     private var revision = 0
     private var writtenRevision = 0
     private var tail: Task<Bool, Never>?
 
     init(store: Store) { self.store = store }
-
-    /// The access date (the trial's end, `distantFuture` once unlocked, nil for none). The task's value is whether the
-    /// stored context now carries it.
-    @discardableResult
-    func setAccess(until date: Date?) -> Task<Bool, Never> {
-        accessOverride = .some(date)
-        return flush()
-    }
 
     @discardableResult
     func setCamera(position: String, mode: String) -> Task<Bool, Never> {
@@ -78,7 +59,6 @@ final class ShotGuideCameraContextPublisher {
         let target = revision
         if base == nil { base = await store.read() ?? .default }
         var context = base ?? .default
-        if let accessOverride { context.accessAllowedUntil = accessOverride }
         if let cameraOverride {
             context.cameraPosition = cameraOverride.position
             context.mode = cameraOverride.mode

@@ -31,7 +31,6 @@ struct CameraAboutRow: View {
 
 struct CameraAboutView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(PurchaseStore.self) private var purchases
 
     static let supportAddress = "support@bokkiyaw.com"
     static let privacyEffectiveDate = "2026-11-14"
@@ -57,7 +56,6 @@ struct CameraAboutView: View {
     var body: some View {
         NavigationStack {
             List {
-                PurchaseInfoSection(store: purchases)
                 Section {
                     LabeledContent("Version", value: "\(AppVersionInfo.current.version) (\(AppVersionInfo.current.build))")
                     if let mail = URL(string: "mailto:\(Self.supportAddress)") {
@@ -93,7 +91,7 @@ struct CameraAboutView: View {
     }
 }
 
-/// RELREVIEW1123 (user decision): the privacy policy page, shown from About and from the paywall.
+/// The privacy policy page, shown from About.
 struct PrivacyPolicyPage: View {
     var body: some View {
         ScrollView {

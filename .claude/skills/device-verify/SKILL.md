@@ -32,7 +32,6 @@ xcrun devicectl device process launch --device <UDID> --terminate-existing com.t
 sleep 6; xcrun devicectl device capture screenshot --device <UDID> --destination $O/<이름>.png   # --output 아님, .png 필수
 rmdir $L
 ```
-- 결제 화면 상태: `-ShotGuideAccess notStarted|trial|expired|unlocked` (Debug 전용). 프로브·테스트 실행에는 보통 `unlocked`.
 - 단위 테스트: `Scripts/run_device_unit_tests.sh <UDID> [-only-testing:ShotGuideTests/<Class>/<test>]`(카메라 제한 호스트, 일부 테스트는 사진 앱에 테스트 영상을 저장 — 테스트 중 다른 카메라 앱 금지).
 - 프로브 인자·로그 읽기는 `docs/development-validation.md`. 9 MB 넘는 로그는 `-ShotGuideUITestLogTail`.
 - 이미지는 Read 도구로 직접 확인하고, 확인한 것과 못 한 것을 구분해 보고한다.
