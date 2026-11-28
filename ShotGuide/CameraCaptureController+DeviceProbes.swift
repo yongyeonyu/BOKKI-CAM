@@ -493,6 +493,47 @@ extension CameraCaptureController {
                 applySettings(pinned)
                 try await wait("lens") { ready() && settings.lensID == wide.id }
             }
+            // PHOTO48FIRST1126: a graded Video take, then a plain still. The take leaves its own bake answer on the
+            // service while Photo's stays "no", so the shutter must not rebuild (`photo_shutter_configuration`).
+            if let value = LaunchArguments.value(after: .uiTestShotAfterTake) {
+                let look = value.hasPrefix("shotguide-") ? value : "shotguide-" + value
+                selectEditingLUT("identity")
+                try await Task.sleep(for: .seconds(2))
+                for step in ["before_take", "after_take"] {
+                    if step == "after_take" {
+                        setMode(.video)
+                        try await wait("video") { ready() && settings.mode == .video }
+                        selectEditingLUT(look)
+                        try await Task.sleep(for: .seconds(2))
+                        try await wait("video_ready") { ready() }
+                        capture()
+                        try await wait("take_started") { isRecording }
+                        try await Task.sleep(for: .seconds(3))
+                        capture()
+                        try await wait("take_stopped", timeout: 120) { !isRecording && ready() }
+                        selectEditingLUT("identity")
+                        try await Task.sleep(for: .seconds(2))
+                        setMode(.photo)
+                        try await wait("photo_again") { ready() && settings.mode == .photo }
+                        try await Task.sleep(for: .seconds(3))
+                    }
+                    try await wait("ready_\(step)") { ready() }
+                    let before = probe.savedIdentifiers
+                    let expected = expectedPhotoBakesEffects
+                    capturePhoto()
+                    try await wait("saved_\(step)", timeout: 180) { ready() && probe.savedCount > before.count }
+                    try await Task.sleep(for: .seconds(2))
+                    let shotDirectory = directory.appendingPathComponent(step, isDirectory: true)
+                    try FileManager.default.createDirectory(at: shotDirectory, withIntermediateDirectories: true)
+                    let assets = try await probe.exportSavedAssets(to: shotDirectory, expectsAudio: false,
+                        identifiers: Array(probe.savedIdentifiers.subtracting(before)))
+                    rows.append(["look": step, "expected_bakes": String(expected),
+                                 "files": assets.compactMap { $0["file"] }.joined(separator: ",")])
+                    save("running")
+                }
+                save("completed")
+                return
+            }
             // SHUTFREE1101: N photos in a row, each as soon as the shutter is free, then wait for all saves.
             if let burst = LaunchArguments.value(after: .uiTestShutterBurst).flatMap(Int.init), burst > 0 {
                 selectEditingLUT("identity")

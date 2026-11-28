@@ -1374,6 +1374,7 @@ extension CameraCaptureController {
                         "generation": String(generation),
                         "current_generation": String(lifecycleGeneration)
                     ])
+                    syncPhotoBakesEffects()   // PHOTO48FIRST1126: a start that did not record changed it too
                 }
             }
             do {

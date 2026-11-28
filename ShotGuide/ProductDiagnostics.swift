@@ -233,6 +233,7 @@ enum ProductDiagnosticsRedactor {
     static let redactedURL = "<url>"
     static let redactedEmail = "<email>"
     static let redactedFileName = "<file>"
+    static let redactedImportedLUT = "user-lut"
     static let maximumValueLength = 160
 
     /// Keys that may hold a file name, path, place, text or an OS message are dropped outright.
@@ -273,6 +274,8 @@ enum ProductDiagnosticsRedactor {
         }
         return [
             (regex(#"[a-z][a-z0-9+.-]*://\S+"#), redactedURL),
+            // The same id inside a longer value (a list, `look=user-…`).
+            (regex(#"(?<![A-Za-z0-9_-])user-[^\s,;|:]+"#), redactedImportedLUT),
             (regex(#"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"#), redactedEmail),
             (regex(#"(?:~|\.{1,2})?(?:/[^\s/"':;,]+){2,}/?"#), redactedPath),
             (regex(#"[^\s/"':;,]+\.(?:mp4|mov|m4v|heic|heif|jpg|jpeg|png|dng|wav|m4a|cube|json|jsonl|txt)\b"#),
@@ -289,6 +292,8 @@ enum ProductDiagnosticsRedactor {
     }
 
     static func redact(_ text: String) -> String {
+        // ERRSEND1126: an imported look's id is `user-<file name>`; the name may hold spaces.
+        if text.hasPrefix("user-") { return redactedImportedLUT }
         let redacted = redactPatterns(text)
         return redacted.count > maximumValueLength ? String(redacted.prefix(maximumValueLength)) + "…" : redacted
     }

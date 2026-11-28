@@ -732,7 +732,7 @@ extension CameraCaptureController {
 /// camera, Live Photo off) is for this run only; the next launch returns to the user's choice. The
 /// hold ends as soon as the user changes the mode, the camera or Live Photo.
 struct CameraRecoveryHold: Equatable {
-    let chosen: ShotGuideCaptureSettings
+    private(set) var chosen: ShotGuideCaptureSettings
     let fallback: ShotGuideCaptureSettings
 
     /// Nil when the recovery keeps the same camera selection, so there is nothing to hold.
@@ -748,6 +748,13 @@ struct CameraRecoveryHold: Equatable {
     func isActive(for current: ShotGuideCaptureSettings) -> Bool {
         current.mode == fallback.mode && current.position == fallback.position
             && current.livePhotoEnabled == fallback.livePhotoEnabled
+    }
+
+    /// A format picked while the fallback runs is the user's choice now; the camera selection stays held.
+    mutating func adoptFormatChange(from previous: ShotGuideCaptureSettings, to updated: ShotGuideCaptureSettings) {
+        if updated.videoResolution != previous.videoResolution { chosen.videoResolution = updated.videoResolution }
+        if updated.frameRate != previous.frameRate { chosen.frameRate = updated.frameRate }
+        if updated.aspectRatio != previous.aspectRatio { chosen.aspectRatio = updated.aspectRatio }
     }
 
     /// `current` with the user's camera selection, so other preferences changed meanwhile are kept.

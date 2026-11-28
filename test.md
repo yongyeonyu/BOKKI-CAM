@@ -1,4 +1,4 @@
-# 남은 작업·실기기 테스트 (2026-11-27 기준)
+# 남은 작업·실기기 테스트 (2026-11-28 기준)
 
 남은 작업, 실기기 검증, 결정 대기, 테스트 현황은 이 파일 한 곳에만 둡니다(DOCTEST1118). 끝나고 검증된 항목은 지우고 이력은 git으로 봅니다.
 
@@ -8,12 +8,13 @@
 - 소스 줄 번호는 파일 분리로 바뀌었으니 함수·타입 이름으로 찾습니다. 옛 `파일:줄` 근거는 `git show <커밋>:<파일>`: `git log -- test.md`로 이력을 보고, 핵심은 `357e420`(옛 backlog.md+test.md), `1903d9a`(11/2 이전), `5a5ab11`(11/12까지), `26a3176`(11/12~17 측정 기록), `e3ea6e4`(11/16에 지운 리뷰·점검·결정 문서). 정해진 제품 결정은 `docs/shotguide-session-protocol.md`, 기종별 규칙은 `docs/device-feature-table.md`.
 - 줄임말: `dv`=`docs/development-validation.md`, `ver/`=`docs/verification/`. 실기기 실행은 `/tmp/bokki-device-<UDID>.lock`(mkdir) 잠금, 임시 파일은 `/Volumes/BOKKICamWork/tmp/<요청ID>/`(서명 빌드는 이미지 마운트 필요: `/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/BOKKICamWork.sparseimage`).
 
-## 1. 현재 상태 (2026-11-27)
+## 1. 현재 상태 (2026-11-28)
 
+- REVIEW1128(11/28, main에 커밋·push): `8c65c7f..b3966a8` 코드 리뷰에서 4건을 고침(3-0). 빌드 153(심사 연결)에는 없는 수정이므로, 반영하려면 새 빌드업·심사 빌드 교체가 필요하다(사용자 요청 시).
 - main(11/27 `origin/main`에 push): FIX1126 `06062d7`, PHOTO48FIRST1126 `4c8dae0`, LIGHTPREV1127 `5f4ef4d`와 빌드 번호·문서 커밋. 이전 변경의 내용은 `git log`.
 - TestFlight: 1.0.3 **빌드 153**(`9030e69` 기준, 앱 코드는 152와 같음) 11/27 업로드, Delivery `8d7e5d36-a505-4f7a-9463-d0b12e37cb6c`, ASC `processingState=VALID`, `BOKKI CAM Internal` 빌드 목록에 포함(영수증 `build/testflight/20261127T000921Z/verification.json`). 테스터 화면 노출과 153 설치본의 기기 실행은 미확인. 1.0.3에 연결된 빌드는 153(11/28 교체, ASC readback 확인; 버전 상태 `PREPARE_FOR_SUBMISSION`, 제출 중인 심사 없음). 심사 메모도 153 내용으로 갱신(11/28, readback 일치).
 - 기기: [11] iPhone 11 Pro, [18] iPhone 18 Pro Max. 11/27 두 기기에서 단위 테스트를 실행했다.
-- 단위 테스트(`Scripts/run_device_unit_tests.sh <UDID>`, 11/27 `5f4ef4d`와 같은 코드): [18] 984개 건너뜀 36·실패 0(`build/validation/LIGHTPREV1127-unit18/`). [11] 984개 건너뜀 42·실패 1 `RideHUDLayoutTests.testHUDSPD1003LiveMapFollowsPositionAtEverySpeedWithNorthFixed`(지도 축척 0.05 허용 초과, `LIGHTPREV1127-unit11/`), 그 테스트만 재실행 통과(`-unit11-map/`). 같은 지도 테스트들은 11/26에도 간헐 실패(앱이 앞에 없으면 `foregroundMapPrecomputeRequired`로 추정, 원인 미확인).
+- 단위 테스트(`Scripts/run_device_unit_tests.sh <UDID>`): 11/28 REVIEW1128 [11] 986개 건너뜀 41·실패 0(`build/validation/REVIEW1128-unit11/`), [18] 986개 건너뜀 36·실패 0(`REVIEW1128-unit18b/`). 이전 11/27 `5f4ef4d`와 같은 코드: [18] 984개 건너뜀 36·실패 0(`build/validation/LIGHTPREV1127-unit18/`), [11] 984개 건너뜀 42·실패 1 `RideHUDLayoutTests.testHUDSPD1003LiveMapFollowsPositionAtEverySpeedWithNorthFixed`(지도 축척 0.05 허용 초과, `LIGHTPREV1127-unit11/`), 그 테스트만 재실행 통과(`-unit11-map/`). 같은 지도 테스트들은 11/26에도 간헐 실패(앱이 앞에 없으면 `foregroundMapPrecomputeRequired`로 추정, 원인 미확인).
 - 메뉴 스윕(11/26 FIX1126): [11] 17개 시나리오·컨트롤 552개·가려짐 0·무반응 0(`MENUSWEEP1121/20261126T210656/`), [18] 544개·가려짐 0·변화 없음 3(이미 현재값, `20261126T222916/`). 하네스 `Scripts/menu_sweep_ip11.sh`.
 - 호스트(11/23): ShotGuideCameraKit 실패 0, CameraLUTKit 297/0(건너뜀 22)+3/0, CameraContracts 156/0+42, CameraOverlayKit 19/0+47, CameraQualityKit 164/0(건너뜀 5). 11/26 ShotGuideCameraKit 실패 0, 서명 없는 Release generic iOS 빌드 성공(`FIX1126-host/`).
 - UI 테스트(`ShotGuideUITests`)는 안 돌림(DEVCTL1030). PostHog: Debug 수신 확인(`-ShotGuideDebugDiagnosticsSelfTest <tag>`, 두 iPhone), Release(`production`) 수신 미확인.
@@ -26,12 +27,12 @@
 ```text
 BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다음 루트 test.md를 읽어라. 필요한 주제 문서는 docs/README.md 목록에서 고른다.
 
-현재 상태(2026-11-27): main = origin/main에 FIX1126 `06062d7`·PHOTO48FIRST1126 `4c8dae0`·LIGHTPREV1127 `5f4ef4d`까지 push됨. TestFlight 빌드와 심사 연결 빌드(153)는 1절을 본다. 심사 빌드 교체·심사 제출은 내가 말할 때만.
-마지막 테스트(11/27): [18] 984개 건너뜀 36·실패 0, [11] 984개 건너뜀 42·실패 1(지도 축척 테스트, 단독 재실행 통과).
+현재 상태(2026-11-28): REVIEW1128 코드 리뷰 수정 4건·시험·프로브·문서를 main에 커밋·push했다(`git log`; 1절, 3-0). TestFlight·심사 연결 빌드(153)에는 이 수정이 없다. 심사 빌드 교체·심사 제출은 내가 말할 때만.
+마지막 테스트(11/28, REVIEW1128): [11] 986개 건너뜀 41·실패 0, [18] 986개 건너뜀 36·실패 0.
 
-먼저 할 것: 아래 우선순위.
+먼저 할 것: 24 MP Glow 첫 장이 12 MP로 나오는 문제(3-0 PHOTO48FIRST1126). 재현은 프로브 배치 `REVIEW1128-ip18`의 `glow24-*`(`BOKKI_DEVICE=<UDID> BOKKI_MIN_FREE=10000000000 python3 -I Scripts/devicectl_night_ip11.py <배치>`), 확인은 `photo_settings_prepared`와 `photo_native_request_begin` 간격, `photo_native_capture_telemetry resolved_width`.
 
-우선순위: (1) PHOTO48FIRST1126·LIGHTPREV1127 남은 확인(3-0) (2) ProRes+HDR 파일이 HDR이 아닌 문제(3-0) (3) test.md 2-1 액션 아이템 표 순서. 사용자 손 작업([손], A1–A3, 11/26 현재 ASC 상품 등록·계약·세금·은행 모두 아직)은 대신하지 말고 상태만 묻는다. 5절 결정 대기는 내가 정할 때까지 구현하지 않는다.
+우선순위: (1) 위 24 MP 첫 장 (2) PHOTO48FIRST1126·LIGHTPREV1127 남은 확인(3-0) (3) ProRes+HDR 파일이 HDR이 아닌 문제(3-0) (4) test.md 2-1 액션 아이템 표 순서. 사용자 손 작업([손], A1–A3, 11/28 현재 ASC 인앱 상품 0개·앱 가격 USD 9.99)은 대신하지 말고 상태만 묻는다. 5절 결정 대기는 내가 정할 때까지 구현하지 않는다.
 
 지킬 것: UIMIN1017A(요청 없이 메뉴·설정·컨트롤 추가 금지, 중복 UI 금지, 필요해 보이면 보고에서 제안), 앱 UI 문구는 영어만, LUT 이름은 도시(중국 도시 제외), 커밋·push·브랜치·TestFlight는 내가 요청할 때만, 실기기는 xcrun devicectl로 직접 실행(DEVCTL1030)하고 잠금 /tmp/bokki-device-<UDID>.lock은 mkdir로 잡고 남의 잠금은 지우지 않는다, 시험 전 기기에 남은 ShotGuide 프로세스를 정리한다(두 프로세스가 겹치면 메모리 측정이 무효), 임시 파일은 /Volumes/BOKKICamWork/tmp/<요청ID>/ 아래에 만들고 끝나면 그 폴더만 지운다, build/install만으로 실기기 기능을 통과시키지 않는다, 필터 엔진(Packages/CameraLUTKit) 공개 API를 바꾸면 BOKKI Filter 빌드도 확인한다.
 
@@ -50,8 +51,8 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 | A3 | 손 확인: Portrait 심도 슬라이더 빠르게 끌기, AirPods 녹음 중 일시정지·재개·정지, 결제 화면 Privacy 링크 탭, 인터벌 링 회전·00시 촬영, 인터벌 Enter 버튼, Portrait 연속 촬영 때 조절 화면 흐름 | [손][11] | 3-0 |
 | A7 | 결제 기기 확인: 시계 늦은 기기·구매 제한 기기·StoreKit 샌드박스 0원 체험 구매·복원·재설치, 만료 뒤 촬영 거절 | [11][손] | 3-0 |
 | A8 | Multi Camera: 늦은 시작 복구(멈춤 재현 방법 필요), Speaker·Split 프롬프터 후 레이아웃 유지, 4초 시작 제한 | [11][18] | 3-0 |
-| A9 | 저장 경로 기기 확인: writer 실패 부분 저장, 처리 포기 원본 게시, 은퇴 표식, Horizon 켠 사진·Multi Photo 메모리 | [11] | 3-0 |
-| A10 | [18]: PHOTO48FIRST1126·LIGHTPREV1127 남은 확인(3-0), ProRes+HDR 처리, 시네마 4K 테이크 눈 확인, 24·48 MP 시네마 사진, 음성 따라가기 실제 목소리 | [18] | 3-0, 4 |
+| A9 | 저장 경로 기기 확인: writer 실패 부분 저장, 처리 포기 원본 게시, 은퇴 표식, Horizon 켠 사진(11/28 장시간 사진 프로브는 `-ShotGuideDebugHorizon`이 적용되지 않아 `horizon_on=false`, 확인 못 함)·Multi Photo 메모리 | [11] | 3-0 |
+| A10 | [18]: 24 MP 첫 장 12 MP, PHOTO48FIRST1126·LIGHTPREV1127 남은 확인(3-0), ProRes+HDR 처리, 시네마 4K 테이크 눈 확인, 24 MP 시네마 사진과 24·48 MP 메모리, 음성 따라가기 실제 목소리 | [18] | 3-0, 4 |
 | A13 | BOKKI Filter 후속: 옛 LUT id(`BOKKIFilterTests/VideoPreviewTests.swift` 11행), 엔진 추가분 빌드 확인 | Filter 채팅 | 3-0, 3-1 |
 | A14 | 5절 결정 대기 항목(11/24에 인터벌 안내·Release 설정·가격 표기·LUT 이름은 정하고 구현함) | 사용자 결정 + 코드 | 5 |
 
@@ -59,6 +60,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 
 ### 3-0. RELREVIEW1122 출시 전 전체 코드 리뷰 (11/22, 읽기 전용 8영역) · RELFIX1122 수정 (11/23)
 
+- [ ] [18][손] REVIEW1128(11/28): (1) 녹화(Quick Take 포함)·시작 실패·모드 전환 뒤 사진의 앱 효과 상태를 다시 맞춤(`syncPhotoBakesEffects`). [11] 재현·확인: `-ShotGuideUITestLUTShots identity -ShotGuideUITestShotAfterTake berlin_gray`에서 동기화 호출을 뺀 빌드는 녹화 뒤 첫 셔터가 `photo_shutter_configuration rebuild=true bakes=true>false`, 수정 빌드는 `rebuild=false`(`IP11NIGHT1101/REVIEW1128NOFIX-ip11`, `REVIEW1128-ip11`). [18] 확인(`REVIEW1128-ip18/aftertake`): 녹화 전·후 첫 장 모두 `rebuild=false`, 저장 파일 8064×6048. Quick Take 뒤 촬영 [손]. (2) 가져온 LUT id(`user-<파일 이름>`)는 PostHog에서 `user-lut`로 바꿈(단위 테스트만). (3) 오류 복구 카메라 중에 고른 해상도·fps·화면비를 다음 실행에 유지(단위 테스트만). (4) 겹친 사전 동기화는 마지막 요청만 적용(코드만).
 확정 P0 없음. 호스트 테스트 7패키지 전부 통과(ShotGuideCameraKit 1096+35, CameraLUTKit 288+7, CameraQualityKit 211(건너뜀 5), CameraContracts 148+42, CameraEngineKit 43+19, CameraOverlayKit 19+47, CameraPreviewKit 29+34). (확인) = 코드를 직접 다시 읽어 확인, 나머지는 리뷰 보고만.
 - RELFIX1122(11/23, `15e40f8`) 코드 확인된 P1 9건 수정. [18]에서 확인: ProRes 4K30+HDR 녹화 저장(`video_originals_saved`), HEVC 4K30+HDR 저장, 16:9 Glow만 켠 사진이 4032×2268(게인맵 2016×1134)로 크롭 유지, 룩(Kyoto) 사진이 세워 저장(6048×8064, 방향 1, TIFF 방향 1)되고 게인맵도 3024×4032로 함께 회전. 단위 테스트: `AccessPolicyTests`(시계 앞당긴 체험) · `CameraAuxiliaryImageDataTests`(게인맵 회전) 추가, CameraContracts 149/0, CameraQualityKit 163/0(건너뜀 5), `CameraAuxiliaryImageDataTests` 2/0(기존 게인맵 유지 테스트 포함). Debug·Release 빌드 성공. artifact `build/validation/RELFIX1122/`.
 - [ ] RELFIX1122 기기 미확인: 체험 시계 우회 차단(`AccessPolicy.resolve`의 `deviceClock`, 시작보다 1시간 넘게 이른 기기 시계면 만료), 만료 뒤 새 촬영 거절(`CameraAccessGate`, 로그 `capture_rejected` reason `access_ended`), Multi Camera Speaker·Split → 프롬프터 On·Off 후 레이아웃 유지, Multi Camera 프롬프터는 두 센서로 열림, 노출 상한 4곳 `CMTime` clamp, 보정 복원 `formats.contains`. ProRes+HDR 파일의 실제 HDR 메타데이터 유지 여부.
@@ -70,10 +72,10 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
   - LUT: `hong_kong_street`→`tokyo_street`, `hong_kong_90s`→`hanoi_90s`(큐브 TITLE도 Hanoi), 옛 id는 `CameraLUTPresets.currentIdentifier`의 `renamed`로 이어짐(선택·모드 프로필·지역·대기 작업), `ATTRIBUTION.md`는 번들 밖 `ShotGuide/LUTs-ATTRIBUTION.md`.
   - 기타: VoiceOver 실행 취소·다시 실행 라벨, 노출 버튼 라벨/값 정리, 시험 보고서 정리 블록을 `SHOTGUIDE_RECORDING_ACCEPTANCE`로.
 - [ ] 사용자 작업(ASC): 인앱 구입 Non-Consumable `com.taption.shotguide.trial7`, Reference Name `7-Day Trial`, 가격 Free, 표시 이름 "7-Day Trial", 심사 스크린샷 넣고 다음 버전과 함께 제출. 등록 전에는 키체인 체험으로 동작.
-- [ ] RELFIX1123 기기 미확인: [18]·[11] 4K 시네마 테이크 눈 확인([11] 4K30은 프레임당 60.8 ms라 새 화면이 절반쯤인지(추정) 움직임도 볼 것, 5절; 디테일·디오프터·스텝 프린팅 고스트·아나모픽 가장자리), 24·48 MP 시네마 사진 메모리·시간, StoreKit 샌드박스 0원 체험 구매·복원·재설치, About의 Unlock 버튼, writer 실패 부분 저장(파편 MOV가 `isCompleteMovie`를 통과하는지), 처리 실패 원본 게시, 은퇴 표식, Multi Cam 시작 제한.
+- [ ] RELFIX1123 기기 미확인: [18]·[11] 4K 시네마 테이크 눈 확인([11] 4K30은 프레임당 60.8 ms라 새 화면이 절반쯤인지(추정) 움직임도 볼 것, 5절; 디테일·디오프터·스텝 프린팅 고스트·아나모픽 가장자리), 24·48 MP 시네마 사진 메모리·시간(11/28 [18] 48 MP Neo Noir 2장만: 셔터 반환 0.3·1.5 s, 2장 저장 7.2 s, `VERIFY153B-ip18`; 메모리·24 MP 미측정), StoreKit 샌드박스 0원 체험 구매·복원·재설치, About의 Unlock 버튼, writer 실패 부분 저장(파편 MOV가 `isCompleteMovie`를 통과하는지), 처리 실패 원본 게시, 은퇴 표식, Multi Cam 시작 제한.
 - [ ] BOKKI Filter 후속: `BOKKIFilterTests/VideoPreviewTests.swift` 11행의 옛 LUT id `shotguide-hong_kong_street`(11/26 `Shared/base-looks.json`의 id·이름 53개는 CAM과 모두 같음), 시네마 축소 경로는 Metal CIContext 필요(Filter 빌드 미확인).
 - [ ] [11][18] FIX1126 기기 미확인: HUD 투명도 체크 표시·일시정지 연타(손), 보정 촬영 예외·녹화기 설정 거절(재현 방법 없음).
-- [ ] [11][18][손] PHOTO48FIRST1126(11/26 수정, `4c8dae0`): 앱이 굽는 효과(룩·Light·스탬프 등)의 유무가 바뀌면 지연 전달 스위치를 셔터 전에 반영(`syncPhotoBakesEffects`, 로그 `photo_bake_switch_applied`; 셔터의 재구성은 남은 차이에만, `photo_shutter_configuration`). 원인은 셔터에서 그래프를 다시 구성한 직후의 48 MP 요청이 12 MP로 해석되던 것(`IP11NIGHT1101/PHOTO48A~F-ip18`). [18] 확인(11/27 `PHOTO48I-ip18`): Light Glow 켠 채 실행 3회, 효과 Off→Glow 전환 뒤 2초·0.2초 촬영 모두 2장씩 8064, 셔터 재구성 0(세 번째 실행은 두 장 저장 뒤 앱이 백그라운드로 가 보고서 없이 시간 초과). 플래그는 촬영 중에는 바꾸지 않고 촬영 뒤 다시 반영하며, 세션이 아직 없을 때(실행 직후)는 값만 남긴다. [18] 추가 확인(11/28, `6d375f3` Debug, `IP11NIGHT1101/VERIFY153{,B,C}-ip18`): 48 MP Glow 연사 5장, 시네마 Neo Noir 2장, 룩 Berlin Gray 1장(처리본·원본) 저장 파일 모두 8064, 셔터 재구성 0. 24 MP Glow는 4회 실행 중 첫 회차 첫 장만 4032×3024(`photo_native_capture_telemetry resolved_width 4032 capture_ms 514`, 준비 완료 로그가 요청 직후), 둘째 장과 재실행 3회×2장은 5712 — 원인 미확인, 드묾. Light Off 첫 장(지연 전달 `proxy`)은 원본 파일 8064이고 60초 뒤에도 같은 파일, 11/28 첫 회차의 장시간 프로브에서는 저장 직후 PHAsset 크기가 4032×3024(`photo_dimensions_mismatch`). 프로브: 룩·시네마 사진은 `-ShotGuideUITestLUTShots <id|identity>`(+`-ShotGuideUITestShutterBurst N`), 시네마는 저장값이 이기므로 `-camera.photo.cinema x -camera.photo.cinema.preset neoNoir`; 장시간 사진 프로브는 `-ShotGuideUITestRecordingColorEffect`를 적용하지 않는다. 남은 것: 효과를 고를 때 뷰파인더 끊김 [손], 룩 메뉴에서 직접 고른 직후 촬영 [손], 24 MP 첫 장 12 MP 재현·원인, 실행 직후 Action 버튼 촬영, 버스트 뒤 첫 장, Light Off 첫 장의 사진 앱 최종 크기 [손]. [11]은 48 MP가 없고 11/27 12 MP 촬영에서 셔터 재구성 0.
+- [ ] [11][18][손] PHOTO48FIRST1126(11/26 수정, `4c8dae0`): 앱이 굽는 효과(룩·Light·스탬프 등)의 유무가 바뀌면 지연 전달 스위치를 셔터 전에 반영(`syncPhotoBakesEffects`, 로그 `photo_bake_switch_applied`; 셔터의 재구성은 남은 차이에만, `photo_shutter_configuration`). 원인은 셔터에서 그래프를 다시 구성한 직후의 48 MP 요청이 12 MP로 해석되던 것(`IP11NIGHT1101/PHOTO48A~F-ip18`). [18] 확인(11/27 `PHOTO48I-ip18`): Light Glow 켠 채 실행 3회, 효과 Off→Glow 전환 뒤 2초·0.2초 촬영 모두 2장씩 8064, 셔터 재구성 0(세 번째 실행은 두 장 저장 뒤 앱이 백그라운드로 가 보고서 없이 시간 초과). 플래그는 촬영 중에는 바꾸지 않고 촬영 뒤 다시 반영하며, 세션이 아직 없을 때(실행 직후)는 값만 남긴다. [18] 추가 확인(11/28, `6d375f3` Debug, `IP11NIGHT1101/VERIFY153{,B,C}-ip18`): 48 MP Glow 연사 5장, 시네마 Neo Noir 2장, 룩 Berlin Gray 1장(처리본·원본) 저장 파일 모두 8064, 셔터 재구성 0. 24 MP Glow 첫 장이 4032×3024로 나오는 일이 있다(`photo_native_capture_telemetry resolved_width 4032`): `VERIFY153*` 4회 실행 중 1회, 11/28 `REVIEW1128-ip18` 6회 중 2회(둘째 장은 모두 5712, 셔터 재구성 0). `REVIEW1128-ip18`에서 12 MP 두 번은 마지막 `photo_settings_prepared` 뒤 1·6 ms에 셔터(노출 반환 21·23 ms, `capture_ms` 약 570), 24 MP 네 번은 17–87 ms 뒤(노출 반환 482–526 ms, `capture_ms` 약 2000) — 설정 준비 직후의 제로 셔터 랙 프레임이 원인이라는 추정, 미확인. Light Off 첫 장(지연 전달 `proxy`)은 원본 파일 8064이고 60초 뒤에도 같은 파일, 11/28 첫 회차의 장시간 프로브에서는 저장 직후 PHAsset 크기가 4032×3024(`photo_dimensions_mismatch`). 프로브: 룩·시네마 사진은 `-ShotGuideUITestLUTShots <id|identity>`(+`-ShotGuideUITestShutterBurst N`, 녹화 뒤 첫 장은 `-ShotGuideUITestShotAfterTake <룩>`), 시네마는 저장값이 이기므로 `-camera.photo.cinema x -camera.photo.cinema.preset neoNoir`; 장시간 사진 프로브는 `-ShotGuideUITestRecordingColorEffect`를 적용하지 않는다. 남은 것: 효과를 고를 때 뷰파인더 끊김 [손], 룩 메뉴에서 직접 고른 직후 촬영 [손], 24 MP 첫 장 12 MP 원인 확정·수정, 실행 직후 Action 버튼 촬영, 버스트 뒤 첫 장, Light Off 첫 장의 사진 앱 최종 크기 [손]. [11]은 48 MP가 없고 11/27 12 MP 촬영에서 셔터 재구성 0.
 - [ ] [11][18][손] LIGHTPREV1127(11/27, `5f4ef4d`): Photo·Portrait 뷰파인더에 Light·시네마 표시(`viewfinderLightEffect(for:)`, 효과가 켜지면 `preview_frame_delivery_policy single_enabled true`, 끄면 `native_layer`). [18] 화면 확인(`build/validation/LIGHTPREV1127/`): Starlight 갈래가 보이고 Glow는 실내 장면이라 옅음, Off는 기본 미리보기, Portrait는 처리 미리보기 전환만 확인(광원 없는 근접 장면). [11] 확인(11/27, `IP11NIGHT1101/LIGHTPREV1127-ip11`, `LIGHTPREV1127-11/`): Photo Glow·Starlight·Off, Portrait Glow 촬영 각 2장(3024×4032, 셔터 재구성 0, 저장본 `light_effect_applied render_ms` 0.8–2.6 s), Starlight 갈래·Glow(0.6/0.5/0°) 줄기가 화면에 보임, 효과·시네마를 모두 끄면 `native_layer`. Portrait Glow는 광원이 없는 장면이라 처리 미리보기 전환만 확인. 남은 것: 저장본과 모양 비교, 밤 점광원, 가로·전면(미러라 기울인 Glow 각도), 패널에서 켜고 끌 때 끊김, HDR 미리보기(rgba16Float면 안 그림), 발열·프레임률.
 - [ ] [18] ProRes+HDR 파일이 HDR이 아님(위 11/26 결과): ProRes에서 HDR 표시를 끄거나 알릴지, HLG 포맷을 고를 수 있는지 확인 필요.
 - [ ] [11][18] NEXT1126 기기 미확인(단위 테스트만): 런타임 오류 복구 뒤 재실행에서 고른 설정이 돌아오는지(오류를 만들 방법 필요), 촬영 뒤 저장 전에 MOV·PNG 설정을 바꿔도 촬영 때 형식으로 저장, 경고창이 겹칠 때 순서, `photo_request_rejected`(재현 방법 없음). [18] 전체 실행·프로브 없음.

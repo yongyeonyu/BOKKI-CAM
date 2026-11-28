@@ -1333,9 +1333,34 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertEqual(persisted.lensID, chosen.lensID)
         XCTAssertEqual(persisted.gridEnabled, running.gridEnabled)
 
+        // A format the user picks during the fallback replaces the held one; the camera stays held.
+        var picked = running
+        picked.aspectRatio = chosen.aspectRatio == .sixteenByNine ? .fourByThree : .sixteenByNine
+        var updatedHold = hold
+        updatedHold.adoptFormatChange(from: running, to: picked)
+        XCTAssertEqual(updatedHold.settingsToPersist(picked).aspectRatio, picked.aspectRatio)
+        XCTAssertEqual(updatedHold.settingsToPersist(picked).frameRate, 60)
+        XCTAssertEqual(updatedHold.settingsToPersist(picked).mode, .video)
+
         running.mode = .portrait
         XCTAssertFalse(hold.isActive(for: running))
         XCTAssertNil(CameraRecoveryHold(chosen: chosen, fallback: chosen))
+    }
+
+    @MainActor
+    func testPHOTO48FIRST1126TheEndOfATransitionPutsTheShutterAnswerBackOnTheService() async {
+        let controller = CameraCaptureController()
+        let expected = controller.expectedPhotoBakesEffects
+        // What a take or an earlier shot can leave behind.
+        await controller.captureService.syncPhotoBakesEffects(!expected)
+        controller.isModeTransitioning = true
+        controller.isModeTransitioning = false
+        for _ in 0..<200 {
+            if await controller.captureService.bakesPhotoEffects == expected { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        let bakes = await controller.captureService.bakesPhotoEffects
+        XCTAssertEqual(bakes, expected)
     }
 
     func testVIDEN914A1HorizonFailureKeepsVideoAndRestoresUnlockedFrameRate() {

@@ -456,7 +456,11 @@ extension CameraCaptureService {
     /// switches move; a shutter press that still finds a difference rebuilds the graph as before.
     func syncPhotoBakesEffects(_ bakes: Bool) async {
         guard !movieOutput.isRecording, horizonLockRecorder == nil, timeLapseRecorder == nil else { return }
+        photoBakeSyncRequest &+= 1
+        let request = photoBakeSyncRequest
         await waitForPhotosInFlight()
+        // Waiters resume in no set order; only the newest request may answer.
+        guard request == photoBakeSyncRequest else { return }
         // A shot in progress owns the flag (it decides how that shot is saved); the controller asks again after it.
         guard lifecycle != .countdown, lifecycle != .capturingPhoto, photoRequests.isEmpty else { return }
         // Kept even with no session to switch yet: the next session transaction reads it (the app's launch).

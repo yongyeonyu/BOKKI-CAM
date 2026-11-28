@@ -134,6 +134,7 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 저장 설정: `-camera.output.storagePolicy originalAndProcessed|processedOnly -camera.output.originalFirst2701 YES`
 - 실시간 LUT 강제: `-camera.video.liveLUT YES|NO`
 - 사진: `-ShotGuideUITestLUTShots <id,…|all> [-ShotGuideUITestShutterBurst N]`
+- 녹화 뒤 첫 사진(PHOTO48FIRST1126): `-ShotGuideUITestLUTShots identity -ShotGuideUITestShotAfterTake <룩>` → 녹화 전·후 한 장씩, 로그 `photo_shutter_configuration`의 `rebuild`·`bakes`
 - 모드 전환: `-ShotGuideUITestModeBenchmark`, `-ShotGuideUITestSessionChurn -ShotGuideUITestSessionChurnIterations N`
 - 레시피 속도: `-ShotGuideUITestRecipeBench` → `Documents/LUTRECIPE1102/bench.json`
 - 얼굴 처리 속도: 위 벤치의 `cube_face_glow` 행(`CameraLUTFaceGuard.softGlow`).

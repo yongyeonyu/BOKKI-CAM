@@ -1032,6 +1032,7 @@ extension CameraCaptureController {
             deferCameraControl(.settings(updated))
             return
         }
+        recoveryHold?.adoptFormatChange(from: previous, to: updated)   // RECSESS1126
         applySettings(updated, requiresReconfiguration: needsReconfiguration)
 
         if previous.simulatedAperture != updated.simulatedAperture,

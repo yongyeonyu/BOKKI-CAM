@@ -133,7 +133,11 @@ final class CameraCaptureController {
             + ";multi_running=\(running && activeCaptureGraph == .multiCam)"
     }
     var isModeTransitioning = false {
-        didSet { scheduleDeferredCameraControlIfReady() }
+        didSet {
+            scheduleDeferredCameraControlIfReady()
+            // PHOTO48FIRST1126: the new session was built with whatever the last shot or take left.
+            if oldValue, !isModeTransitioning { syncPhotoBakesEffects() }
+        }
     }
     var capability = CaptureCapability.unavailable {
         // UIFMT1020C: survey the real sensors once (and again only after a device / iOS change).

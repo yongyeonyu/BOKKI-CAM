@@ -1800,6 +1800,7 @@ extension CameraCaptureController {
         isBusy = false
         recordingDuration = 0
         recordingFinalizeTask = nil
+        syncPhotoBakesEffects()   // PHOTO48FIRST1126: the take left its own answer on the photo output
         recordingWantsPhotoLibrarySave = false
         self.recordingUsesScreenCapture = false
         recordingOrientationState = nil

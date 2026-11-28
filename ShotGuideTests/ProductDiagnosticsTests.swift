@@ -86,6 +86,21 @@ final class ProductDiagnosticsTests: XCTestCase {
         XCTAssertEqual(sanitized["elapsed_seconds"], "2.5")
     }
 
+    // ERRSEND1126: an imported look is identified by its file name, which must not leave the device.
+    func testImportedLookNamesNeverLeaveTheDevice() {
+        let sanitized = ProductDiagnosticsRedactor.sanitizedAttributes([
+            "lut": "user-ClientShoot", "from": "user-My Look 2", "to": "identity",
+            "detail": "looks=user-ClientShoot,identity"
+        ])
+        XCTAssertEqual(sanitized, ["lut": "user-lut", "from": "user-lut", "to": "identity",
+                                   "detail": "looks=user-lut,identity"])
+        let text = ProductDiagnosticsRecentEvents.text(
+            [.init(time: 0, event: "lut_selection_changed",
+                   fields: ["from": "user-My Look 2", "to": "user-ClientShoot"])], now: 1)
+        XCTAssertEqual(text, "-1.0s lut_selection_changed from=user-lut to=user-lut")
+        XCTAssertEqual(ProductDiagnosticsRedactor.sanitizedAttributes(["recent_log": text])["recent_log"], text)
+    }
+
     // ERRSEND1126: the recent events carry many fields; none may tell free space or a time counted from boot.
     func testRecentEventsCarryNoStorageOrBootClock() {
         let hidden = [
