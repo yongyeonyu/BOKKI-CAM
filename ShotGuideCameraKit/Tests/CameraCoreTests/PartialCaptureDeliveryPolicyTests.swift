@@ -80,13 +80,14 @@ struct PartialCaptureDeliveryPolicyTests {
         #expect(MediaServicesResetPolicy.photoFailureAction(isMediaServicesReset: false, wasExposed: false, isRetry: false) == .alert)
     }
 
-    @Test func multiPhotoRetriesOnlyResetLensesAndOnlyOnce() {
+    @Test func multiPhotoRetriesOnlyResetLensesAndAtMostTwice() {
         let failures: [(role: String, isMediaServicesReset: Bool)] = [
             ("backUltraWide", true), ("backWide", false), ("backTelephoto", true), ("backTelephoto", true)
         ]
-        #expect(MediaServicesResetPolicy.rolesToRetry(failures: failures, alreadyRetried: false) == ["backUltraWide", "backTelephoto"])
-        #expect(MediaServicesResetPolicy.rolesToRetry(failures: failures, alreadyRetried: true).isEmpty)
-        #expect(MediaServicesResetPolicy.rolesToRetry(failures: [("backWide", false)], alreadyRetried: false).isEmpty)
+        #expect(MediaServicesResetPolicy.rolesToRetry(failures: failures, retriesUsed: 0) == ["backUltraWide", "backTelephoto"])
+        #expect(MediaServicesResetPolicy.rolesToRetry(failures: failures, retriesUsed: 1) == ["backUltraWide", "backTelephoto"])
+        #expect(MediaServicesResetPolicy.rolesToRetry(failures: failures, retriesUsed: 2).isEmpty)
+        #expect(MediaServicesResetPolicy.rolesToRetry(failures: [("backWide", false)], retriesUsed: 0).isEmpty)
     }
 
     // MARK: late photos

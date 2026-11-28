@@ -56,13 +56,17 @@ public enum MediaServicesResetPolicy {
         return wasExposed || isRetry ? .notice : .retryAfterRecovery
     }
 
-    /// Multi Photo: the lenses whose delegate failed with a reset are taken again ONCE after the
-    /// session is restarted. Other lens errors are not retried.
+    /// NEXT1128 (user decision 11/29): how many times one Multi Photo take is taken again after a reset.
+    /// On iPhone 11 Pro the camera service crashed twice in a row during a take with a cinema effect on.
+    public static let multiPhotoRetryLimit = 2
+
+    /// Multi Photo: the lenses whose delegate failed with a reset are taken again after the session
+    /// is restarted, at most `multiPhotoRetryLimit` times a take. Other lens errors are not retried.
     public static func rolesToRetry<Role: Hashable>(
         failures: [(role: Role, isMediaServicesReset: Bool)],
-        alreadyRetried: Bool
+        retriesUsed: Int
     ) -> [Role] {
-        guard !alreadyRetried else { return [] }
+        guard retriesUsed < multiPhotoRetryLimit else { return [] }
         var seen = Set<Role>()
         return failures.compactMap { failure in
             failure.isMediaServicesReset && seen.insert(failure.role).inserted ? failure.role : nil

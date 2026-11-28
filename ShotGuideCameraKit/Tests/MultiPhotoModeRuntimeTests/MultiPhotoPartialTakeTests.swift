@@ -55,9 +55,9 @@ final class MultiPhotoPartialTakeTests: XCTestCase {
         XCTAssertTrue(outcome.photos.isEmpty)
         XCTAssertEqual(outcome.failures.map(\.role), [.backUltraWide, .backWide])
         XCTAssertTrue(outcome.failures.allSatisfy(\.error.isMediaServicesReset))
-        // The service retries exactly these lenses once.
+        // The service retries exactly these lenses.
         XCTAssertEqual(MediaServicesResetPolicy.rolesToRetry(
-            failures: outcome.failures.map { ($0.role, $0.error.isMediaServicesReset) }, alreadyRetried: false),
+            failures: outcome.failures.map { ($0.role, $0.error.isMediaServicesReset) }, retriesUsed: 0),
             [.backUltraWide, .backWide])
     }
 

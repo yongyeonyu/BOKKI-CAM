@@ -135,9 +135,9 @@ extension MultiPhotoCaptureService {
 
         var didUseSequentialFallback = false
         var currentPhase: MultiPhotoCapturePhase?
-        // AUDIT1113 (A4/D4): lenses that failed in this take, and whether the one reset retry was used.
+        // AUDIT1113 (A4/D4): lenses that failed in this take, and how many reset retries were used.
         var roleFailures: [MultiPhotoRoleFailure] = []
-        var didRetryAfterMediaServicesReset = false
+        var mediaServicesResetRetries = 0
         captureLoop: while true {
             do {
                 try validate(operation)
@@ -256,14 +256,14 @@ extension MultiPhotoCaptureService {
                     completedPhases.append(phase)
                     currentPhase = nil
                 }
-                // AUDIT1113 (D4): lenses that failed with a media-services reset (-11819) are taken ONCE
-                // more; the loop restarts the session for them (stop → configure → start → ready).
+                // AUDIT1113 (D4): lenses that failed with a media-services reset (-11819) are taken again
+                // (`multiPhotoRetryLimit`); the loop restarts the session for them (stop → configure → start → ready).
                 let retryRoles = MediaServicesResetPolicy.rolesToRetry(
                     failures: roleFailures.map { ($0.role, $0.error.isMediaServicesReset) },
-                    alreadyRetried: didRetryAfterMediaServicesReset
+                    retriesUsed: mediaServicesResetRetries
                 ).filter { role in !capturedPhotos.contains { $0.role == role } }
                 if !retryRoles.isEmpty {
-                    didRetryAfterMediaServicesReset = true
+                    mediaServicesResetRetries += 1
                     roleFailures.removeAll { retryRoles.contains($0.role) }
                     let retryPlan = MultiPhotoCapturePriorityPolicy.prioritizing(
                         self.plan(for: retryRoles), preferredRole: preferredCaptureRole)
@@ -272,11 +272,13 @@ extension MultiPhotoCaptureService {
                         "operation_id": operation.id.uuidString,
                         "roles": retryRoles.map(\.rawValue).joined(separator: ","),
                         "kept_photo_count": String(capturedPhotos.count),
+                        "attempt": String(mediaServicesResetRetries),
                         "actual_plan": capturePlanDescription(retryPlan)
                     ])
                     if retryPlan.kind != .unavailable {
                         // Give the media server a moment to come back before the session restarts.
-                        try await Task.sleep(for: .milliseconds(500))
+                        // NEXT1128: a second reset in a row waits longer.
+                        try await Task.sleep(for: .milliseconds(500 * mediaServicesResetRetries))
                         plan = retryPlan
                         continue captureLoop
                     }
@@ -473,7 +475,8 @@ extension MultiPhotoCaptureService {
             "take_id": takeID,
             "asset_count": String(assets.count),
             "missing_roles": roleFailures.map(\.role.rawValue).joined(separator: ","),
-            "reset_retry_used": String(didRetryAfterMediaServicesReset),
+            "reset_retry_used": String(mediaServicesResetRetries > 0),
+            "reset_retry_count": String(mediaServicesResetRetries),
             "bytes": String(dataByAssetID.values.reduce(0) { $0 + $1.count })
         ])
         return staged
