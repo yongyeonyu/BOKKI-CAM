@@ -1,0 +1,164 @@
+{
+ "products": [
+  {
+   "productId": "com.taption.shotguide.unlock",
+   "referenceName": "BOKKI CAM Unlock",
+   "price": "4.99",
+   "reviewNote": "One-time non-consumable that unlocks the camera after the 7-day trial. Buttons: first screen > Unlock Unlimited; Restore Purchases is on the same screen and in Settings > About.",
+   "localizations": {
+    "en-US": {
+     "name": "BOKKI CAM Unlock",
+     "description": "All camera features. One-time purchase."
+    },
+    "ko": {
+     "name": "BOKKI CAM 잠금 해제",
+     "description": "모든 촬영 기능. 한 번만 구매합니다."
+    },
+    "ja": {
+     "name": "BOKKI CAM ロック解除",
+     "description": "すべての撮影機能。一度だけの購入です。"
+    },
+    "zh-Hans": {
+     "name": "BOKKI CAM 解锁",
+     "description": "全部拍摄功能，一次性购买。"
+    },
+    "zh-Hant": {
+     "name": "BOKKI CAM 解鎖",
+     "description": "所有拍攝功能，一次性購買。"
+    },
+    "de-DE": {
+     "name": "BOKKI CAM Freischaltung",
+     "description": "Alle Kamerafunktionen. Einmalkauf."
+    },
+    "fr-FR": {
+     "name": "Déblocage BOKKI CAM",
+     "description": "Toutes les fonctions. Achat unique."
+    },
+    "es-ES": {
+     "name": "Desbloqueo BOKKI CAM",
+     "description": "Todas las funciones. Un solo pago."
+    },
+    "it": {
+     "name": "Sblocco BOKKI CAM",
+     "description": "Tutte le funzioni. Acquisto unico."
+    },
+    "pt-BR": {
+     "name": "Desbloqueio BOKKI CAM",
+     "description": "Todos os recursos. Compra única."
+    },
+    "ru": {
+     "name": "Разблокировка BOKKI CAM",
+     "description": "Все функции камеры. Разовая покупка."
+    },
+    "ar-SA": {
+     "name": "فتح BOKKI CAM",
+     "description": "كل ميزات الكاميرا. شراء لمرة واحدة."
+    },
+    "hi": {
+     "name": "BOKKI CAM अनलॉक",
+     "description": "सभी कैमरा सुविधाएँ। एक बार की खरीद।"
+    },
+    "id": {
+     "name": "Buka BOKKI CAM",
+     "description": "Semua fitur kamera. Sekali beli."
+    },
+    "ms": {
+     "name": "Buka Kunci BOKKI CAM",
+     "description": "Semua ciri kamera. Belian sekali."
+    },
+    "th": {
+     "name": "ปลดล็อก BOKKI CAM",
+     "description": "ฟีเจอร์กล้องทั้งหมด ซื้อครั้งเดียว"
+    },
+    "tr": {
+     "name": "BOKKI CAM Kilidi",
+     "description": "Tüm kamera özellikleri. Tek seferlik."
+    },
+    "vi": {
+     "name": "Mở khóa BOKKI CAM",
+     "description": "Mọi tính năng máy ảnh. Mua một lần."
+    }
+   }
+  },
+  {
+   "productId": "com.taption.shotguide.trial7",
+   "referenceName": "7-Day Trial",
+   "price": "0",
+   "reviewNote": "Free time-based trial (guideline 3.1.1), price 0. Buttons: first screen > Free Trial · 7 Days. The screen states the 7-day length, that the camera stops afterwards and that unlocking is a one-time purchase.",
+   "localizations": {
+    "en-US": {
+     "name": "7-Day Trial",
+     "description": "All features free for 7 days. No charge."
+    },
+    "ko": {
+     "name": "7일 체험",
+     "description": "7일 동안 모든 기능 무료. 청구 없음."
+    },
+    "ja": {
+     "name": "7日間体験",
+     "description": "7日間すべての機能が無料。請求はありません。"
+    },
+    "zh-Hans": {
+     "name": "7天试用",
+     "description": "7天内全部功能免费，不收费。"
+    },
+    "zh-Hant": {
+     "name": "7天試用",
+     "description": "7天內所有功能免費，不收費。"
+    },
+    "de-DE": {
+     "name": "7 Tage Test",
+     "description": "7 Tage alles kostenlos. Keine Kosten."
+    },
+    "fr-FR": {
+     "name": "Essai de 7 jours",
+     "description": "Tout gratuit pendant 7 jours. Sans frais."
+    },
+    "es-ES": {
+     "name": "Prueba de 7 días",
+     "description": "Todo gratis durante 7 días. Sin cargos."
+    },
+    "it": {
+     "name": "Prova di 7 giorni",
+     "description": "Tutto gratis per 7 giorni. Nessun costo."
+    },
+    "pt-BR": {
+     "name": "Teste de 7 dias",
+     "description": "Tudo grátis por 7 dias. Sem cobrança."
+    },
+    "ru": {
+     "name": "Пробные 7 дней",
+     "description": "Все функции 7 дней бесплатно."
+    },
+    "ar-SA": {
+     "name": "تجربة 7 أيام",
+     "description": "كل الميزات مجانًا 7 أيام دون رسوم."
+    },
+    "hi": {
+     "name": "7 दिन का ट्रायल",
+     "description": "7 दिन सब सुविधाएँ मुफ़्त। कोई शुल्क नहीं।"
+    },
+    "id": {
+     "name": "Uji Coba 7 Hari",
+     "description": "Semua fitur gratis 7 hari. Tanpa biaya."
+    },
+    "ms": {
+     "name": "Percubaan 7 Hari",
+     "description": "Semua ciri percuma 7 hari. Tiada caj."
+    },
+    "th": {
+     "name": "ทดลองใช้ 7 วัน",
+     "description": "ใช้ฟรีทุกฟีเจอร์ 7 วัน ไม่มีค่าใช้จ่าย"
+    },
+    "tr": {
+     "name": "7 Günlük Deneme",
+     "description": "7 gün tüm özellikler ücretsiz."
+    },
+    "vi": {
+     "name": "Dùng thử 7 ngày",
+     "description": "Miễn phí mọi tính năng 7 ngày."
+    }
+   }
+  }
+ ]
+}
