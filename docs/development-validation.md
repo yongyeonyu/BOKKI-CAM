@@ -135,6 +135,7 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 실시간 LUT 강제: `-camera.video.liveLUT YES|NO`
 - 사진: `-ShotGuideUITestLUTShots <id,…|all> [-ShotGuideUITestShutterBurst N]`
 - 녹화 뒤 첫 사진(PHOTO48FIRST1126): `-ShotGuideUITestLUTShots identity -ShotGuideUITestShotAfterTake <룩>` → 녹화 전·후 한 장씩, 로그 `photo_shutter_configuration`의 `rebuild`·`bakes`
+- 첫 사진 해상도 비교(PHOTO24FIRST1128): 장시간 사진 프로브에 `-ShotGuideUITestFirstShutterDelayMs N`(첫 셔터만 지연), `-ShotGuideUITestNoZeroShutterLag`(제로 셔터 랙·반응형 촬영 끔); 결과는 `photo_native_capture_telemetry`의 `resolved_width`·`capture_ms`
 - 모드 전환: `-ShotGuideUITestModeBenchmark`, `-ShotGuideUITestSessionChurn -ShotGuideUITestSessionChurnIterations N`
 - 레시피 속도: `-ShotGuideUITestRecipeBench` → `Documents/LUTRECIPE1102/bench.json`
 - 얼굴 처리 속도: 위 벤치의 `cube_face_glow` 행(`CameraLUTFaceGuard.softGlow`).

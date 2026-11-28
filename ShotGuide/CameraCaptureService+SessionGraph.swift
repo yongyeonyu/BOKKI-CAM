@@ -880,7 +880,9 @@ extension CameraCaptureService {
             usesProcessedPhoto: usesProcessedPhoto,
             effectiveQuality: StillPhotoOutputQualityLevel(rawValue: policy.effective.rawValue) ?? .balanced,
             requestedPhotoPixels: settings.photoResolution.pixelCount,
-            supportsZeroShutterLag: photoOutput.isZeroShutterLagSupported,
+            // PHOTO24FIRST1128: `-ShotGuideUITestNoZeroShutterLag` compares without it (test builds only).
+            supportsZeroShutterLag: photoOutput.isZeroShutterLagSupported
+                && !LaunchArguments.has(.uiTestNoZeroShutterLag),
             supportsResponsiveCapture: photoOutput.isResponsiveCaptureSupported,
             supportsDeferredPhotoDelivery: photoOutput.isAutoDeferredPhotoDeliverySupported
                 && !CameraProcessingActivity.comparesWithoutAutoDeferred,

@@ -1163,6 +1163,10 @@ final class CameraRecordingRepeatProbe {
         } else { firstIndex = 0 }
         for index in firstIndex..<requestedPhotoCaptures {
             try await wait("photo_\(index)_ready") { self.ready && self.camera.settings.mode == self.mode }
+            // PHOTO24FIRST1128: `-ShotGuideUITestFirstShutterDelayMs N` waits before the first shot only.
+            if index == firstIndex, let delay = argument(.uiTestFirstShutterDelayMs).flatMap(Int.init), delay > 0 {
+                try await Task.sleep(for: .milliseconds(delay))
+            }
             let assetsBeforeShutter = assetIDs
             let start = ProcessInfo.processInfo.systemUptime
             let capturedAfter = Date()

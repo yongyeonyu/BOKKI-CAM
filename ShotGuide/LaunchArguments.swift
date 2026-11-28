@@ -42,6 +42,8 @@ enum LaunchFlag {
     case uiTestShutterBurst
     /// PHOTO48FIRST1126: with `-ShotGuideUITestLUTShots`, one still after a Video take graded with this look.
     case uiTestShotAfterTake
+    case uiTestFirstShutterDelayMs
+    case uiTestNoZeroShutterLag
     case uiTestVideoLUT
     case uiTestVideoSeconds
     case uiTestVideoFormat
@@ -215,6 +217,8 @@ enum LaunchFlag {
         case .uiTestLUTShots: "-ShotGuideUITestLUTShots"
         case .uiTestShutterBurst: "-ShotGuideUITestShutterBurst"
         case .uiTestShotAfterTake: "-ShotGuideUITestShotAfterTake"
+        case .uiTestFirstShutterDelayMs: "-ShotGuideUITestFirstShutterDelayMs"
+        case .uiTestNoZeroShutterLag: "-ShotGuideUITestNoZeroShutterLag"
         case .uiTestVideoLUT: "-ShotGuideUITestVideoLUT"
         case .uiTestVideoSeconds: "-ShotGuideUITestVideoSeconds"
         case .uiTestVideoFormat: "-ShotGuideUITestVideoFormat"
