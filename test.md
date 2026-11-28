@@ -18,6 +18,7 @@
 - 단위 테스트(`Scripts/run_device_unit_tests.sh <UDID>`, 폰을 쓰는 중이면 카메라 테스트가 실패함): 11/28 RELPAID1128 [11] 982개 건너뜀 41·실패 0(`build/validation/RELPAID1128-unit11/`), [18] 982개 건너뜀 36·실패 0(`RELPAID1128-unit18b/`). 지도 테스트 `RideHUDLayoutTests`의 간헐 실패는 11/26·27에 있었음(앱이 앞에 없으면 `foregroundMapPrecomputeRequired`로 추정, 원인 미확인).
 - 메뉴 스윕(11/28 RELPAID1128 Debug): [11] 17개 시나리오·컨트롤 552개·가려짐 0·무반응 0(`MENUSWEEP1121/20261128T203139/`; 스윕 시작이 실행 45분 뒤여서 스크립트는 시간 초과, 결과는 따로 수집, 지연 원인 미확인). [18]은 11/26 544개·가려짐 0·변화 없음 3(`20261126T222916/`). 하네스 `Scripts/menu_sweep_ip11.sh`.
 - 모드별 촬영·저장(11/28 RELPAID1128 Debug, [11], `IP11NIGHT1101/RELPAID1128-ip11`): Video·Multi Camera·Dual Aspect·Creator 3초 녹화와 Photo·Portrait·Multi Photo 2장씩 모두 `completed`, 사진 앱 저장 readback.
+- 모드별 촬영·저장(같은 빌드, [18], `RELPAID1128-ip18`·`RELPAID1128B-ip18`): 구매 화면 없이 카메라 열림, Video·Multi Camera·Dual Aspect·Creator 3초와 Portrait·Multi Photo 2장 `completed`·사진 앱 저장. Photo 장시간 프로브는 `photo_dimensions_mismatch`(원본 8064×6048, 저장 직후 PHAsset 3024×4032, 저장 자체는 성공; 3-0 PHOTO48FIRST1126의 11/28 현상과 같음, 재실행 안 함). 여유 공간 14.5 GB라 `BOKKI_MIN_FREE=5000000000`으로 실행.
 - 호스트(11/23): ShotGuideCameraKit 실패 0, CameraLUTKit 297/0(건너뜀 22)+3/0, CameraContracts 156/0+42, CameraOverlayKit 19/0+47, CameraQualityKit 164/0(건너뜀 5). 11/26 ShotGuideCameraKit 실패 0, 서명 없는 Release generic iOS 빌드 성공(`FIX1126-host/`).
 - UI 테스트(`ShotGuideUITests`)는 안 돌림(DEVCTL1030). PostHog: Debug 수신 확인(`-ShotGuideDebugDiagnosticsSelfTest <tag>`, 두 iPhone), Release(`production`) 수신 미확인.
 - 밤샘 결과(NIGHT1123): `build/validation/NIGHT1123/`, `build/validation/IP11NIGHT1101/NIGHT1123-*.results.jsonl`.
@@ -344,7 +345,7 @@ BOKKI CAM(ShotGuide) 작업을 이어 간다. 먼저 AGENTS.md를 읽고 그다�
 
 ### 4-8. 출시 (빌드)
 - [ ] [손] 최신 TestFlight 빌드(1절)의 테스터 화면 노출과 설치본 실기기 동작 확인(업로드는 ASC VALID·Internal 포함까지만 확인).
-- [ ] [11][18][손] RELPAID1128: [18] 모드별 촬영·저장(큐 `IP11NIGHT1101/RELPAID1128-ip18.json`, `BOKKI_DEVICE=<UDID> python3 -I Scripts/devicectl_night_ip11.py RELPAID1128-ip18`), 155 TestFlight 설치본 새 설치와 구매 화면 빌드(154 이하)에서 업데이트 [손], 잠금화면 카메라·Controls 위젯이 첫 실행 전후에 열리고 저장됨 [손].
+- [ ] [11][18][손] RELPAID1128: 155 TestFlight 설치본 새 설치와 구매 화면 빌드(154 이하)에서 업데이트 [손], 잠금화면 카메라·Controls 위젯이 첫 실행 전후에 열리고 저장됨 [손].
 - [ ] [손] QAREL1114 AUDIT1113 수정(Debug 삭제 후 TestFlight 새 설치로 권한 초기화): 마이크 거부 영상 10초(C3 소리 없이 저장·알림), 사진 권한 거부 후 허용(A3 찍어 둔 사진 들어감·"It will retry"), 처리 중 2회 강제 종료→Failed+Retry(B1), 사진 연속 촬영 직후 강제 종료·재실행 2회 저장, 위치 권한 문구. 결정 반영: Location Tagging 끈 사진에 위치 없음, About의 Privacy Policy·Open-Source Notices·메일 링크, 녹화 중 자동 정지 알림, 출력 크기 문구·앨범 이름("BOKKI CAM")·"Support code". 문제는 About 버전과 Support code를 남김. 사진 파일명 `ShotGuide-…`은 그대로.
 
 ## 5. 결정 대기
