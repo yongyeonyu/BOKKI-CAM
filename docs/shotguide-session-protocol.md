@@ -30,6 +30,9 @@
 - LUT 이름(11/26): Otaru·Nice·Naples·Tromso를 확정한다. 이름은 BOKKI Filter와 같게 유지한다(11/26 두 앱의 id·이름 53개 일치).
 - Light 효과 순서(11/26): 인물 사진은 효과 뒤에 배경 흐림을 적용하는 지금 순서를 유지한다.
 - Light 미리보기(11/27, LIGHTPREV1127): Photo·Portrait 뷰파인더도 저장 사진에 넣을 Light(시네마 포함)를 보여 준다. RAW와 Multi Photo는 보여 주지 않는다.
+- Light 효과 범위(11/28): Live Photo 움직임 영상에는 넣지 않고, 녹화 중 찍는 사진에도 넣지 않는다. Multi Photo 패널의 Light 그림은 참고 사진이며, 처리 대기열에 Light 단계를 따로 표시하지 않는다.
+- 연사(11/28): 1.0.4에서 사진 모드 셔터 길게 누르기를 연사로 바꾼다(사진 모드 Quick Take는 없앤다).
+- 영상 HDR(11/29): 1.0.3은 녹화 영상이 HDR이 아니므로 공개 문구에서 영상 HDR 표현을 뺀다. 실제 HDR 저장은 1.0.4.
 - Horizon 저장 해상도는 ±15° 크롭 뒤 4:3(1514×2018) 그대로 둔다.
 - Dual Aspect 전면 칸은 기본으로 화면·저장 모두 미러, 칸별 미러를 끄면 그 선택을 유지한다(FRMIR1108).
 - Multi Photo: 망원 없는 기종은 있는 후면 렌즈 2개로 연다(TWOLENS1114). Multi Photo Merge(합성)는 숨겼다(MERGEOFF1120, `MultiPhotoMergeMode.isOffered = false`). 코드는 남아 있어 `true`로 되돌리면 다시 열리지만 제공 기능으로 설명하지 않는다. 합성이 켜졌을 때 Processed + 합성 촬영은 합성본 + 역할별 사진 3장 모두 결과물이다(MPOUT1112).

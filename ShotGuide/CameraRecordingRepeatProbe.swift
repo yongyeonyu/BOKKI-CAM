@@ -414,7 +414,11 @@ final class CameraRecordingRepeatProbe {
                 }
             }
             if mode == .dualCapture || mode == .creator {
-                let expectedLayout: MultiCameraLayout = creatorSingle ? .singleSensor : .pictureInPicture
+                // NEXT1128: a Multi Camera run keeps the layout it asked for; this block used to reset it to PiP.
+                let requestedLayout = mode == .dualCapture
+                    ? argument(.uiTestRecordingLayout).flatMap(MultiCameraLayout.init(rawValue:)) : nil
+                let expectedLayout: MultiCameraLayout = creatorSingle ? .singleSensor
+                    : requestedLayout ?? .pictureInPicture
                 camera.setMultiCameraLayout(expectedLayout)
                 try await wait("layout_ready") {
                     self.ready && self.camera.settings.mode == self.mode
@@ -1121,7 +1125,8 @@ final class CameraRecordingRepeatProbe {
         settings.saveToPhotos = true
         settings.outputStoragePolicy = .originalAndProcessed
         settings.timerDuration = 0
-        settings.horizonLockMode = .off
+        // NEXT1128: `-ShotGuideDebugHorizon` also applies to long-run photos.
+        settings.horizonLockMode = LaunchArguments.contains(arguments, .debugHorizon) ? .lock360 : .off
         settings.livePhotoEnabled = false
         // IP18ALL1107: `-ShotGuideUITestPhotoCodec raw|jpeg` and `-ShotGuideUITestPhotoResolution megapixels48|...`.
         settings.photoCodec = argument(.uiTestPhotoCodec).flatMap(CapturePhotoCodec.init(rawValue:)) ?? .heif
