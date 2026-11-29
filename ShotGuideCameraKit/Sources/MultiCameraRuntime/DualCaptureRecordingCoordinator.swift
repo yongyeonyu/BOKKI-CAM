@@ -758,7 +758,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         let missingAudioRouteIDs = expectedAudioRouteIDs.subtracting(availableAudioRouteIDs)
         if readinessBeganAt == nil { readinessBeganAt = Date() }
         if !missingAudioRouteIDs.isEmpty,
-           Date().timeIntervalSince(readinessBeganAt ?? Date()) < 0.75 {
+           Date().timeIntervalSince(readinessBeganAt ?? Date()) < 1.5 {
             return
         }
         if !missingAudioRouteIDs.isEmpty {
@@ -771,13 +771,13 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 startupError = captureErrorFactory("The required multi-camera audio input is not ready. Please start recording again.")
                 record("multicam_required_audio_start_failed", fields: [
                     "missing_required_route_count": String(missingRequired.count),
-                    "grace_milliseconds": "750"
+                    "grace_milliseconds": "1500"
                 ])
                 return
             }
             record("multicam_silent_audio_routes_dropped", fields: [
                 "route_ids": missingAudioRouteIDs.sorted().joined(separator: ","),
-                "grace_milliseconds": "750"
+                "grace_milliseconds": "1500"
             ])
         }
         guard let frontSample = frontPending.first,

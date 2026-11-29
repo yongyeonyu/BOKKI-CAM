@@ -396,8 +396,8 @@ public final class MultiCameraCaptureGraphRuntime {
                 }
                 frontInput = newFrontInput
                 backInput = newBackInput
-                frontOutput.alwaysDiscardsLateVideoFrames = true
-                backOutput.alwaysDiscardsLateVideoFrames = true
+                frontOutput.alwaysDiscardsLateVideoFrames = false
+                backOutput.alwaysDiscardsLateVideoFrames = false
                 frontOutput.setSampleBufferDelegate(frontVideoDelegate, queue: frontQueue)
                 backOutput.setSampleBufferDelegate(backVideoDelegate, queue: backQueue)
                 isConfigured = true

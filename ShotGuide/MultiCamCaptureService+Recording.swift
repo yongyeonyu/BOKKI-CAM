@@ -522,8 +522,6 @@ extension MultiCamCaptureService {
         // returns and before these delegates can feed a later take.
         frontVideoDelegate?.stopAcceptingVideoCallbacks()
         backVideoDelegate?.stopAcceptingVideoCallbacks()
-        frontOutput.alwaysDiscardsLateVideoFrames = false
-        backOutput.alwaysDiscardsLateVideoFrames = false
         for (route, delegate) in zip(audioRoutes, audioDelegates) {
             route.output.setSampleBufferDelegate(delegate, queue: route.queue)
         }
@@ -702,8 +700,6 @@ extension MultiCamCaptureService {
         backVideoDelegate?.stopAcceptingVideoCallbacks()
         frontOutput.setSampleBufferDelegate(frontSensorDriver, queue: frontQueue)
         backOutput.setSampleBufferDelegate(backSensorDriver, queue: backQueue)
-        frontOutput.alwaysDiscardsLateVideoFrames = true
-        backOutput.alwaysDiscardsLateVideoFrames = true
         audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
         frontQueue.sync {}
         backQueue.sync {}
