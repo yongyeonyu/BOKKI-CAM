@@ -9,7 +9,7 @@
 | [shotguide-session-protocol.md](shotguide-session-protocol.md) | 채팅 경계, 유지할 제품 결정(출시 우선순위 포함), 이름·식별자 |
 | [device-feature-table.md](device-feature-table.md) | 칩·메모리·카메라와 기종별 기능 (HWGATE1105) |
 | [development-validation.md](development-validation.md) | 빌드·설치·로그·테스트 명령, 테스트 계층과 출시 게이트, 기기 ID, 프로브, 저장본 확인, 함정 |
-| [testflight-automation.md](testflight-automation.md) | TestFlight 자동 빌드업 절차(깨끗한 worktree, `--check`, `--build N`, 수동 이어가기)와 함정 |
+| [testflight-automation.md](testflight-automation.md) | TestFlight 자동 빌드업 절차(깨끗한 worktree, `--check`, `--build N`, 수동 이어가기)와 함정, 심사 제출·상태 확인 |
 | [camera-package-architecture.md](camera-package-architecture.md) | 패키지·모듈 소유 경계, 캡처 생명주기 불변식, MultiCam 처리 모드 계약, LITE1103 목표 구조 |
 | [apple-camera-apis.md](apple-camera-apis.md) | Apple 카메라 API 조사(적용 상태·권고 근거), 손떨림 보정·야간 자동 규칙과 쓰지 않기로 한 API |
 | [design-system.md](design-system.md) | UI 규격 |

@@ -77,6 +77,16 @@ cd <그 worktree>
 
 `verification.json` 필드: `bundle_id`, `marketing_version`, `previous_build`, `build`, `app_store_connect_app_id`, `asc_build_id`, `delivery_uuid`, `ipa`, `archive`, `beta_group_id`, `beta_group_name`, `group_assign`, `processing_state`, `group_readback`, `git_head`, `git_dirty_paths`. `delivery_uuid`는 `asc_build_id`와 같은 UUID가 나온다. 다르면 `upload.log` 원문을 먼저 본다. `BUILD SUCCEEDED`·archive·export 성공은 완료가 아니다.
 
+## 심사 제출 (사용자가 요청할 때만)
+
+`release_setup.py build`는 연결 빌드와 심사 메모까지만 바꾼다. 제출은 App Store Connect API로 한다(`set -a; . Scripts/testflight.env; set +a` 뒤 `asc.py`의 `api`).
+
+1. 읽기: 버전이 `PREPARE_FOR_SUBMISSION`, 연결 빌드·심사 메모·가격, `GET /v1/reviewSubmissions?filter[app]=6804921457`에 `COMPLETE`가 아닌 제출이 없는지.
+2. `POST /v1/reviewSubmissions`(platform `IOS`) → `POST /v1/reviewSubmissionItems`(그 제출 + 버전) → `PATCH /v1/reviewSubmissions/<id>` `submitted: true`.
+3. 다시 읽어 제출·버전이 `WAITING_FOR_REVIEW`인지 확인한다. 상태 확인만 할 때는 `GET /v1/reviewSubmissions/<id>`와 `GET /v1/appStoreVersions/<버전 id>`.
+
+항목 추가가 409 `ENTITY_STATE_INVALID`면 응답의 `meta.associatedErrors`를 읽는다. 11/29에는 중국 본토 규정 준수 2건(보안 평가, AI 생성·합성 콘텐츠) 미작성이었고, 웹의 앱 ▸ 앱 규정 준수에서 답했다. 법적 신고라 답은 사용자가 정한다. 항목 추가가 실패해도 빈 제출(`READY_FOR_REVIEW`)이 남으므로 새로 만들지 말고 그 제출에 항목을 넣는다.
+
 ## 번들·레코드 제약
 
 - 앱 레코드의 번들 ID는 읽기 전용이다(애플 코드 90055). 새 번들로 가려면 새 앱 레코드가 필요하고 레코드 생성은 API로 불가능(403)해 웹 UI(ASC ▸ Apps ▸ `+`)로만 만든다. 만든 뒤 `./Scripts/testflight/adopt-app.sh`로 연결한다. 베타 그룹은 앱 레코드에 종속이라 새 레코드면 그룹도 새로 만든다.
