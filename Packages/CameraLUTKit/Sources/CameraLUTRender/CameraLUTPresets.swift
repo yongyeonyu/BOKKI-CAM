@@ -24,6 +24,7 @@ public enum CameraLUTPresets {
         // Clean and bright
         ("summer_platform", "Seoul"),
         ("jeju_camellia", "Jeju"),   // LUTJEJU1111: a formula with no cube file
+        ("sokcho_backlight", "Sokcho"),   // LUTSOKCHO1130 (user): two tables, photos only (`CameraLUTSplit`)
         ("sapporo_cream", "Sapporo"),   // LUTSAPPORO1111: a formula with no cube file
         ("otaru_snow", "Otaru"),   // LOOKMATCH1114: a formula with no cube file
         ("santorini_airy", "Santorini"),
@@ -86,7 +87,7 @@ public enum CameraLUTPresets {
     /// LUTFLAG1031: the flag shown for each city look.
     static let flags: [String: String] = [
         "maldives_vivid": "🇲🇻", "golden_years_film": "🇮🇹", "faded_memories": "🇨🇺", "night_glow": "🇹🇭",
-        "vienna_duotone": "🇦🇹", "summer_platform": "🇰🇷", "jeju_camellia": "🇰🇷", "sapporo_cream": "🇯🇵", "otaru_snow": "🇯🇵", "hanoi_90s": "🇻🇳", "tokyo_street": "🇯🇵",
+        "vienna_duotone": "🇦🇹", "summer_platform": "🇰🇷", "jeju_camellia": "🇰🇷", "sokcho_backlight": "🇰🇷", "sapporo_cream": "🇯🇵", "otaru_snow": "🇯🇵", "hanoi_90s": "🇻🇳", "tokyo_street": "🇯🇵",
         "hero_cinema": "🇺🇸", "pirate_gold": "🇫🇷", "oslo_fjord": "🇳🇴",
         "copenhagen_blossom": "🇩🇰", "berlin_gray": "🇩🇪", "prague_dusk": "🇨🇿", "singapore_neon": "🇸🇬",
         "helsinki_blue": "🇫🇮", "reykjavik_mono": "🇮🇸", "istanbul_sepia": "🇹🇷",
@@ -100,7 +101,7 @@ public enum CameraLUTPresets {
 
     /// LUTGROUP1101: the groups in order, as files; the short names the apps show.
     static let groups: [(name: String, files: [String])] = [
-        ("Clean", ["summer_platform", "jeju_camellia", "sapporo_cream", "otaru_snow", "santorini_airy", "copenhagen_blossom", "night_glow"]),
+        ("Clean", ["summer_platform", "jeju_camellia", "sokcho_backlight", "sapporo_cream", "otaru_snow", "santorini_airy", "copenhagen_blossom", "night_glow"]),
         ("Warm", ["golden_years_film", "pirate_gold", "faded_memories", "marrakech_desert"]),
         ("Cinematic", ["hero_cinema", "miami_neon", "prague_dusk", "tokyo_street", "hanoi_90s", "kyoto_film", "zurich_gold",
                        "barcelona_kodachrome", "budapest_bleach", "bali_infrared", "sydney_print"]),
@@ -115,8 +116,9 @@ public enum CameraLUTPresets {
     public static var groupNames: [String] { groups.map(\.name) }
 
     /// PHOTOONLY1111 (user): looks that are not applied to video. Their finish is fixed to the picture: a print's frame
-    /// and dust would sit still over moving video.
-    static let photoOnly: Set<String> = ["shotguide-naples_print"]
+    /// and dust would sit still over moving video. LUTSOKCHO1130: a two-table look divides each picture on its own, so
+    /// the edge between its two parts would move from frame to frame.
+    static let photoOnly: Set<String> = ["shotguide-naples_print", "shotguide-sokcho_backlight"]
 
     public static func isPhotoOnly(_ identifier: String) -> Bool {
         photoOnly.contains(CameraLUTRecipe.baseIdentifier(identifier))
@@ -196,6 +198,11 @@ public enum CameraLUTPresets {
                 logger.error("Bundled LUT \(name, privacy: .public) left out: \(String(describing: error), privacy: .public)")
                 onSkipped?(name, error)
             }
+        }
+        // LUTSOKCHO1130: the second table of a two-table look. Without it the look is an ordinary one.
+        for file in CameraLUTSplit.loadBacks(from: directory) {
+            left[file] = "second table missing"
+            logger.error("Bundled LUT table \(file, privacy: .public) left out")
         }
         skippedLock.withLock { skipped = left }
         return [LUTCatalog.identity3D(size: 17)] + loaded   // LUTRECIPE1102: one look the user tunes, after the cities

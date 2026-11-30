@@ -154,7 +154,8 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         sensor: CameraLUTSensorContext? = nil,
         includesFinish: Bool = true,   // SAVEHW1101: the live grade bakes the colour part alone
         recipeTable: CameraLUTRecipeTable = .off,   // LITE1103: a table cannot hold values past 1, so SDR only
-        includesCorrection: Bool = true   // CALIBVERIFY1102: false to judge the look on a given colour
+        includesCorrection: Bool = true,   // CALIBVERIFY1102: false to judge the look on a given colour
+        division: CameraLUTDivision = .automatic   // LUTSOKCHO1130: how a two-table look divides the picture
     ) throws -> CIImage {
         try validate(colorContract)
         let amount = LUTIntensity.clamped(intensity)
@@ -178,11 +179,26 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         } else {
             prepared = try prepare(lut)
         }
-        let cubed: CIImage
+        var cubed: CIImage
         if replacesCube {
             cubed = source
         } else {
             cubed = try Self.cubeStage(source, cube: prepared)
+        }
+        // LUTSOKCHO1130: a two-table look gives what is behind the subject its second table. The division needs the
+        // whole picture, so it goes with the finish: the live grade's lattice holds the look's own table alone.
+        let whole = canvas ?? source.extent
+        if includesFinish, !replacesCube, !whole.isInfinite,
+           let back = CameraLUTSplit.back(forIdentifier: lut.descriptor.identifier) {
+            let mask: CIImage? = switch division {
+            case .automatic: CameraLUTSplit.mask(for: input, canvas: whole)
+            case .mask(let given): CameraLUTSplit.fitted(given, to: whole)
+            case .off: nil
+            }
+            if let mask {
+                cubed = CameraLUTSplit.blend(front: cubed, back: try Self.cubeStage(source, cube: try prepare(back)),
+                                             mask: mask, canvas: whole)
+            }
         }
         func blended(_ lighter: Double) -> CIImage {
             // A formula-only look scales the formula itself; the frame's own pass is `source`.

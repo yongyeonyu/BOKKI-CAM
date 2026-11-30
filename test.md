@@ -131,6 +131,8 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 - [ ] CODEREV1107: G2-23 Portrait 1:1·16:9가 깊이·매트를 4:3 기하로 늘려 경계가 어긋남 / G5-5 고정 조리개 포맷에서 이전 custom 노출이 auto로 안 돌아감 / G8-6 LUT 없이 소프트웨어 조리개만 켜고 1:1·수평 보정이면 크롭·레벨링 전 원본에 블러.
 - [ ] 영상 프레임 색 측정 방법 정하기(Chart 도구는 사진만). 10비트 사후 처리 비트레이트가 원본의 71%(8.7→6.2 Mbps) 원인 미상. LUT가 저장본에서 센서 직후가 아님·스코프 pre-LUT·HDR 값 클램프(`git show 1903d9a:test.md` 81~83행 근방, 확인 필요).
 
+- [ ] [11][18] LUTSOKCHO1130(11/30): 새 룩 Sokcho(`shotguide-sokcho_backlight`, Clean, Jeju 다음, 🇰🇷). 색 표 둘(`sokcho_backlight` = 피사체, `sokcho_backlight_back` = 배경, `CameraLUTSplit`)이고 엔진이 사진을 초점+어두움으로 나눠(긴 변 960에서 계산, 짧은 변 0.25% 흐림) 각각 건다. 사진 전용(`CameraLUTPresets.photoOnly`): 영상에는 안 걸린다. 뷰파인더는 격자 빠른 경로를 건너뛰고 프레임마다 Core Image로 그린다(`drawViewfinderLUT`). 호스트(11/30): CameraLUTKit 309개 실패 0(건너뜀 23)+7/0. 기기 미확인: 뷰파인더 프레임률·발열([11]), 역광 인물 사진에서 사람·배경 경계, 24·48 MP 저장 시간·메모리, Portrait·Multi Photo, 영상 모드에서 룩이 빠지는지. `ShotGuideTests`의 `testLUTSET0908BundledLooksAreCompleteAndDistinct` 기대 목록에 Sokcho 추가(기기 단위 테스트 미실행). BOKKI Filter는 같은 표를 쓰고 자체 Vision 마스크로 나눈다(`division: .off`).
+
 ### 3-5. 성능 (iPhone 11 측정과 함께)
 - [ ] LUT: 레시피만 쓰는 LUT도 큐브 파싱·해시·저널 저장(`CameraLUTRender.swift` `prepare`) / Core Image가 프레임마다 `CIColorCubeWithColorSpace`를 새로 만듦 / LUT·강도 변경마다 안 쓰는 CPU 테이블 bake가 전 코어 / Multi Camera 실시간 LUT가 첫 프레임에서 bake / 뷰파인더 grader 재생성 때 얼굴 보정이 잠깐 빠짐.
 - [ ] UI·상주: REVIEW1117 GPS HUD 텔레메트리·Multi Photo 썸네일·포커스 데이터가 `GuideEditorView+Surface.swift` 전체를 다시 그림(RecordingDurationLabel처럼 분리). 센서 폴링 2 Hz·렌즈값 폴링 1초가 LUT 꺼져도·화면 비활성에도 돎, DEVCAL이 초점마다 렌즈 저장값을 다시 씀(한 실행 3번).

@@ -121,3 +121,10 @@ or LUTs taken from them). No third-party LUT is used.
 
 LUTFINAL1031: `maldives_vivid.cube` ("Maldives", vivid Velvia-style landscape) and `vienna_duotone.cube` ("Vienna", navy →
 apricot duotone) replace the two removed cubes; both are generated in-house by `Scripts/generate_world_luts.py`.
+
+`sokcho_backlight.cube` and `sokcho_backlight_back.cube` ("Sokcho", LUTSOKCHO1130) are one look with two tables
+(`CameraLUTSplit`): the first is the look's own table (the subject), the second the table for what is behind the
+subject; the second is not a look of its own. Both were fitted in-house from one before/after photo pair the user
+supplied (their own photo and their own edit): a luminance curve, a tint per brightness band and a chroma gain, plus a
+smoothed 3D remainder, fitted once inside the subject and once outside it. Colour values only; no pixels and no
+third-party LUT are in the files. The fitting scripts are not in the repository (they read the user's photos).

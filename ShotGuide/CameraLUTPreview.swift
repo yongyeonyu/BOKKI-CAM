@@ -1186,6 +1186,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         guard LiveLUTPolicy.viewfinderAllowed, !item.isIdentity, intensity > 0, item.cube.descriptor.dimension == .threeD,
               degrees.truncatingRemainder(dividingBy: 90) == 0,
               CameraLUTFaceGuard.softGlow(forIdentifier: item.id) == nil,
+              !CameraLUTSplit.isSplit(item.id),   // LUTSOKCHO1130: its division needs the whole frame
               CameraLUTFinish.finish(forIdentifier: item.id)?.stylize == nil else { return false }
         renderLock.lock()
         let buffer = latestPixelBuffer

@@ -17,11 +17,12 @@ final class CameraLUTPhotoOnlyTests: XCTestCase {
         CIImage(color: CIColor(red: level, green: level, blue: level, colorSpace: linear)!).cropped(to: rect)
     }
 
-    func testOnlyNaplesIsPhotoOnlyAndFrozenIdentifiersCount() {
+    /// LUTSOKCHO1130: Sokcho divides each picture on its own, so it is photo-only too.
+    func testOnlyNaplesAndSokchoArePhotoOnlyAndFrozenIdentifiersCount() {
         XCTAssertTrue(CameraLUTPresets.isPhotoOnly("shotguide-naples_print"))
         XCTAssertTrue(CameraLUTPresets.isPhotoOnly("shotguide-naples_print@0123456789abcdef"))
         let others = CameraLUTPresets.cities.map { "shotguide-" + $0.file }.filter { CameraLUTPresets.isPhotoOnly($0) }
-        XCTAssertEqual(others, ["shotguide-naples_print"])
+        XCTAssertEqual(others, ["shotguide-sokcho_backlight", "shotguide-naples_print"])
     }
 
     /// The print's corner is paper whatever the picture, and its middle is still the picture.
