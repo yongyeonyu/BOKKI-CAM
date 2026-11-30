@@ -11,6 +11,8 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
         /// CALIB1102: the Checker's `ready.features` lacks what the call needs; nothing was sent.
         case unsupported(String)
         case invalid(String)
+        /// A rejoin found no Checker with the QR's token: the Chart has gone back to a new QR.
+        case newQRCode
 
         public var errorDescription: String? {
             switch self {
@@ -20,6 +22,7 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
             case .notLocked: "BOKKI Chart's brightness is not locked."
             case .unsupported(let feature): "This BOKKI Chart version does not support \(feature). Update BOKKI Chart."
             case .invalid(let why): "Invalid colours: \(why)"
+            case .newQRCode: "BOKKI Chart started a new session. Point the camera at its new QR code."
             }
         }
     }
@@ -96,7 +99,12 @@ public final class CameraCalibrationLink: NSObject, @unchecked Sendable {
             return helloDevice
         }) else { throw LinkError.noChecker }
         session.disconnect()
-        try await waitForChecker(15)
+        do {
+            try await waitForChecker(15)
+        } catch LinkError.noChecker where lock.withLock({ token != nil }) {
+            // The Chart keeps its token only for its rejoin window, then shows a fresh QR.
+            throw LinkError.newQRCode
+        }
         let reply = try await send(.hello(device: device), expecting: "ready", timeout: 5)
         guard case .ready = reply else { throw LinkError.refused("no ready") }
         event("rejoined")
@@ -252,15 +260,25 @@ extension CameraCalibrationLink: MCNearbyServiceBrowserDelegate {
     public func browser(_ browser: MCNearbyServiceBrowser, foundPeer peerID: MCPeerID, withDiscoveryInfo info: [String: String]?) {
         // Invite each Checker once: a second invitation while the first is still connecting is
         // declined by the Checker (one camera at a time), and that drops the first one too.
-        let first = lock.withLock { () -> Bool in
-            guard checker == nil, !invited.contains(peerID.displayName),
-                  token == nil || info?["token"] == token else { return false }
+        let context = lock.withLock { () -> Data?? in
+            guard checker == nil,
+                  let context = Self.invitation(info: info, name: peerID.displayName, token: token, invited: invited)
+            else { return nil }
             invited.insert(peerID.displayName)
-            return true
+            return context
         }
-        guard info?["pv"] == String(CalibrationProtocol.version), first else { return }
+        guard let context else { return }
         event("invite \(peerID.displayName)")
-        browser.invitePeer(peerID, to: session, withContext: nil, timeout: 10)
+        browser.invitePeer(peerID, to: session, withContext: context, timeout: 10)
+    }
+
+    /// Whether to invite a peer, and with what context: nil to skip it, `.some(nil)` to invite without a
+    /// token. The `pv` check comes first, so a peer seen with another version stays invitable. CALIB1101 QR
+    /// connect: the token goes in the invitation, so the Chart accepts only the camera that read its QR.
+    static func invitation(info: [String: String]?, name: String, token: String?, invited: Set<String>) -> Data?? {
+        guard info?["pv"] == String(CalibrationProtocol.version), !invited.contains(name),
+              token == nil || info?["token"] == token else { return nil }
+        return .some(token.map { Data($0.utf8) })
     }
 
     public func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {
@@ -280,13 +298,26 @@ extension CameraCalibrationLink: MCSessionDelegate {
             }
             c?.resume()
         case .notConnected:
-            let pending = lock.withLock { () -> [CheckedContinuation<CalibrationMessage, Error>] in
-                guard checker == peerID else { return [] }
+            let (pending, retry) = lock.withLock { () -> ([CheckedContinuation<CalibrationMessage, Error>], Bool) in
+                guard checker == peerID else {
+                    // An invitation that timed out or was declined: let the peer be invited again.
+                    invited.remove(peerID.displayName)
+                    return ([], connected != nil)
+                }
                 checker = nil
                 defer { waiting.removeAll() }
-                return Array(waiting.values)
+                return (Array(waiting.values), false)
             }
             pending.forEach { $0.resume(throwing: LinkError.noChecker) }
+            if retry {
+                // Browsing again reports the peers still advertising; a pause keeps a busy Chart from a tight loop.
+                let browser = browser
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1) { [weak self] in
+                    guard let self, self.lock.withLock({ self.connected != nil && self.checker == nil }) else { return }
+                    browser.stopBrowsingForPeers()
+                    browser.startBrowsingForPeers()
+                }
+            }
         default: break
         }
     }

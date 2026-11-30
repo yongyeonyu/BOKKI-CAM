@@ -24,7 +24,9 @@ bumps `protocolVersion` and is made in both repositories.
   `bokkicalib://connect?pv=1&token=<token>`, where `<token>` is a fresh random string per waiting
   screen (8+ letters/digits) that it also puts in the discovery info. BOKKI CAM reads QR codes in the
   Photo preview; on this one it opens the calibration card and connects to the Checker advertising
-  that token only. Without a QR, CAM's Start connects to the first Checker it finds.
+  that token only, and sends the token (UTF-8) as the invitation context; the Checker declines an
+  invitation whose context is another token. Without a QR, CAM's Start connects to the first Checker
+  it finds and sends no context.
 - Messages: one JSON object per `MCSession.send(_:toPeers:with: .reliable)`, UTF-8, top-level key
   `"type"`. Unknown keys are ignored; unknown types are answered with `error`.
 
