@@ -17,6 +17,7 @@
 - TestFlight **빌드 157**(`a934f79` + 빌드 번호 `b41d67b`, MIC1129 포함) 11/30 업로드, Delivery·ASC build id `8dc9aed7-4465-4404-a2da-3dd2c7ef9fe2`, `VALID`, `BOKKI CAM Internal` 포함(영수증 `build/testflight/20261129T155828Z/verification.json`). 설치본 기기 확인 안 함. 심사에 연결한 빌드는 156 그대로(11/30 업로드 뒤 `WAITING_FOR_REVIEW`).
 - MIC1129(11/29, `07d69a0`, main에 push): Multi Camera가 세션 내내 늦은 프레임 버리기를 끄고, 필수 마이크 유예를 두 영상 도착부터 1.5초로 늘림. 두 기기에서 녹화 시작이 빨라지고 비교 테이크 드롭 0(남은 확인 7절). **심사 중인 빌드 156에는 없음**(TestFlight 157부터).
 - SPEED11130(11/30, 실측 최적화·전체 리뷰, main에 커밋): 사진·영상 작업 저널의 33³ LUT를 값마다 JSON 객체 대신 LE Float32 base64(`CompactCubeLUT`, 옛 형식도 읽음), Cinema EXIF UserComment `°`→`deg`(HEIC 전체 재인코딩 방지), ExposureBias rational 허용오차, Voice Clear 일시정지 구간 제외(QK-01), invalid CMTime 트랩 가드(CAP-01), 실패한 실시간 LUT bake 1초 재시도 억제(R1), 식별자 체크포인트가 최신 저널에 병합(S5), 썸네일을 320 px로 요청(S4), Dual Aspect 시작 4초 제한(K1), Multi Camera 오디오 append 전 현재 입력 재확인(K4), TestFlight 스크립트(urlopen 타임아웃·`wait-valid` 일시 오류 재시도, `listing_upload.py`는 `--apply` 있을 때만 쓰기, `screenshots_upload.py`는 새 업로드 완료 뒤 이전 삭제). [11] Release 전후(표본 1개씩, S4~K4·스크립트 전 빌드): 1080p berlin 영상 정지→보관함 1,244→553 ms, LUT 없음 628→611 ms, 사진 셔터→보관함 3.9~4.2 s 변화 없음, 진단 로그 메타데이터 불일치 재인코딩 4→0건. 단위 테스트 [11] 988개 944 통과·42 건너뜀·2 실패(`MultiCamRotationTests` 7절 REVIEW1116 같은 첫 녹화 실패, `RideHUDLayoutTests` 지도 축척 간헐, 둘 다 바뀐 코드 밖, 재실행은 기기 사용 중이라 못 함). 결과 `build/validation/SPEED11130/`(unit2·measure·review·HANDOVER.md), `build/validation/IP11NIGHT1101/SPEED11130-{base,after}-ip11*`. 리뷰 원문·보류 목록은 `build/validation/SPEED11130/HANDOVER.md`(남은 일 3-5).
+- CHARTLINK1130(11/30, BOKKI Chart 연동): 규격 문서 `33da5ad`(CALIB1102 LUT별 검증·준비 단계, CALIB1101 재촬영 기준 6 %·노출 변경 시 중단) main에 push. QR 토큰을 초대에 실어 보내기·버전 확인 순서·초대 실패 재시도·새 QR 안내는 **PR #4**(`claude/clever-fermat-0vzzol`, 미병합, 빌드·실기기 미확인). BOKKI Chart 쪽은 Chart main에 반영(`a99a2da`까지, Mac 빌드 미확인).
 - 기기: [11] iPhone 11 Pro, [18] iPhone 18 Pro Max. 11/30 두 기기에 main(1.0.3 빌드 157) Debug가 설치돼 있음.
 - NEXT1128(11/28~29, Debug 155, `build/validation/IP11NIGHT1101/`): [18] 48 MP Glow·연사 5장·녹화 뒤 첫 장·48 MP Starlight 8064, Portrait·전면 Glow 12 MP(`NEXT1128-ip18`; 밤 점광원·가로·패널 전환 끊김 미확인). Photo Light Off 장시간 프로브의 `photo_dimensions_mismatch`는 한 번 더 재현(연속 2회). Action 4K30·4K60 16:9, 4K30·1080p60 4:3 녹화 4건 HEVC 완료, 4:3은 1920×1440 선택·1440×1920 저장(`NEXT1128C-ip18`; 1920×1440 녹화 실패 재현 안 됨). [11] Horizon 켠 사진 2장 `horizon_on=true`·−2.18°/−2.08° 적용, 처리본 2308×3076·원본 3024×4032 저장(수평 눈 확인 안 함). Multi Camera Speaker·Split 5초 녹화 각 1회, 요청 레이아웃으로 완료(저장 화면 눈 확인 안 함, `NEXT1128D-ip11`).
 - NEXT1129([18] 11/29, 빌드 156 소스 Debug, `IP11NIGHT1101/NEXT1129C-ip18`·`NEXT1129D-ip18`): Photo 4장씩 모두 4/4, 저장 파일 24 MP 5712·48 MP 8064, 앱 최대 메모리(footprint) 24 MP Neo Noir 1209 MB·Night Step Printing 1256·Starlight 1007, 48 MP 1347·1398·Starlight 934. 셔터→저장 24 MP 2.9~4.2초, 48 MP 4.3~5.1초. 48 MP 실행 일부는 발열 상태 1(fair). 효과 끔 24·48 MP는 장시간 프로브의 `photo_dimensions_mismatch`로 첫 장에서 끝나 메모리 기준값 없음. 첫 `star24`는 1장 뒤 전면 카메라(12 MP)로 바뀌어 무효(화면 조작 가능성, 원인 미확인), 다시 돌려 정상. Light 미리보기 렌더 GPU p95 Starlight 2.9~3.0 ms, 시네마 실행 1.4~1.6 ms(짧은 실행).
@@ -35,19 +36,19 @@
 ```text
 BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 저장소 /Users/u_mo_c/Documents/BOKKI Cam, main) 작업을 이어 간다. 한국어로 답한다. 먼저 AGENTS.md를 읽고 그다음 루트 test.md를 읽어라. 필요한 주제 문서는 docs/README.md 목록에서 고른다. 루트 temp.md는 11/16의 낡은 메모라 읽지 않는다.
 
-현재 상태(2026-11-29): 1.0.3 빌드 156(유료 다운로드 US$4.99, 체험·인앱 구입 없음)을 11/29 13:33 KST에 심사 제출. 11/30 07:31 KST 조회까지 WAITING_FOR_REVIEW, 승인되면 자동 출시. 제출 ID 240773d6-ba1e-44f4-a9a7-e0a2a5345681, 버전 ID 1b13ffbd-7e29-4a09-a338-6057e63c680b. 홈페이지는 운영 배포·push 완료. main은 origin과 같고 작업 트리 깨끗(git status·git log -1로 확인). TestFlight 최신은 빌드 157(MIC1129 포함, 심사에는 연결 안 함). 그 뒤 main에 SPEED11130(실측 최적화·리뷰 수정, 1절·3-5)이 들어갔고 TestFlight에는 아직 없다. 두 iPhone에는 main(빌드 157) Debug가 설치돼 있다.
+현재 상태(2026-11-30): 1.0.3 빌드 156(유료 다운로드 US$4.99, 체험·인앱 구입 없음)을 11/29 13:33 KST에 심사 제출. 11/30 07:31 KST 조회까지 WAITING_FOR_REVIEW, 승인되면 자동 출시. 제출 ID 240773d6-ba1e-44f4-a9a7-e0a2a5345681, 버전 ID 1b13ffbd-7e29-4a09-a338-6057e63c680b. 홈페이지는 운영 배포·push 완료. main은 origin과 같고 작업 트리 깨끗(git status·git log -1로 확인). TestFlight 최신은 빌드 157(MIC1129 포함, 심사에는 연결 안 함). 그 뒤 main에 SPEED11130(실측 최적화·리뷰 수정, 1절·3-5)이 들어갔고 TestFlight에는 아직 없다. 두 iPhone에는 main(빌드 157) Debug가 설치돼 있다. 11/30에 LUTSOKCHO1130(새 룩 Sokcho, 3-4)과 CHARTLINK1130 규격 문서(`33da5ad`)가 main에 들어갔고, Chart 연동 코드 수정은 PR #4(미병합·빌드 안 함, 2-1 A16).
 마지막 단위 테스트(11/29): [18] MIC1129 수정 소스 982개 건너뜀 36·실패 0(`MIC1129/applied/unit18b`). [11] MIC1129 수정 소스 940 통과·41 건너뜀·1 실패(7절 REVIEW1116, `MIC1129/applied/unit11`).
 
 남은 문제: [11] 카메라를 켠 직후 첫 녹화의 드문 실패와 MIC1129 남은 확인([18] 4K·긴 녹화, 7절 REVIEW1116). [11] Multi Photo 중 iOS 카메라 서비스 간헐 종료(Cinema를 꺼도 발생, 앱은 2회 재시도, Apple Feedback은 [손], 3-0). 24 MP Glow 첫 장 12 MP는 원인 미확인(3-0 PHOTO48FIRST1126). [18] HDR 녹화 파일이 HDR이 아님(1.0.4, 3-0).
 
-우선순위: (1) 심사 상태 확인(docs/testflight-automation.md "심사 제출"). 거절이면 사유를 그대로 보고하고 대응안을 객관식으로 묻는다. 승인·출시되면 홈페이지 App Store 링크와 6절 [손] 항목을 알린다. (2) MIC1129 남은 확인(7절 REVIEW1116) (3) PHOTO48FIRST1126·LIGHTPREV1127 남은 확인(3-0) (4) 2-1 액션 아이템 순서. [손] 작업은 대신하지 말고 상태만 묻는다. 5절 결정 대기는 내가 정할 때까지 구현하지 않는다.
+우선순위: (1) 심사 상태 확인(docs/testflight-automation.md "심사 제출"). 거절이면 사유를 그대로 보고하고 대응안을 객관식으로 묻는다. 승인·출시되면 홈페이지 App Store 링크와 6절 [손] 항목을 알린다. (2) MIC1129 남은 확인(7절 REVIEW1116) (3) PHOTO48FIRST1126·LIGHTPREV1127 남은 확인(3-0) (4) A16 CHARTLINK1130 ①(PR #4 빌드·실기기 확인, 병합은 내 승인 뒤) (5) 2-1 액션 아이템 순서. [손] 작업은 대신하지 말고 상태만 묻는다. 5절 결정 대기는 내가 정할 때까지 구현하지 않는다.
 
 지킬 것: 심사 취소·재제출·연결 빌드 교체·ASC 답변 변경은 내가 말할 때만. 커밋·push·브랜치·TestFlight도 요청할 때만. UIMIN1017A(요청 없이 메뉴·설정·컨트롤 추가 금지), 앱 UI 문구는 영어만, LUT 이름은 도시(중국 도시 제외). 실기기는 xcrun devicectl로 직접 실행(DEVCTL1030), 잠금 /tmp/bokki-device-<UDID>.lock은 mkdir로 잡고 남의 잠금은 지우지 않는다, 시험 전 남은 ShotGuide 프로세스를 정리한다. 임시 파일은 /Volumes/BOKKICamWork/tmp/<요청ID>/ 아래, 끝나면 그 폴더만 삭제. build/install만으로 실기기 기능을 통과시키지 않는다. 필터 엔진(Packages/CameraLUTKit) 공개 API를 바꾸면 BOKKI Filter 빌드도 확인한다.
 
 끝낼 때: 확인된 항목은 test.md에서 지우고 남은 것만 갱신한다(DOCTEST1118). 완료 보고에는 실행 명령, artifact 경로, 확인하지 못한 범위를 적는다.
 ```
 
-## 2-1. 액션 아이템 (우선순위 순, 11/23 정리)
+## 2-1. 액션 아이템 (우선순위 순, 11/30 정리)
 
 자세한 근거는 괄호 안 절. 끝나면 이 표와 해당 절에서 함께 지운다.
 
@@ -61,6 +62,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 | A10 | [18]: 24 MP 첫 장 12 MP, PHOTO48FIRST1126·LIGHTPREV1127 남은 확인(3-0), 시네마 4K 테이크 눈 확인, 24·48 MP 시네마 사진 눈 확인, 음성 따라가기 실제 목소리 | [18] | 3-0, 4 |
 | A13 | BOKKI Filter 후속: 옛 LUT id(`BOKKIFilterTests/VideoPreviewTests.swift` 11행), 엔진 추가분 빌드 확인 | Filter 채팅 | 3-0, 3-1 |
 | A14 | 5절 결정 대기 항목 | 사용자 결정 + 코드 | 5 |
+| A16 | CHARTLINK1130 BOKKI Chart 연동(11/30 대표님 결정, 순서대로): ① PR #4 빌드·`CameraCalibrationTests`·실기기(iPhone+Chart iPad: QR 연결, 다른 토큰 거절, 끊긴 뒤 새 QR 안내) 후 병합 ② 보정·레시피 측정의 "Colour list" 단계를 Chart `describe`로(화면 변경 없음, 옛 Chart는 지금 방식) ③ 영상 프레임 추출 측정. QR 확인 창·차트 선택 메뉴는 넣지 않음(11/30 결정) | [11][18]+Chart iPad | 3-4, 3-10 |
 | A15 | 1.0.4(출시 후): 사진 모드 셔터 길게 누르기를 연사로(`captureBurst` 연결, 사진 모드 Quick Take 제거, 11/28 결정) / 영상 HDR 저장(11/29 결정) | 코드 | 3-0 |
 
 ## 3. 해야 할 일 — 코드
@@ -130,7 +132,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 - [ ] COLORREF1118: 입력 보정이 룩 기준이라 Multi Photo 초광각·망원에도 광각 매트릭스 적용(렌즈별 보정 미구현). REVIEW1116: 손상·누락 기본 LUT 큐브를 `lastSkippedCubes`에만 남기고 앱(`CameraLUTLibrary.swift`)이 진단으로 안 알림. REVIEW1117: SDR P3 sRGB 밖 색 보존(`72532cd`)으로 SDR P3 스냅샷 기대값이 달라질 수 있음.
 - [ ] REVIEW1111(`CameraLUTPreview.swift` 등): Custom·가져온 LUT 편집 시 뷰파인더가 이전 bake를 그림(저장본 정상, 고치면 틱마다 재bake라 [11] 측정과 함께) / 히스토그램·파형·벡터스코프가 10비트를 8비트로 읽음(`CameraAnalysisPreview.swift`) / 재인코딩 경로가 Display P3를 sRGB로 자르고 Multi Photo 축소 저장이 HDR gain map·P3를 버림 / 배경 LUT 사진이 EXIF를 잃음(`CinematicBackgroundLUTRenderer.swift`) / 세로 Multi Photo 합성이 가로 캔버스 / 노이즈 제거 영상은 0초부터·오디오는 원본 시각이라 어긋날 수 있음(`CameraDenoisedVideoProcessor.swift`) / 발열·메모리 critical 해상도 축소가 좌하단 1/4 자르기(`DualCaptureRecordingCoordinator.swift`) / 간격 촬영 풀 복사가 attachment를 안 옮김 / `.cube` 가져오기가 크기 128 초과·0…1 밖 DOMAIN을 받고 못 그림(파서 변경은 Filter에도, ENGSHARE1102).
 - [ ] CODEREV1107: G2-23 Portrait 1:1·16:9가 깊이·매트를 4:3 기하로 늘려 경계가 어긋남 / G5-5 고정 조리개 포맷에서 이전 custom 노출이 auto로 안 돌아감 / G8-6 LUT 없이 소프트웨어 조리개만 켜고 1:1·수평 보정이면 크롭·레벨링 전 원본에 블러.
-- [ ] 영상 프레임 색 측정 방법 정하기(Chart 도구는 사진만). 10비트 사후 처리 비트레이트가 원본의 71%(8.7→6.2 Mbps) 원인 미상. LUT가 저장본에서 센서 직후가 아님·스코프 pre-LUT·HDR 값 클램프(`git show 1903d9a:test.md` 81~83행 근방, 확인 필요).
+- [ ] CHARTLINK1130 영상 색 측정(11/30 결정: 영상 프레임 추출, A16 ③): 녹화 중 링크로 단색·격자를 차례로 띄우고 `shown`~`captured` 구간 가운데 프레임을 `AVAssetImageGenerator`(허용 오차 0)로 뽑아 `CameraCalibrationAnalysis`로 측정, 결과 `video_p3`(룩·코덱·HDR/Log별). 위험: 10비트·HLG·Log·색공간, 프레임 시각. 한 타깃 15초 미만이면 Chart 경고 없음(Chart 대기 45초). 같은 줄의 남은 것: 10비트 사후 처리 비트레이트가 원본의 71%(8.7→6.2 Mbps) 원인 미상. LUT가 저장본에서 센서 직후가 아님·스코프 pre-LUT·HDR 값 클램프(`git show 1903d9a:test.md` 81~83행 근방, 확인 필요).
 
 - [ ] [11][18] LUTSOKCHO1130(11/30): 새 룩 Sokcho(`shotguide-sokcho_backlight`, Clean, Jeju 다음, 🇰🇷). 색 표 둘(`sokcho_backlight` = 피사체, `sokcho_backlight_back` = 배경, `CameraLUTSplit`)이고 엔진이 사진을 초점+어두움으로 나눠(긴 변 960에서 계산, 짧은 변 0.25% 흐림) 각각 건다. 사진 전용(`CameraLUTPresets.photoOnly`): 영상에는 안 걸린다. 뷰파인더는 격자 빠른 경로를 건너뛰고 프레임마다 Core Image로 그린다(`drawViewfinderLUT`). 호스트(11/30): CameraLUTKit 309개 실패 0(건너뜀 23)+7/0. 기기 미확인: 뷰파인더 프레임률·발열([11]), 역광 인물 사진에서 사람·배경 경계, 24·48 MP 저장 시간·메모리, Portrait·Multi Photo, 영상 모드에서 룩이 빠지는지. `ShotGuideTests`의 `testLUTSET0908BundledLooksAreCompleteAndDistinct` 기대 목록에 Sokcho 추가(기기 단위 테스트 미실행). BOKKI Filter는 같은 표를 쓰고 자체 Vision 마스크로 나눈다(`division: .off`).
 

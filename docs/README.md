@@ -16,7 +16,7 @@
 | [lut-recipe.md](lut-recipe.md) | LUT 레시피 구조(`toneCurve` 포함), 수정 권한, 고성능 모드, 얼굴 마감, 스타일, Chart 측정 방법 |
 | [lut-research.md](lut-research.md) | LUT 개선 아이디어 조사(구현 전 후보와 출처·라이선스 판정) |
 | [calibration/CALIB1101-checker-link.md](calibration/CALIB1101-checker-link.md) | BOKKI CAM과 BOKKI Chart의 프로토콜 기준 |
-| [calibration/CALIB1102-chart-catalog.md](calibration/CALIB1102-chart-catalog.md) | Chart 목록과 사용자 색(CALIB1101 확장) |
+| [calibration/CALIB1102-chart-catalog.md](calibration/CALIB1102-chart-catalog.md) | Chart 목록·사용자 색·LUT별 검증·준비 단계(CALIB1101 확장) |
 | [app-support-privacy.md](app-support-privacy.md) | 고객지원 FAQ, 개인정보처리방침 문안(유일한 사본) |
 | [verification/](verification/) | 현재 비교 기준값과 명령: SAVEHW1101, IP11NIGHT1101, BASELINE1101, LITE1103(W0, iPhone 11·18 벤치, 원본 `data/`) |
 | [device-specs/](device-specs/) | 기기 사양 원본과 출처(기능 표의 근거) |
