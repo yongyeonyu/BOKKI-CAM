@@ -138,14 +138,17 @@ Rounds (each one `show` → `shown` → shot → `captured` → `ack`, `step.pha
 3. `[measure]` One flat per chart patch (24).
 4. `[skin]` Skin focus only: 10 Monk Skin Tone flats ("Skin tone 1…10").
 5. `[verify]` 6 flats shot again (2 skin patches, neutral 5, red, green, blue) and corrected with
-   the new profile; their ΔE is reported separately.
+   the new profile; their ΔE is reported separately. With LUTs chosen, each target is shot once
+   per LUT under one `show` (CALIB1102, *Verify per LUT*).
 6. CAM `result` (when the Checker lists `"results"`) → Checker shows the result screen → `ack`.
 7. CAM `end`.
 
-Retakes: a flat whose screen area is not even (std/mean of the sampled luminance > 8 %, i.e. the
-phone moved and the samples hit the bezel or the room) or whose exposure readback differs from the
-lock is answered with `captured ok:false`; the CAM then repeats the same target with a new `seq`
-and `step.retake: true` (at most twice, then it stops with "Hold the phone still").
+Retakes: a flat whose screen area is not even (std/mean of the sampled luminance, against the
+white and black shots, > 6 %, i.e. the phone moved and the samples hit the bezel or the room) is
+answered with `captured ok:false`; the CAM then repeats the same target with a new `seq` and
+`step.retake: true` (at most twice, then it stops with "Hold the phone still"). A shot whose ISO or
+shutter readback differs from the lock by more than 2 % is also answered with `captured ok:false`,
+but the run stops with "Exposure did not stay locked" instead of repeating.
 
 `result` message:
 
@@ -154,6 +157,8 @@ and `step.retake: true` (at most twice, then it stops with "Hold the phone still
  "averageBefore":6.2,"averageAfter":2.1,"skinAverageAfter":1.3,"verifyAverageAfter":2.4,
  "patches":[{"name":"dark skin","p3":[0.43,0.32,0.26],"before":5.1,"after":1.2,"skin":true}]}}
 ```
+
+`result.verifyLUTs` (optional, per LUT verify error) is defined in CALIB1102, *Verify per LUT*.
 
 ## What the CAM computes
 

@@ -101,6 +101,43 @@ requested or published colour. `lab` is always the exact definition (published v
 requested `lab`). Absent means false. The CAM should treat a clipped patch as unreliable for
 colour correction.
 
+## Verify per LUT (CALIBVERIFY1102)
+
+The `[verify]` phase of a CALIBV2 run (CALIB1101, *Sequence v2* step 5) checks every LUT the user
+chose in BOKKI CAM's calibration card (every look with an effect until some are turned off; the
+choice is remembered). It needs no new feature flag: it uses `handshake`, and `results` for the
+numbers.
+
+- One `show` per verify target (a flat, `step.phase` `verify`), then **one shot per chosen LUT
+  without another `show`**. Every shot is answered with its own `captured` for the **same `seq`**;
+  the Chart answers each with `ack` and keeps the target on screen until the next `show`.
+- Labels: the `show` carries `Verify · <target> · <n> LUTs` (`Verify · <target>` for one LUT or
+  none); each `captured` carries `Verify · <target> · LUT <i> of <n> · <LUT name>`.
+  `step.index` / `step.total` count targets, not shots.
+- A shot with an uneven screen area is answered with `captured ok:false`; the CAM stops shooting
+  that target and repeats it with a new `show` and `step.retake: true` (CALIB1101 retakes).
+- With no LUT chosen the phase takes one shot per target, as before, and `verifyLUTs` is left out.
+
+`result.verifyLUTs` — optional; a Chart that does not know it ignores the key:
+
+```json
+"verifyLUTs": [{"id": "<LUT id>", "name": "<LUT name>", "average": 1.8,
+                "patches": [{"name": "dark skin", "deltaE": 1.2}, …]}]
+```
+
+Per LUT and verify target, `deltaE` is CIEDE2000 between the LUT's output for the target as
+defined and its output for the shot corrected with the new profile. The LUT runs without its own
+stored correction and without its finish, so every LUT is judged on this run's profile alone.
+`average` is the mean over that LUT's patches. The Chart lists LUTs worst first and shows a LUT's
+patches when tapped.
+
+## Steps without a position
+
+`step` with `index` 0 and `total` 0 marks a setup round outside the count: today "Colour list" (the
+CAM shows `cc24_after2014` once to read its patch list and sends `captured` without shooting) and
+"Metering" (white flat while exposure settles; no `captured`). The Chart shows no `index / total`
+for these rounds.
+
 ## Notes for the CAM
 
 - Colour values compare as in CALIB1101: `lab` is the reference, `p3` is what the screen emits.
