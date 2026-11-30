@@ -182,7 +182,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 - [ ] UI 테스트 정리: `ShotGuideUITests` Overlay 테스트가 GRIDHIER1111 이전 동작을 기대, OVLSEG1111 삭제 버튼 UI 테스트 2개 점검, 확장 패널 셔터 후보·Horizon·DualAspect·MultiPhoto 재실행.
 
 ### 3-10. 보안·개인정보·정리
-- [ ] REVIEW1111: 화면의 보정 QR이 확인 없이 보정을 시작하고 QR 토큰만으로 신뢰, 패치 수 상한 없음(`CameraCalibrationLink.swift`). TestFlight 빌드가 `-disable-sandbox`, `/Volumes/BOKKICamWork`가 없으면 `/private/tmp` 고정 경로(`Scripts/testflight_release.sh` `DEFAULT_DERIVED`), `testflight_release.sh`·`asc.py`가 저장소 안 `./private_keys`를 키 후보로 봄(TFCFG1024A는 저장소 밖만 허용). AUDIT1113: OpenCV를 제3자 재패키징 저장소에서 받음(내용·라이선스 미검증).
+- [ ] REVIEW1111: 화면의 보정 QR이 확인 없이 보정을 시작(대표님 11/30: 확인 창 넣지 않음), QR 토큰을 초대에 실어 보내는 수정은 PR #4(CHARTLINK1130) 실기기 확인 대기, 패치 수 상한 없음(`CameraCalibrationLink.swift`). TestFlight 빌드가 `-disable-sandbox`, `/Volumes/BOKKICamWork`가 없으면 `/private/tmp` 고정 경로(`Scripts/testflight_release.sh` `DEFAULT_DERIVED`), `testflight_release.sh`·`asc.py`가 저장소 안 `./private_keys`를 키 후보로 봄(TFCFG1024A는 저장소 밖만 허용). AUDIT1113: OpenCV를 제3자 재패키징 저장소에서 받음(내용·라이선스 미검증).
 - [ ] 죽은 코드: `retimedVideoResult` `1/15` 분기(G2-17), `cameraStatusView` `onOpenSettings` 분기(G3-8), `meetsMinimumVideoResolution`(G5-8), `CameraControlsView` 미사용 `@State` 2개. AUDIT1113 D7: 개발용 문구("The MultiCam graph must be stopped…", `Output Pending · Capture orientation readback`, `MultiPhotoPreview`·`GuideEditorView+Previews`), 쓰지 않는 설정(Watch 연결, 권한 문구 키 둘). 스탬프 카메라 줄이 `IPHONE12,3`으로 찍힘. PKGTEST1112 의심(`PreviewNormalizedRect` 디코딩 범위 무제한, `SensorEngine.swift` 줌 범위 뒤집힘, `ResourceFeatureGate` 규칙이 CRITFL1005와 어긋나나 앱에서 안 읽음). 사진 파일명 `ShotGuide-…`·`ShotGuideLogs`는 유지 결정.
 
 ### 3-11. 구조 (LITE1103 W1–W4, 패키지, 엔진 공유)

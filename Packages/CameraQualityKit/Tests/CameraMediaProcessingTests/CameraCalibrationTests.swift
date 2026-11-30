@@ -6,6 +6,18 @@ import simd
 /// CALIB1101: protocol round trip, geometry, ΔE2000 reference values and an end-to-end synthetic
 /// calibration (Checker screen drawn, tinted and seen in perspective, then measured and corrected).
 final class CameraCalibrationTests: XCTestCase {
+    /// CHARTLINK1130: a peer seen with another `pv` stays invitable, and the QR token rides in the invitation.
+    func testInvitationChecksVersionFirstAndCarriesTheToken() {
+        let v1 = ["pv": "1", "token": "ABC234"]
+        XCTAssertNil(CameraCalibrationLink.invitation(info: ["pv": "2"], name: "iPad", token: nil, invited: []))
+        XCTAssertNil(CameraCalibrationLink.invitation(info: nil, name: "iPad", token: nil, invited: []))
+        XCTAssertEqual(CameraCalibrationLink.invitation(info: v1, name: "iPad", token: nil, invited: []), .some(nil))
+        XCTAssertEqual(CameraCalibrationLink.invitation(info: v1, name: "iPad", token: "ABC234", invited: []),
+                       .some(Data("ABC234".utf8)))
+        XCTAssertNil(CameraCalibrationLink.invitation(info: v1, name: "iPad", token: "OTHER9", invited: []))
+        XCTAssertNil(CameraCalibrationLink.invitation(info: v1, name: "iPad", token: nil, invited: ["iPad"]))
+    }
+
     func testMessagesRoundTripThroughJSON() throws {
         let display = CalibrationDisplayInfo(brightnessLocked: true, trueTone: false, widthPx: 2048, heightPx: 2732)
         let layout = CalibrationLayout(rows: 4, columns: 6, marginFraction: 0.12, gapFraction: 0.1, orientation: "landscape")
