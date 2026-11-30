@@ -1030,7 +1030,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 faces: faces,
                 faceColors: faces.isEmpty ? nil : faceRegionTracker.latestColors,
                 sensor: CameraLUTSensorState.shared.current,   // SENSLUT1101: live gain and white balance
-                recipeTable: .whenReady   // LITE1103
+                recipeTable: .whenReady,   // LITE1103
+                division: backgroundOnly ? .off : .automatic   // LUTSOKCHO1130: the background mask divides it
             ) {
                 if backgroundOnly {
                     if let backgroundMask,

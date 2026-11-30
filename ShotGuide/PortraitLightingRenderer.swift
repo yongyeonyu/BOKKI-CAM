@@ -302,7 +302,8 @@ extension PortraitLightingRenderer {
         let p3 = CGColorSpace(name: CGColorSpace.displayP3)
         func graded(_ item: CameraLUTItem?) -> CIImage {
             guard let item else { return image }
-            return CameraLUTRenderer.filteredImage(image, item: item, intensity: 1, colorSpace: p3) ?? image
+            // LUTSOKCHO1130: the matte divides the picture here; a two-table look does not divide it again.
+            return CameraLUTRenderer.filteredImage(image, item: item, intensity: 1, colorSpace: p3, division: .off) ?? image
         }
         let alpha = matte.clampedToExtent()
             .applyingGaussianBlur(sigma: max(1, image.extent.width / 700))

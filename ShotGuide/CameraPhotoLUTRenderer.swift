@@ -452,7 +452,8 @@ enum CameraLUTRenderer {
         faces: [CGRect] = [],
         faceColors: CameraLUTFaceColors? = nil,
         sensor: CameraLUTSensorContext? = nil,
-        recipeTable: CameraLUTRecipeTable = .off
+        recipeTable: CameraLUTRecipeTable = .off,
+        division: CameraLUTDivision = .automatic   // LUTSOKCHO1130: video passes .off
     ) -> CIImage? {
         if let qualityContext,
            let resolvedQuality = CameraQualityProcessingBridge.resolve(
@@ -475,7 +476,8 @@ enum CameraLUTRenderer {
                 occlusionConfidence: resolvedQuality.occlusionConfidence,
                 faces: faces,
                 faceColors: faceColors,
-                sensor: sensor
+                sensor: sensor,
+                division: division
             ) else { return nil }
             return rendered.image
         }
@@ -489,7 +491,8 @@ enum CameraLUTRenderer {
             faces: faces,   // LUTFACE1101
             faceColors: faceColors,
             sensor: sensor,  // SENSLUT1101
-            recipeTable: recipeTable
+            recipeTable: recipeTable,
+            division: division
         )
     }
 
@@ -499,7 +502,8 @@ enum CameraLUTRenderer {
         intensity: Double,
         colorSpace: CGColorSpace? = nil,
         preparedCubeData: CameraPreparedLUTCube? = nil,
-        qualityContext: CameraProcessingQualityContext? = nil
+        qualityContext: CameraProcessingQualityContext? = nil,
+        division: CameraLUTDivision = .automatic   // LUTSOKCHO1130
     ) -> CIImage? {
         let descriptor = colorDescriptor(for: colorSpace)
         let contract = CameraImageColorContract(
@@ -513,7 +517,8 @@ enum CameraLUTRenderer {
             intensity: intensity,
             colorContract: contract,
             preparedCubeData: preparedCubeData,
-            qualityContext: qualityContext
+            qualityContext: qualityContext,
+            division: division
         )
     }
 

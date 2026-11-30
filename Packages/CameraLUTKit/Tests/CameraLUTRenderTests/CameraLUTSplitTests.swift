@@ -72,7 +72,18 @@ final class CameraLUTSplitTests: XCTestCase {
         let empty = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: empty) }
+        // Another folder without the file is reported, and leaves the table read from the app's own folder alone.
+        XCTAssertEqual(CameraLUTSplit.loadBacks(from: bundledCubes), [])
         XCTAssertEqual(CameraLUTSplit.loadBacks(from: empty), ["sokcho_backlight_back"])
+        XCTAssertTrue(CameraLUTSplit.isSplit("shotguide-sokcho_backlight"))
+        // The folder that gave the table, once the file is gone from it, leaves the look an ordinary one.
+        let copy = empty.appendingPathComponent("copy", isDirectory: true)
+        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: bundledCubes.appendingPathComponent("sokcho_backlight_back.cubebin"),
+                                         to: copy.appendingPathComponent("sokcho_backlight_back.cubebin"))
+        XCTAssertEqual(CameraLUTSplit.loadBacks(from: copy), [])
+        try FileManager.default.removeItem(at: copy.appendingPathComponent("sokcho_backlight_back.cubebin"))
+        XCTAssertEqual(CameraLUTSplit.loadBacks(from: copy), ["sokcho_backlight_back"])
         XCTAssertFalse(CameraLUTSplit.isSplit("shotguide-sokcho_backlight"))
         XCTAssertEqual(CameraLUTSplit.loadBacks(from: bundledCubes), [])
         XCTAssertTrue(CameraLUTSplit.isSplit("shotguide-sokcho_backlight"))
@@ -108,6 +119,23 @@ final class CameraLUTSplitTests: XCTestCase {
         XCTAssertLessThan(pixel(mask, 3600, 1500).x, 0.05)
     }
 
+    /// A large picture's sensor noise is not fine detail: a bright, noisy, out-of-focus background stays background.
+    /// The noise (about 9 % per pixel, a high-ISO frame) left after a plain shrink reads as focus (0.42 measured); after Lanczos it does not.
+    func testNoiseInALargePictureIsNotTakenForFocus() throws {
+        let big = CGRect(x: 0, y: 0, width: 4000, height: 3000)
+        // Opaque first: the generator's own alpha is random, and the matrix works on unpremultiplied colour.
+        let noise = CIFilter(name: "CIRandomGenerator")!.outputImage!.settingAlphaOne(in: .infinite)
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.3, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0.3, y: 0, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0.3, y: 0, z: 0, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputBiasVector": CIVector(x: 0.55, y: 0.55, z: 0.55, w: 1)
+            ]).cropped(to: big)
+        let picture = flat(0.004, CGRect(x: 0, y: 0, width: 2000, height: 3000)).composited(over: noise)
+        let mask = try XCTUnwrap(CameraLUTSplit.mask(for: picture, canvas: big))
+        XCTAssertGreaterThan(pixel(mask, 600, 1500).x, 0.95)
+        XCTAssertLessThan(pixel(mask, 3400, 1500).x, 0.05, "the noisy background")
+    }
+
     func testEachPartOfThePictureTakesItsOwnTable() throws {
         let renderer = CameraLUTRenderer()
         let green = try table(0, 1, 0, id: look)
@@ -123,6 +151,9 @@ final class CameraLUTSplitTests: XCTestCase {
         assertColour(pixel(off, 350, 150), SIMD3(0, 1, 0))
         let bake = try renderer.filteredImage(backlit, lut: green, intensity: 1, canvas: canvas, includesFinish: false)
         assertColour(pixel(bake, 350, 150), SIMD3(0, 1, 0))
+        // A replaced second table is used at once, not the one prepared before.
+        CameraLUTSplit.setBack(try table(0, 0, 1, id: look + "#back"), forIdentifier: look)
+        assertColour(pixel(try renderer.filteredImage(backlit, lut: green, intensity: 1, canvas: canvas), 350, 150), SIMD3(0, 0, 1))
         // An ordinary look is untouched.
         CameraLUTSplit.setBack(nil, forIdentifier: look)
         assertColour(pixel(try renderer.filteredImage(backlit, lut: green, intensity: 1, canvas: canvas), 350, 150), SIMD3(0, 1, 0))

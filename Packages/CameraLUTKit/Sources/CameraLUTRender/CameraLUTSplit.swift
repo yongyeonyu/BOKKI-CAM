@@ -34,10 +34,17 @@ public enum CameraLUTSplit {
     public static let feather = 0.0025
 
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var backs: [String: CubeLUT] = [:]
+    nonisolated(unsafe) private static var backs: [String: (cube: CubeLUT, version: Int)] = [:]
+    nonisolated(unsafe) private static var nextVersion = 0
+    /// The folder each bundled second table was read from: a folder without the file clears only a table it gave.
+    nonisolated(unsafe) private static var sources: [String: URL] = [:]
 
     /// The second table of a look, or nil for an ordinary look.
-    public static func back(forIdentifier identifier: String) -> CubeLUT? {
+    public static func back(forIdentifier identifier: String) -> CubeLUT? { entry(forIdentifier: identifier)?.cube }
+
+    /// The second table and a number that changes whenever it is replaced: a renderer keeps the prepared table by it, so
+    /// a frame does not fingerprint the whole table again.
+    static func entry(forIdentifier identifier: String) -> (cube: CubeLUT, version: Int)? {
         let base = CameraLUTRecipe.baseIdentifier(identifier)
         return lock.withLock { backs[base] }
     }
@@ -48,7 +55,10 @@ public enum CameraLUTSplit {
     /// Installs (or, with nil, removes) a look's second table. `CameraLUTPresets.load` installs the bundled ones.
     public static func setBack(_ cube: CubeLUT?, forIdentifier identifier: String) {
         guard cube == nil || cube?.descriptor.dimension == .threeD else { return }
-        lock.withLock { backs[identifier] = cube }
+        lock.withLock {
+            nextVersion += 1
+            backs[identifier] = cube.map { ($0, nextVersion) }
+        }
     }
 
     /// Reads the bundled second tables from the folder the looks are in. A missing or unreadable file leaves its look
@@ -65,8 +75,18 @@ public enum CameraLUTSplit {
             } else if let string = try? String(contentsOf: text, encoding: .utf8) {
                 cube = try? CubeLUTParser().parse(string, identifier: identifier + "#back", name: file, source: .builtIn)
             }
-            if cube == nil { missing.append(file) }
-            setBack(cube, forIdentifier: identifier)
+            let folder = directory.standardizedFileURL
+            if let cube {
+                setBack(cube, forIdentifier: identifier)
+                lock.withLock { sources[identifier] = folder }
+            } else {
+                missing.append(file)
+                // Another folder (a test's, a partial copy) does not take away the table the app read from its own.
+                if lock.withLock({ sources[identifier] == folder }) {
+                    setBack(nil, forIdentifier: identifier)
+                    lock.withLock { sources[identifier] = nil }
+                }
+            }
         }
         return missing
     }
@@ -98,9 +118,16 @@ public enum CameraLUTSplit {
         let bounds = CGRect(x: 0, y: 0, width: max(1, (canvas.width * k).rounded(.down)), height: max(1, (canvas.height * k).rounded(.down)))
         // Brightness as the eye reads it (sRGB-encoded Rec. 709 luma), in every channel.
         let weights = CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0)
-        let luma = image.cropped(to: canvas)
+        // Lanczos, not a plain affine shrink: a 12–48 MP picture's sensor noise would otherwise alias into the small
+        // picture as fine detail, and a noisy background would read as in focus.
+        let placed = image.cropped(to: canvas)
             .transformed(by: CGAffineTransform(translationX: -canvas.minX, y: -canvas.minY))
-            .transformed(by: CGAffineTransform(scaleX: k, y: k))
+        let shrunk = k < 1
+            ? placed.clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: [
+                kCIInputScaleKey: k, kCIInputAspectRatioKey: 1.0
+            ])
+            : placed
+        let luma = shrunk
             .cropped(to: bounds)
             .applyingFilter("CIColorClamp")
             .applyingFilter("CILinearToSRGBToneCurve")

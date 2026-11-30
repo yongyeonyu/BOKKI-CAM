@@ -270,7 +270,10 @@ actor CameraLUTVideoProcessor {
                 faces: faces,
                 faceColors: faces.isEmpty ? nil : faceTracker?.latestColors,   // LUTFACE1102
                 sensor: sensorContext,   // SENSLUT1101: the take's recorded sensor state
-                recipeTable: UserDefaults.standard.bool(forKey: "camera.export.noRecipeTable") ? .off : .required   // LITE1103 experiment
+                recipeTable: UserDefaults.standard.bool(forKey: "camera.export.noRecipeTable") ? .off : .required,   // LITE1103 experiment
+                // LUTSOKCHO1130: a frame is never divided on its own (the edge would move); a Live Photo's movie
+                // takes a two-table look's own table alone.
+                division: .off
             ) else {
                 maskReadback.record("unavailable")
                 return AVCIImageFilteringResult(

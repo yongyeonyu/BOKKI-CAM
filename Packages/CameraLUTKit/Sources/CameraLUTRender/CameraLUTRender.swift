@@ -97,6 +97,8 @@ public final class CameraLUTRenderer: @unchecked Sendable {
     /// Least recently used first; `preparedCubes` keeps at most `preparedCubeLimit` (a 33³ float cube is
     /// ~575 KB, a 65³ one ~4.4 MB, and every imported or tuned look used to stay for the process's life).
     private var preparedCubeOrder: [UInt64] = []
+    /// LUTSOKCHO1130: the prepared second tables, by look and table version (`CameraLUTSplit.entry`).
+    private var preparedBacks: [String: (version: Int, cube: CameraPreparedLUTCube)] = [:]
     static let preparedCubeLimit = 8
     var preparedCubeCount: Int { cacheLock.withLock { preparedCubes.count } }
 
@@ -189,14 +191,14 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         // whole picture, so it goes with the finish: the live grade's lattice holds the look's own table alone.
         let whole = canvas ?? source.extent
         if includesFinish, !replacesCube, !whole.isInfinite,
-           let back = CameraLUTSplit.back(forIdentifier: lut.descriptor.identifier) {
+           let back = CameraLUTSplit.entry(forIdentifier: lut.descriptor.identifier) {
             let mask: CIImage? = switch division {
             case .automatic: CameraLUTSplit.mask(for: input, canvas: whole)
             case .mask(let given): CameraLUTSplit.fitted(given, to: whole)
             case .off: nil
             }
             if let mask {
-                cubed = CameraLUTSplit.blend(front: cubed, back: try Self.cubeStage(source, cube: try prepare(back)),
+                cubed = CameraLUTSplit.blend(front: cubed, back: try Self.cubeStage(source, cube: try preparedBack(back, for: lut)),
                                              mask: mask, canvas: whole)
             }
         }
@@ -252,6 +254,15 @@ public final class CameraLUTRenderer: @unchecked Sendable {
             output = finish.apply(to: output, canvas: canvas ?? source.extent, amount: amount)
         }
         return output.cropped(to: source.extent)
+    }
+
+    /// A look's second table prepared once per table version: the viewfinder draws a two-table look every frame.
+    private func preparedBack(_ back: (cube: CubeLUT, version: Int), for lut: CubeLUT) throws -> CameraPreparedLUTCube {
+        let key = CameraLUTRecipe.baseIdentifier(lut.descriptor.identifier)
+        if let kept = cacheLock.withLock({ preparedBacks[key] }), kept.version == back.version { return kept.cube }
+        let prepared = try prepare(back.cube)
+        cacheLock.withLock { preparedBacks[key] = (back.version, prepared) }
+        return prepared
     }
 
     /// The cube itself. HDRCUBE1116: highlights above 1 and colours outside the cube's gamut are kept

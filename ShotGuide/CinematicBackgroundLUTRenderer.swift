@@ -79,7 +79,8 @@ enum CinematicBackgroundLUTRenderer {
             item: item,
             intensity: intensity,
             colorContract: .displayP3SDR,
-            qualityContext: qualityContext
+            qualityContext: qualityContext,
+            division: .off   // LUTSOKCHO1130: the background mask below divides the picture
         ) else {
             throw CaptureError.captureFailed("The background LUT could not be applied.")
         }

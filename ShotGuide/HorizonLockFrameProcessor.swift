@@ -1087,7 +1087,8 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             item: lut.item,
             intensity: lut.intensity,
             colorContract: CameraVideoColorProfile.read(from: source).colorContract,
-            preparedCubeData: lut.prepared
+            preparedCubeData: lut.prepared,
+            division: .off   // LUTSOKCHO1130: frames are not divided
         )
     }
 

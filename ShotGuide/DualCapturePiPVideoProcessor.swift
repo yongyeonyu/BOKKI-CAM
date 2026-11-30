@@ -394,7 +394,8 @@ actor DualCapturePiPVideoProcessor {
                 faces: faces,
                 faceColors: faces.isEmpty ? nil : tracker?.latestColors,
                 sensor: sensor,
-                recipeTable: .required
+                recipeTable: .required,
+                division: .off   // LUTSOKCHO1130: frames are not divided
             )?.cropped(to: image.extent) ?? image
         }
     }

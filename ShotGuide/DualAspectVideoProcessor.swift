@@ -417,7 +417,8 @@ actor DualAspectVideoProcessor {
                     faces: faces,
                     faceColors: faces.isEmpty ? nil : faceTracker?.latestColors,
                     sensor: grade.sensor,
-                    recipeTable: noRecipeTable ? .off : .required
+                    recipeTable: noRecipeTable ? .off : .required,
+                    division: .off   // LUTSOKCHO1130: frames are not divided
                 )?.cropped(to: extent) ?? frame
                 let ciCrop = CGRect(
                     x: extent.minX + crop.minX - displayRect.minX,
