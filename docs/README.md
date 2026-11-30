@@ -29,10 +29,11 @@
 | `device-verify` | 실기기(iPhone 11 Pro·18 Pro Max)에서 프로브·테스트를 잠금·스크린샷 규칙대로 실행 |
 | `docs-update` | `test.md`·문서를 DOCTEST1118대로 갱신하고 다음 프롬프트를 작성 |
 
-루트: `AGENTS.md` = 꼭 지킬 규칙, `test.md` = 남은 작업 전체, `temp.md` = 열린 요청 안내(git 제외), `idea.md` = 최적안 후보.
+루트: `AGENTS.md` = 꼭 지킬 규칙, `test.md` = 남은 작업 전체, `temp.md` = 열린 요청 ID와 test.md 위치(git 제외), `idea.md` = 최적안 후보.
 
 지운 이력은 git에 있습니다: `git show <커밋>:<파일>`.
 
+- `bab3e79`: 11/30 정리 전 `test.md`(11/22~11/29 수정별 상세 측정 기록), `idea.md`
 - `357e420`: test.md로 합치기 전의 `docs/backlog.md`(파일은 삭제됨)와 `test.md`
 - `1903d9a`: 11/2 이전 문서와 `test.md`
 - `5a5ab11`: 11/12까지의 `test.md`

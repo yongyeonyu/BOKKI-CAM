@@ -5,7 +5,7 @@
 ## 작업 경계
 - 저장소 `/Users/u_mo_c/Documents/BOKKI Cam`, 원격 `https://github.com/yongyeonyu/BOKKI-CAM.git` `main`. 옛 경로 `~/Documents/taption cam`은 제거됐다. 옛 경로를 쓰는 명령·문서를 새로 만들지 않는다.
 - 구현 `ShotGuide/` + `ShotGuideCameraKit/`·`Packages/`, 테스트 `ShotGuideTests/`·`ShotGuideUITests/`.
-- 요청 `temp.md`, 남은 작업·실기기 테스트·테스트 현황 [test.md](../test.md), 규칙 [engineering-rules.md](engineering-rules.md), 명령 [development-validation.md](development-validation.md).
+- 요청 ID 목록 `temp.md`(git 제외), 남은 작업·실기기 테스트·테스트 현황 [test.md](../test.md), 규칙 [engineering-rules.md](engineering-rules.md), 명령 [development-validation.md](development-validation.md).
 - TestFlight: 처리 완료 빌드를 `BOKKI CAM Internal` 그룹(ID `6a07ae25-4122-4f8d-b215-16874a39683b`)에 추가하고 그룹 빌드 목록·테스터 화면 노출까지 readback(TFINT82901, BRNALL1008). 절차는 [testflight-automation.md](testflight-automation.md).
 - 세션 운영: 여러 Claude 세션이 같은 체크아웃에서 일하고 세션별 브랜치는 없다. 다른 세션의 파일은 stage·커밋하지 않고 자기 파일만 경로로 커밋한다([engineering-rules.md §12](engineering-rules.md)).
 - 멀티카메라는 HW only 기본, SW + HW는 명시 선택 시에만. 선택·적용·미지원 사유·실기기 결과를 따로 기록(MCOPT82901).
@@ -28,6 +28,8 @@
 - 영상 LUT는 실시간 그레이딩만 고를 수 있다(VIDLIVE1112). 예외는 그림 효과 8개(Brussels·Florence·Mumbai·Rio·Mexico City·Montreal·Cape Town·New York): 일반 Video에서 원본으로 녹화한 뒤 정지 후 그레이딩한다. Naples는 사진 전용. 실시간 LUT 촬영은 LUT 전 원본을 남기지 않는다.
 - night_glow LUT 이름은 Bangkok.
 - LUT 이름(11/26): Otaru·Nice·Naples·Tromso를 확정한다. 이름은 BOKKI Filter와 같게 유지한다(11/26 두 앱의 id·이름 53개 일치).
+- LUT 이름 예외(11/24, DECIDE1124): Maldives·Bali·Santorini·Jeju는 도시 이름이 아니어도 그대로 둔다(LUTNOCN1031의 중국 도시 금지는 그대로).
+- RAW·Log(11/24, IMPL1124): Natural 하이라이트 부스트 0.3(실측 뒤 재조정 가능), Bayer RAW 없는 렌즈는 1x 광각으로 자동 전환하고 알림, 휘도 NR은 저장 형식 메뉴의 `Noise Reduction` Off/Low/Medium/High(0/0.05/0.1/0.2), DNG는 별도 Photos 자산. 스택은 UI 없이 런치 인자만, 스택이면 자체 엔진 현상, DNG는 기준 프레임 1장, 레시피는 Exif UserComment. 자체 Bayer 엔진은 선택 UI 없이 기본 Apple 엔진(노이즈 제거·음영 보정 전까지), 48MP는 타일 처리. Apple Log는 UI 없이, Log 원본 모니터링 예외(VIDLIVE1112) 유지, Log 굽기는 라이브(4:2:2 그레이딩), 구운 Log 색역 Display P3.
 - Light 효과 순서(11/26): 인물 사진은 효과 뒤에 배경 흐림을 적용하는 지금 순서를 유지한다.
 - Light 미리보기(11/27, LIGHTPREV1127): Photo·Portrait 뷰파인더도 저장 사진에 넣을 Light(시네마 포함)를 보여 준다. RAW와 Multi Photo는 보여 주지 않는다.
 - Light 효과 범위(11/28): Live Photo 움직임 영상에는 넣지 않고, 녹화 중 찍는 사진에도 넣지 않는다. Multi Photo 패널의 Light 그림은 참고 사진이며, 처리 대기열에 Light 단계를 따로 표시하지 않는다.
