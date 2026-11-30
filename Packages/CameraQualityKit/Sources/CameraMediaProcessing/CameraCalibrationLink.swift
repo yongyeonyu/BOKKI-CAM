@@ -252,15 +252,18 @@ extension CameraCalibrationLink: MCNearbyServiceBrowserDelegate {
     public func browser(_ browser: MCNearbyServiceBrowser, foundPeer peerID: MCPeerID, withDiscoveryInfo info: [String: String]?) {
         // Invite each Checker once: a second invitation while the first is still connecting is
         // declined by the Checker (one camera at a time), and that drops the first one too.
-        let first = lock.withLock { () -> Bool in
-            guard checker == nil, !invited.contains(peerID.displayName),
-                  token == nil || info?["token"] == token else { return false }
+        // The `pv` check sits before the insert: a peer seen with another version must stay invitable.
+        let invite = lock.withLock { () -> (Bool, String?) in
+            guard checker == nil, info?["pv"] == String(CalibrationProtocol.version),
+                  !invited.contains(peerID.displayName),
+                  token == nil || info?["token"] == token else { return (false, nil) }
             invited.insert(peerID.displayName)
-            return true
+            return (true, token)
         }
-        guard info?["pv"] == String(CalibrationProtocol.version), first else { return }
+        guard invite.0 else { return }
         event("invite \(peerID.displayName)")
-        browser.invitePeer(peerID, to: session, withContext: nil, timeout: 10)
+        // CALIB1101 QR connect: the token goes in the invitation, so the Chart accepts only the camera that read its QR.
+        browser.invitePeer(peerID, to: session, withContext: invite.1.map { Data($0.utf8) }, timeout: 10)
     }
 
     public func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {
