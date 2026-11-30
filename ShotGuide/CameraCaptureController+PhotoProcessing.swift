@@ -627,18 +627,31 @@ extension CameraCaptureController {
                         }
                     }
                 }
-                let data: Data?
+                // SPEED11130 S4: the album button gets a thumbnail-sized image (the 320 px of `makeCaptureThumbnail`)
+                // instead of the whole 12-48 MP file. The file itself is read only for a reliability readback,
+                // which reports its size; the album reads the saved asset on its own (RELFIX1126).
+                var data: Data?
+                var thumbnail: UIImage?
                 if let identifier = identifiers.first,
                    let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject {
-                    data = await withCheckedContinuation { continuation in
-                        let options = PHImageRequestOptions()
-                        options.version = .current
-                        options.deliveryMode = .highQualityFormat
-                        PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) {
-                            data, _, _, _ in continuation.resume(returning: data)
+                    let options = PHImageRequestOptions()
+                    options.version = .current
+                    options.deliveryMode = .highQualityFormat
+                    options.resizeMode = .exact
+                    thumbnail = await withCheckedContinuation { continuation in
+                        PHImageManager.default().requestImage(
+                            for: asset, targetSize: CGSize(width: 320, height: 320),
+                            contentMode: .aspectFit, options: options
+                        ) { image, _ in continuation.resume(returning: image) }
+                    }
+                    if captureReliabilityReadbackRequested {
+                        data = await withCheckedContinuation { continuation in
+                            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) {
+                                data, _, _, _ in continuation.resume(returning: data)
+                            }
                         }
                     }
-                } else { data = nil }
+                }
                 guard recentResult?.metadata["processingJobID"] == takeID else { return }
                 let result = CaptureResult(
                     kind: .photo, data: data, mode: pending.mode, capturedAt: pending.capturedAt,
@@ -648,7 +661,7 @@ extension CameraCaptureController {
                     ]) { _, new in new }, savedToPhotos: true
                 )
                 recentResult = result
-                if let data { recentThumbnail = makeCaptureThumbnail(data) }
+                if let thumbnail { recentThumbnail = thumbnail }
                 updateCaptureReliabilityReadback(for: result)
             } catch {
                 guard !Task.isCancelled else { return }

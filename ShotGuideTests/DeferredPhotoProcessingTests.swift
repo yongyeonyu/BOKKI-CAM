@@ -932,9 +932,9 @@ final class DeferredPhotoProcessingTests: XCTestCase {
         let lutFile = try XCTUnwrap(migrated["lutFile"] as? String)
         XCTAssertNil(migrated["missingLUTIdentifier"] as? String)
         let persisted = try JSONDecoder().decode(
-            CubeLUT.self,
+            CompactCubeLUT.self,
             from: Data(contentsOf: try jobDirectory(takeID).appendingPathComponent(lutFile))
-        )
+        ).cube
         XCTAssertEqual(persisted, cube)
         XCTAssertTrue(FileManager.default.fileExists(atPath: legacyDirectory.path) == false)
     }

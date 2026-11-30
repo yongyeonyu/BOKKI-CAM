@@ -5,6 +5,66 @@ import XCTest
 @testable import ShotGuide
 
 // RFC0061006: Exercise durable IO in a generated root without starting an app queue.
+/// SPEED11130: the look stored with a queued photo or video job.
+final class CompactCubeLUTTests: XCTestCase {
+    private func sampleCube(size: Int = 33) throws -> CubeLUT {
+        var values: [LUTRGBFloat] = []
+        for index in 0..<(size * size * size) {
+            let x = Float(index % 977) / 976
+            values.append(try LUTRGBFloat(red: x, green: 1 - x * 0.37, blue: Float.ulpOfOne * Float(index % 13) + 0.1))
+        }
+        return try CubeLUT(descriptor: LUTDescriptor(identifier: "shotguide-berlin_gray", name: "Berlin", source: .builtIn,
+                                                     dimension: .threeD, size: size),
+                           title: "Berlin", domainMinimum: try LUTRGB(red: 0, green: 0, blue: 0),
+                           domainMaximum: try LUTRGB(red: 1, green: 1, blue: 1), values: values)
+    }
+
+    /// Prints the per-job cost on this device for the report (`SPEED11130 cube 33 …`).
+    func testSPEED11130CompactLayoutRoundTripsEveryFloatExactly() throws {
+        let cube = try sampleCube()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let started = ProcessInfo.processInfo.systemUptime
+        let compact = try encoder.encode(CompactCubeLUT(cube))
+        let encoded = ProcessInfo.processInfo.systemUptime
+        let decoded = try JSONDecoder().decode(CompactCubeLUT.self, from: compact).cube
+        let finished = ProcessInfo.processInfo.systemUptime
+        let plain = try encoder.encode(cube)
+        let plainEncoded = ProcessInfo.processInfo.systemUptime
+        _ = try JSONDecoder().decode(CubeLUT.self, from: plain)
+        let plainFinished = ProcessInfo.processInfo.systemUptime
+        print(String(format: "SPEED11130 cube 33 compact %d B encode %.1f ms decode %.1f ms | plain %d B encode %.1f ms decode %.1f ms",
+                     compact.count, (encoded - started) * 1000, (finished - encoded) * 1000,
+                     plain.count, (plainEncoded - finished) * 1000, (plainFinished - plainEncoded) * 1000))
+        XCTAssertEqual(decoded, cube)
+        XCTAssertEqual(decoded.values.map(\.red.bitPattern), cube.values.map(\.red.bitPattern))
+        XCTAssertEqual(decoded.values.map(\.blue.bitPattern), cube.values.map(\.blue.bitPattern))
+        XCTAssertLessThan(compact.count, plain.count / 2)
+    }
+
+    func testSPEED11130AJobWrittenInThePlainLayoutStillDecodes() throws {
+        let cube = try sampleCube(size: 5)
+        let plain = try JSONEncoder().encode(cube)
+        XCTAssertEqual(try JSONDecoder().decode(CompactCubeLUT.self, from: plain).cube, cube)
+    }
+
+    func testSPEED11130PersistedLUTLoadsBack() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cube = try sampleCube(size: 9)
+        let path = try DeferredPhotoJobStore.persistLUT(cube, in: directory)
+        XCTAssertEqual(try DeferredPhotoJobStore.loadLUT(at: path, directory: directory), cube)
+    }
+
+    func testSPEED11130TruncatedPackedValuesAreRejected() throws {
+        let cube = try sampleCube(size: 3)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(CompactCubeLUT(cube))) as? [String: Any])
+        object["packedValues"] = Data(count: 13).base64EncodedString()
+        let broken = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertThrowsError(try JSONDecoder().decode(CompactCubeLUT.self, from: broken))
+    }
+}
+
 final class DeferredPhotoJobStoreTests: XCTestCase {
     private var fixture: URL!
     private var store: DeferredPhotoJobStore!

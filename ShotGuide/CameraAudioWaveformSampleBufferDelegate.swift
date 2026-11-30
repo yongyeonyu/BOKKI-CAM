@@ -57,6 +57,11 @@ final class LiveVoiceTap: @unchecked Sendable {
     func consume(_ sample: CMSampleBuffer) {
         lock.withLock { writer }?.append(sample)
     }
+
+    /// SPEED11130 QK-01: a paused take leaves its paused span out of the movie, so the live voice leaves it out too.
+    func setPaused(_ paused: Bool) {
+        lock.withLock { writer }?.setPaused(paused)
+    }
 }
 
 /// REALTIME1116: the live Voice Clear audio of a take, kept in the take folder until the voice stage uses it.

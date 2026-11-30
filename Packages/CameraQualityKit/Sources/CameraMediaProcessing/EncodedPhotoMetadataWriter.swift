@@ -152,7 +152,9 @@ public enum EncodedPhotoMetadataWriter {
                     // billionths; this is representation precision, not lost data.
                     let rational = key == kCGImagePropertyExifDictionary && [
                         kCGImagePropertyExifBrightnessValue, kCGImagePropertyExifApertureValue,
-                        kCGImagePropertyExifShutterSpeedValue, kCGImagePropertyExifFNumber
+                        kCGImagePropertyExifShutterSpeedValue, kCGImagePropertyExifFNumber,
+                        // SPEED11130: a signed EXIF fraction too (56 full re-encodes in the device logs).
+                        kCGImagePropertyExifExposureBiasValue
                     ].contains(property)
                     guard equal(oldValue, copiedGroup[property], absoluteTolerance: rational ? 1e-7 : nil) else {
                         return "preserved_property_mismatch:\(key)/\(property)"

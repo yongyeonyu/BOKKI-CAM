@@ -164,6 +164,9 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
     private let placeholder2D: MTLTexture
     /// Touched from the capture callback only, after `prepare`.
     private var baked: Baked?
+    /// SPEED11130 R1: a bake that failed for this colour key, and when. Retried after a second instead of at every
+    /// frame (a failing bake is three lattice renders plus 60 ms of sleep on the capture queue).
+    private var failedBake: (key: ColorKey, at: TimeInterval)?
     private var finishTextures: FinishTextures?
     private var developFrame: UInt32 = 0
     /// LOGFILM1122: how much of the finish the viewfinder draws (`PreviewEffectLoadGuard`). Read by `encodeViewfinder`
@@ -603,7 +606,13 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         guard CVPixelBufferGetPixelFormatType(source) == CVPixelBufferGetPixelFormatType(destination),
               let plan = Self.plan(for: CVPixelBufferGetPixelFormatType(source)),
               let matrix = Self.matrixCoefficients(of: source) else { return false }
-        if baked == nil || baked?.key != ColorKey(source) { baked = bake(buffer: source) }
+        let key = ColorKey(source)
+        if baked == nil || baked?.key != key {
+            let now = ProcessInfo.processInfo.systemUptime
+            if let failedBake, failedBake.key == key, now - failedBake.at < 1 { return false }
+            baked = bake(buffer: source)
+            failedBake = baked == nil ? (key, now) : nil
+        }
         guard let baked else { return false }
         let frame = CGSize(width: CVPixelBufferGetWidth(destination), height: CVPixelBufferGetHeight(destination))
         if finish != nil, finishTextures?.frame != frame { finishTextures = makeFinishTextures(frame: frame) }

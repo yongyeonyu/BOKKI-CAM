@@ -113,6 +113,34 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         XCTAssertEqual(updates[source.path], "deleted-by-user")
     }
 
+    // SPEED11130 S5: a stage that took its job before the Photos transaction must not write a stage that
+    // checkpointed meanwhile back out of the journal when it records the new identifiers.
+    func testSPEED11130PhotoIdentifierCheckpointKeepsProgressSavedDuringTheTransaction() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SPEED11130-S5-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source.mov")
+        try Data("a recorded take".utf8).write(to: source)
+        let processing = DeferredCaptureProcessing.shared
+        // Stage A reads the job, then waits on Photos.
+        let snapshot = DeferredCaptureJob(directory: directory, originalVideoURLs: [source],
+                                          storagePolicy: .originalAndProcessed)
+        try await processing.writeJournal(snapshot)
+        // Stage B checkpoints its render meanwhile.
+        let rendered = directory.appendingPathComponent("DeferredOutputs/video.0.final.mov")
+        var progressed = snapshot
+        progressed.completedOutputs["video.0.final"] = rendered
+        progressed.photoIdentifiers["/other/output.mov"] = "saved-by-stage-b"
+        try await processing.writeJournal(progressed)
+        // Stage A records its identifier from the old snapshot.
+        await processing.persistPhotoUpdates([source.path: "saved-by-stage-a"], into: snapshot)
+        let journal = try await processing.loadJob(at: directory.appendingPathComponent("deferred-processing.json"))
+        XCTAssertEqual(journal.photoIdentifiers[source.path], "saved-by-stage-a")
+        XCTAssertEqual(journal.photoIdentifiers["/other/output.mov"], "saved-by-stage-b")
+        XCTAssertEqual(journal.completedOutputs["video.0.final"], rendered)
+    }
+
     func testLUTFST1011FinalOnlyWithoutRenderableLUTCannotPublishRawSource() async throws {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
@@ -609,8 +637,8 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent(originalPath)), image)
         let lutPath = try XCTUnwrap(manifest["lutFile"] as? String)
         let storedCube = try JSONDecoder().decode(
-            CubeLUT.self, from: Data(contentsOf: directory.appendingPathComponent(lutPath))
-        )
+            CompactCubeLUT.self, from: Data(contentsOf: directory.appendingPathComponent(lutPath))
+        ).cube
         XCTAssertEqual(storedCube.values, cube.values)
         XCTAssertEqual(manifest["standardIntensity"] as? Double, 0.73)
         XCTAssertEqual(manifest["stage"] as? String, "originalsPersisted")

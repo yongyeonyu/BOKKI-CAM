@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import asc
 
 APP = "6804921457"
+UPLOAD_TIMEOUT = 300  # UI-S01: one upload-operation PUT of a large video chunk; never wait forever
 
 
 def ok(r, what):
@@ -46,7 +47,7 @@ def main():
             chunk = data[op["offset"]: op["offset"] + op["length"]]
             req = urllib.request.Request(op["url"], data=chunk, method=op["method"],
                                          headers={h["name"]: h["value"] for h in op["requestHeaders"]})
-            urllib.request.urlopen(req).read()
+            urllib.request.urlopen(req, timeout=UPLOAD_TIMEOUT).read()
         ok(asc.api("PATCH", f"/v1/appPreviews/{made['id']}", {"data": {"type": "appPreviews", "id": made["id"],
             "attributes": {"uploaded": True, "sourceFileChecksum": hashlib.md5(data).hexdigest()}}}), "commit")
         print(name, "uploaded")

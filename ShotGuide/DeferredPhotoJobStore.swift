@@ -4,6 +4,62 @@ import CameraMediaProcessing
 import Foundation
 import LUTKit
 
+/// SPEED11130: a look's cube as it is written into a queued job. The plain `CubeLUT` coding writes every lattice
+/// value as a JSON object (33³ look: 1.8 MB, about 0.5 s each way on a Mac, once per photo and once per video
+/// journal checkpoint). This keeps the same keys but stores the values as packed little-endian Float32 triples
+/// (base64), which round-trips the same floats bit for bit. A journal written before this change, with a
+/// `values` array, still decodes.
+struct CompactCubeLUT: Codable, Sendable {
+    let cube: CubeLUT
+
+    init(_ cube: CubeLUT) { self.cube = cube }
+
+    private enum CodingKeys: String, CodingKey { case descriptor, title, domainMinimum, domainMaximum, packedValues }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        guard values.contains(.packedValues) else {
+            cube = try CubeLUT(from: decoder)
+            return
+        }
+        let packed = try values.decode(Data.self, forKey: .packedValues)
+        guard packed.count % 12 == 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .packedValues, in: values,
+                                                   debugDescription: "packed cube values are not RGB Float32 triples")
+        }
+        var lattice: [LUTRGBFloat] = []
+        lattice.reserveCapacity(packed.count / 12)
+        try packed.withUnsafeBytes { raw in
+            for base in stride(from: 0, to: raw.count, by: 12) {
+                func component(_ offset: Int) -> Float {
+                    Float(bitPattern: UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: base + offset, as: UInt32.self)))
+                }
+                lattice.append(try LUTRGBFloat(red: component(0), green: component(4), blue: component(8)))
+            }
+        }
+        cube = try CubeLUT(descriptor: try values.decode(LUTDescriptor.self, forKey: .descriptor),
+                           title: try values.decodeIfPresent(String.self, forKey: .title),
+                           domainMinimum: try values.decode(LUTRGB.self, forKey: .domainMinimum),
+                           domainMaximum: try values.decode(LUTRGB.self, forKey: .domainMaximum),
+                           values: lattice)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(cube.descriptor, forKey: .descriptor)
+        try values.encodeIfPresent(cube.title, forKey: .title)
+        try values.encode(cube.domainMinimum, forKey: .domainMinimum)
+        try values.encode(cube.domainMaximum, forKey: .domainMaximum)
+        var packed = Data(capacity: cube.values.count * 12)
+        for value in cube.values {
+            for component in [value.red, value.green, value.blue] {
+                withUnsafeBytes(of: component.bitPattern.littleEndian) { packed.append(contentsOf: $0) }
+            }
+        }
+        try values.encode(packed, forKey: .packedValues)
+    }
+}
+
 // RFC0061006: Keep the existing manifest codec and defaults with its durable file boundary.
 enum DeferredPhotoJobKind: String, Codable, Sendable {
     case multiPhoto
@@ -444,7 +500,7 @@ struct DeferredPhotoJobStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         try write(
-            encoder.encode(cube),
+            encoder.encode(CompactCubeLUT(cube)),   // SPEED11130
             to: directory.appendingPathComponent(relativePath)
         )
         return relativePath
@@ -453,7 +509,7 @@ struct DeferredPhotoJobStore {
     static func loadLUT(at relativePath: String, directory: URL) throws -> CubeLUT {
         let safePath = try validatedRelativePath(relativePath)
         let data = try Data(contentsOf: directory.appendingPathComponent(safePath), options: .mappedIfSafe)
-        return try JSONDecoder().decode(CubeLUT.self, from: data)
+        return try JSONDecoder().decode(CompactCubeLUT.self, from: data).cube   // SPEED11130: reads both layouts
     }
 
     static func write(_ data: Data, to url: URL) throws {

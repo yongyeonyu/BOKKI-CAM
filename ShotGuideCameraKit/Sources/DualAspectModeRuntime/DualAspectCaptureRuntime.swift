@@ -10,6 +10,28 @@ import MultiCameraModes
 import MultiCameraRuntime
 
 #if os(iOS)
+/// SPEED11130 (K1): who ended a bounded Dual Aspect start first, the start itself or the watchdog.
+final class DualAspectStartAttempt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    private var timedOut = false
+
+    /// The start returned. True when the watchdog had already given up on it.
+    func finish() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        finished = true
+        return timedOut
+    }
+
+    /// The watchdog fired. False when the start returned in the meantime.
+    func timeOut() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !finished else { return false }
+        timedOut = true
+        return true
+    }
+}
+
 public actor DualAspectCaptureRuntime {
     private let session: AVCaptureMultiCamSession
     /// GRIDNIGHT1112: lets the controller recognise this session without crossing the actor (see `owns`).
@@ -64,6 +86,12 @@ public actor DualAspectCaptureRuntime {
     private var recordingAppliedConfiguration: DualAspectRuntimeReadback?
     private var appliedConfiguration: DualAspectRuntimeReadback?
     private let sensorOrientationRegistry = SensorOrientationRegistry()
+    /// SPEED11130 (K1): a `startRunning()` that never returned still holds the session. While set, nothing
+    /// reads, stops or reconfigures the session: those calls wait on the same stuck media service.
+    private var sessionWedged = false
+    /// Same bound as `SingleCameraSessionRuntime.startTimeout` and the Multi Camera start (FSTALL1026A,
+    /// RELFIX1123): far above a normal start, short enough to fail instead of freezing.
+    static let sessionStartTimeoutSeconds = 4.0
 
     /// GRIDNIGHT1112: whether `object` is this runtime's capture session. The controller's stray-session guard
     /// stopped the Dual Aspect session when it started running before the graph was marked active (black preview).
@@ -145,7 +173,7 @@ public actor DualAspectCaptureRuntime {
 
     // APRAUT1007: keep the native read on the same actor as graph changes.
     public func primaryApertureReading() -> CameraDeviceApertureReading? {
-        guard !Task.isCancelled, session.isRunning, let device = verticalInput?.device else { return nil }
+        guard !Task.isCancelled, !sessionWedged, session.isRunning, let device = verticalInput?.device else { return nil }
         return CameraDeviceApertureReading(device: device)
     }
 
@@ -329,8 +357,9 @@ public actor DualAspectCaptureRuntime {
                 appliedConfiguration: appliedConfiguration
             )
         }
-        let hardwareCost = configured ? session.hardwareCost : nil
-        let systemPressureCost = configured ? session.systemPressureCost : nil
+        let readsSession = configured && !sessionWedged
+        let hardwareCost = readsSession ? session.hardwareCost : nil
+        let systemPressureCost = readsSession ? session.systemPressureCost : nil
         let withinBudget = (hardwareCost.map { $0 <= 1 } ?? true)
             && (systemPressureCost.map { $0 <= 1 } ?? true)
         return DualAspectRuntimeSupportReport(
@@ -349,6 +378,7 @@ public actor DualAspectCaptureRuntime {
         request: DualAspectCaptureRequest,
         checkpoint: DualAspectOperationCheckpoint = { try Task.checkCancellation() }
     ) async throws -> DualAspectRuntimeSupportReport {
+        guard !sessionWedged else { throw Self.wedgedSessionError }
         guard activeStartID == nil, !configured, !isRecording else {
             throw DualAspectRuntimeError.configurationFailed("The Dual Aspect independent sensor graph is already running.")
         }
@@ -521,7 +551,7 @@ public actor DualAspectCaptureRuntime {
         verticalOutput.setSampleBufferDelegate(verticalPreviewDelegate, queue: verticalQueue)
         horizontalOutput.setSampleBufferDelegate(horizontalPreviewDelegate, queue: horizontalQueue)
         installAudioWaveformDelegate()
-        session.startRunning()
+        guard startSessionBounded() else { throw Self.wedgedSessionError }
         guard session.isRunning else {
             try stop()
             throw DualAspectRuntimeError.configurationFailed("The Dual Aspect independent sensor session could not be started.")
@@ -555,7 +585,7 @@ public actor DualAspectCaptureRuntime {
         request: DualAspectRecordingRequest,
         adapters: DualAspectRecordingAdapters
     ) throws {
-        guard configured, session.isRunning else { throw DualAspectRuntimeError.notConfigured }
+        guard configured, !sessionWedged, session.isRunning else { throw DualAspectRuntimeError.notConfigured }
         guard !isRecording, recorder == nil else { throw DualAspectRuntimeError.alreadyRecording }
         lastAirPodsVideoOrigin = nil
         waveformSampleHandler = adapters.waveformSample ?? waveformSampleHandler
@@ -687,6 +717,7 @@ public actor DualAspectCaptureRuntime {
     }
 
     public func setExternalAudioSessionManaged(_ managed: Bool) {
+        guard !sessionWedged else { return }
         session.usesApplicationAudioSession = true
         session.automaticallyConfiguresApplicationAudioSession = !managed
     }
@@ -732,6 +763,9 @@ public actor DualAspectCaptureRuntime {
             throw DualAspectRuntimeError.recordingMustStopFirst
         }
         activeStartID = nil
+        // SPEED11130 (K1): stopRunning()/beginConfiguration() on a wedged session never return. The
+        // teardown runs from `recoverFromWedgedStart` once the start comes back.
+        guard !sessionWedged else { return }
         verticalOutput.setSampleBufferDelegate(nil, queue: nil)
         horizontalOutput.setSampleBufferDelegate(nil, queue: nil)
         audioRoutes.forEach { $0.output.setSampleBufferDelegate(nil, queue: nil) }
@@ -763,6 +797,53 @@ public actor DualAspectCaptureRuntime {
         verticalPreviewDelegate = nil
         horizontalPreviewDelegate = nil
         recordDiagnostic("dual_aspect_lens_graph_stopped", [:])
+    }
+
+    static let wedgedSessionError = DualAspectRuntimeError.configurationFailed(
+        "Dual Aspect stopped responding. Close and reopen the app to use it again.")
+
+    /// SPEED11130 (K1): `AVCaptureMultiCamSession.startRunning()` has no timeout. Bound it the way the
+    /// single camera (`SingleCameraSessionRuntime.startRunning(timeout:)`) and Multi Camera
+    /// (`startSessionBounded`) starts do, so this actor is not parked and later stop/cancel messages run.
+    /// Each attempt gets its own queue: a wedged attempt parks its thread for good.
+    private func startSessionBounded() -> Bool {
+        if session.isRunning { return true }
+        let session = self.session
+        let semaphore = DispatchSemaphore(value: 0)
+        let attempt = DualAspectStartAttempt()
+        DispatchQueue(
+            label: "com.taption.shotguide.dualaspect-start-\(UUID().uuidString)",
+            qos: .userInitiated
+        ).async { [weak self] in
+            if !session.isRunning { session.startRunning() }
+            // A start that comes back after the watchdog gave up is stopped (the failure was already
+            // reported) and the skipped teardown runs, so Dual Aspect can be opened again.
+            if attempt.finish() {
+                session.stopRunning()
+                Task { await self?.recoverFromWedgedStart() }
+            }
+            semaphore.signal()
+        }
+        let seconds = Self.sessionStartTimeoutSeconds
+        guard semaphore.wait(timeout: .now() + seconds) == .success else {
+            guard attempt.timeOut() else { return true }   // it came back just now
+            sessionWedged = true
+            recordDiagnostic("dual_aspect_session_start_watchdog_fired", [
+                "timeout_ms": String(Int(seconds * 1000)),
+                // Never read the wedged session: its start thread holds the session lock.
+                "session_running": "wedged"
+            ])
+            return false
+        }
+        return true
+    }
+
+    private func recoverFromWedgedStart() {
+        guard sessionWedged else { return }
+        sessionWedged = false
+        recordDiagnostic("dual_aspect_session_start_recovered", [:])
+        guard !isRecording else { return }
+        try? stop()
     }
 
     private func validateStartCheckpoint(

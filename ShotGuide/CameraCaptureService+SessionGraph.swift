@@ -822,7 +822,8 @@ extension CameraCaptureService {
             "movie_output_attached": String(session.outputs.contains { $0 === movieOutput }),
             "video_data_attached": String(session.outputs.contains { $0 === videoDataOutput }),
             "delegate_is_orientation_driver": String((depthDataOutput.delegate as AnyObject?) === previewOrientationDriver),
-            "min_frame_duration_ms": String(Int(CMTimeGetSeconds(device.activeDepthDataMinFrameDuration) * 1000)),
+            // SPEED11130: an invalid CMTime reads as NaN, and Int(NaN) traps.
+            "min_frame_duration_ms": { let s = CMTimeGetSeconds(device.activeDepthDataMinFrameDuration); return s.isFinite ? String(Int(s * 1000)) : "invalid" }(),
             "pixel_format": String(CMFormatDescriptionGetMediaSubType(depthFormat.formatDescription)),
             "source": "avdepthdata"
         ]) { _, new in new })

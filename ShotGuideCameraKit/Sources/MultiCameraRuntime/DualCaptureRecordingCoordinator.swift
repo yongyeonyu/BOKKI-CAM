@@ -1219,6 +1219,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             if appendConcurrently(
                 sampleBuffer,
                 to: frontAudioInput,
+                target: .side(.front),
                 writerLock: frontWriterLock,
                 minimumTimestamp: frontStart
             ) { acceptedCount += 1 }
@@ -1228,6 +1229,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             if appendConcurrently(
                 sampleBuffer,
                 to: backAudioInput,
+                target: .side(.back),
                 writerLock: backWriterLock,
                 minimumTimestamp: backStart
             ) { acceptedCount += 1 }
@@ -1237,6 +1239,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             if appendConcurrently(
                 sampleBuffer,
                 to: stemInput,
+                target: .stem(routeID),
                 writerLock: writerLock,
                 minimumTimestamp: audioStart
             ) { acceptedCount += 1 }
@@ -1952,9 +1955,27 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         }
     }
 
+    /// Which writer an audio input snapshot was taken from (SPEED11130 K4).
+    private enum ConcurrentAudioTarget {
+        case side(DualCaptureCameraSide)
+        case stem(String)
+    }
+
+    /// The input and writer `target` writes to right now. Call with `lock` held.
+    private func currentAudioTargetLocked(
+        _ target: ConcurrentAudioTarget
+    ) -> (input: AVAssetWriterInput?, writer: AVAssetWriter?) {
+        switch target {
+        case .side(.front): (frontAudioInput, frontWriter)
+        case .side(.back): (backAudioInput, backWriter)
+        case .stem(let routeID): (stemInputs[routeID], stemWriters[routeID])
+        }
+    }
+
     private func appendConcurrently(
         _ sampleBuffer: CMSampleBuffer,
         to input: AVAssetWriterInput?,
+        target: ConcurrentAudioTarget,
         writerLock: NSLock,
         minimumTimestamp: CMTime? = nil
     ) -> Bool {
@@ -1967,7 +1988,13 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             return false
         }
         lock.lock()
+        // SPEED11130 (K4): the input was read under `lock` before this writer lock was taken. A segment
+        // rotation (which holds this writer lock) may have finished that input and swapped in a new one,
+        // or failed after finishing it. Append only to the input that is still current for a writer that
+        // is still writing; a stale one is dropped like a sample that arrives after finish.
+        let current = currentAudioTargetLocked(target)
         let canAppend = !didFinish && startupError == nil
+            && current.input === input && current.writer?.status == .writing
         lock.unlock()
         guard canAppend else { return false }
         let accepted = input.isReadyForMoreMediaData && input.append(sampleBuffer)

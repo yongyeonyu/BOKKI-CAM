@@ -1014,6 +1014,7 @@ extension CameraCaptureService {
         if let horizonLockRecorder {
             horizonLockRecorder.setPaused(true)
             if recordingSettings?.mode == .cinematic, movieOutput.isRecording { movieOutput.pauseRecording() }
+            LiveVoiceTap.shared.setPaused(true)   // SPEED11130 QK-01
             lifecycle = .paused
             return
         }
@@ -1023,6 +1024,7 @@ extension CameraCaptureService {
         guard movieOutput.isRecording else { throw CaptureError.notRecording }
         guard !movieOutput.isRecordingPaused else { return }
         movieOutput.pauseRecording()
+        LiveVoiceTap.shared.setPaused(true)   // SPEED11130 QK-01: the paused span leaves the live voice too
         lifecycle = .paused
     }
 
@@ -1030,6 +1032,7 @@ extension CameraCaptureService {
         if let horizonLockRecorder {
             horizonLockRecorder.setPaused(false)
             if recordingSettings?.mode == .cinematic, movieOutput.isRecordingPaused { movieOutput.resumeRecording() }
+            LiveVoiceTap.shared.setPaused(false)   // SPEED11130 QK-01
             lifecycle = .recording
             return
         }
@@ -1039,6 +1042,7 @@ extension CameraCaptureService {
         guard movieOutput.isRecording else { throw CaptureError.notRecording }
         guard movieOutput.isRecordingPaused else { return }
         movieOutput.resumeRecording()
+        LiveVoiceTap.shared.setPaused(false)   // SPEED11130 QK-01
         lifecycle = .recording
     }
 

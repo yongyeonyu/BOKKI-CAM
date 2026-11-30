@@ -38,6 +38,8 @@ public final class LiveVoiceIsolationWriter: @unchecked Sendable {
     private var accepting = true
     private var firstSeconds: Double?
     private var nextExpectedSeconds: Double?
+    private var paused = false
+    private var resuming = false
     // Only on `queue`.
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
@@ -59,6 +61,16 @@ public final class LiveVoiceIsolationWriter: @unchecked Sendable {
         self.hostSeconds = hostSeconds
     }
 
+    /// SPEED11130 QK-01: the movie leaves a paused span out, so samples that arrive while paused are dropped and
+    /// the gap across the pause is not filled with silence. Without this the voice ran ahead of the picture by the
+    /// paused time after every resume.
+    public func setPaused(_ value: Bool) {
+        lock.withLock {
+            if paused && !value { resuming = true }
+            paused = value
+        }
+    }
+
     /// Called on the capture audio queue. Returns at once.
     public func append(_ sample: CMSampleBuffer) {
         let frames = CMSampleBufferGetNumSamples(sample)
@@ -68,8 +80,11 @@ public final class LiveVoiceIsolationWriter: @unchecked Sendable {
         guard seconds.isFinite, source.sampleRate > 0 else { return }
         // A gap in the capture (an interruption) is filled with silence so later samples keep their place.
         var gapFrames: AVAudioFramePosition = 0
+        var droppedWhilePaused = false
         let admitted: Bool = lock.withLock {
             guard accepting else { return false }
+            if paused { droppedWhilePaused = true; return false }
+            if resuming { resuming = false; nextExpectedSeconds = nil }
             if firstSeconds == nil { firstSeconds = seconds }
             if let expected = nextExpectedSeconds, seconds - expected > 0.05 {
                 gapFrames = AVAudioFramePosition(((seconds - expected) * Self.sampleRate).rounded())
@@ -80,7 +95,7 @@ public final class LiveVoiceIsolationWriter: @unchecked Sendable {
             peakBacklog = max(peakBacklog, backlog)
             return true
         }
-        guard lock.withLock({ accepting }) else { return }
+        guard !droppedWhilePaused, lock.withLock({ accepting }) else { return }
         let outputFrames = AVAudioFramePosition((Double(frames) * Self.sampleRate / source.sampleRate).rounded())
         guard admitted, let copy = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(frames)) else {
             queue.async { [self] in silence(gapFrames + outputFrames) }

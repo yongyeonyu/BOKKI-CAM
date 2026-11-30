@@ -397,7 +397,20 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             .sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }
             .joined(separator: ";")
-        return fields.isEmpty ? "BOKKI CAM;\(operatingSystem)" : "BOKKI CAM;\(operatingSystem);\(fields)"
+        let comment = fields.isEmpty ? "BOKKI CAM;\(operatingSystem)" : "BOKKI CAM;\(operatingSystem);\(fields)"
+        return asciiUserComment(comment)
+    }
+
+    /// SPEED11130: EXIF UserComment is stored as ASCII, so ImageIO reads `180°` (Cinema shutter) back as `180?`.
+    /// The lossless metadata copy compares what it wrote with what it reads, so every Cinema photo failed that
+    /// check and was re-encoded in full (829 `photo_metadata_lossless_fallback` rows in the device logs, all this
+    /// comment). The comment keeps its meaning in ASCII instead.
+    static func asciiUserComment(_ comment: String) -> String {
+        var ascii = String.UnicodeScalarView()
+        for scalar in comment.replacingOccurrences(of: "°", with: "deg").unicodeScalars {
+            ascii.append(scalar.isASCII ? scalar : "?")
+        }
+        return String(ascii)
     }
 
     private static func iso8601(_ date: Date) -> String {

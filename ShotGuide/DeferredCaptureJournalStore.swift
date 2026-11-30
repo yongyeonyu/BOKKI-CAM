@@ -270,7 +270,7 @@ struct DeferredCaptureJob: Codable, Sendable {
             DualCaptureAudioRenderPlan.self,
             forKey: .audioPlan
         )
-        lutCube = try values.decodeIfPresent(CubeLUT.self, forKey: .lutCube)
+        lutCube = try values.decodeIfPresent(CompactCubeLUT.self, forKey: .lutCube)?.cube   // SPEED11130: both layouts
         let decodedIntensity = try values.decodeIfPresent(Double.self, forKey: .lutIntensity) ?? 1
         lutIntensity = min(max(decodedIntensity.isFinite ? decodedIntensity : 0, 0), 1)
         lutBakedLive = try values.decodeIfPresent(Bool.self, forKey: .lutBakedLive) ?? false
@@ -366,7 +366,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         try values.encodeIfPresent(correctionFailureReason, forKey: .correctionFailureReason)
         try values.encodeIfPresent(metadataSnapshot, forKey: .metadataSnapshot)
         try values.encodeIfPresent(audioPlan, forKey: .audioPlan)
-        try values.encodeIfPresent(lutCube, forKey: .lutCube)
+        try values.encodeIfPresent(lutCube.map(CompactCubeLUT.init), forKey: .lutCube)   // SPEED11130
         try values.encode(lutIntensity, forKey: .lutIntensity)
         if lutBakedLive { try values.encode(lutBakedLive, forKey: .lutBakedLive) }
         try values.encodeIfPresent(softwareApertureFNumber, forKey: .softwareApertureFNumber)
@@ -474,10 +474,11 @@ struct DeferredCaptureJournalStore {
 
     func writeJournal(_ job: DeferredCaptureJob) throws {
         try fileManager.createDirectory(at: job.directory, withIntermediateDirectories: true)
-        try Self.excludeHUDDataFromBackup(directory: job.directory, hud: job.hud)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        // SPEED11130: not pretty-printed (rewritten at every checkpoint). Backup exclusion is set once, after the
+        // atomic write, because the write replaces the file and the attribute on the old one is lost anyway.
+        encoder.outputFormatting = [.sortedKeys]
         let journal = journalURL(for: job)
         try encoder.encode(job).write(to: journal, options: .atomic)
         try Self.excludeHUDDataFromBackup(directory: job.directory, hud: job.hud)

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import subprocess
@@ -122,6 +123,16 @@ def make_token() -> str:
 
 # ------------------------------------------------------------------- transport
 
+# UI-S01: every request has a timeout so a stalled connection cannot hang the build-up forever.
+API_TIMEOUT = 60
+# Network failures worth retrying in a polling loop (DNS/connection drop/read timeout).
+TRANSIENT_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)
+TRANSIENT_RETRIES = 5
+
+
+def is_transient_status(status: int) -> bool:
+    return status == 429 or status >= 500
+
 
 def api(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
     data = json.dumps(body).encode() if body is not None else None
@@ -135,7 +146,7 @@ def api(method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
         },
     )
     try:
-        with urllib.request.urlopen(request) as response:
+        with urllib.request.urlopen(request, timeout=API_TIMEOUT) as response:
             raw = response.read()
             return response.status, (json.loads(raw) if raw else {})
     except urllib.error.HTTPError as error:
@@ -313,13 +324,36 @@ def cmd_builds(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def poll_builds(app_id: str, deadline: float) -> list[dict]:
+    """app_builds() for a polling loop: a transient network error, 429 or 5xx is retried
+    up to TRANSIENT_RETRIES times with short backoff (never past the deadline) before giving up."""
+    for attempt in range(TRANSIENT_RETRIES + 1):
+        try:
+            status, payload = api("GET", f"/v1/apps/{app_id}/builds?limit=200")
+            if status == 200:
+                return payload.get("data", [])
+            if not is_transient_status(status):
+                fail(f"GET /v1/apps/{app_id}/builds failed ({status}): {describe_error(payload)}")
+            problem = f"HTTP {status}"
+        except TRANSIENT_ERRORS as error:
+            problem = f"{type(error).__name__}: {error}"
+        if attempt == TRANSIENT_RETRIES:
+            fail(f"GET /v1/apps/{app_id}/builds still failing after {TRANSIENT_RETRIES} retries ({problem})")
+        delay = min(5 * 2 ** attempt, 60)
+        if time.time() + delay >= deadline:
+            fail(f"GET /v1/apps/{app_id}/builds failing at the wait deadline ({problem})", EXIT_TIMEOUT)
+        print(f"builds poll: {problem}; retry {attempt + 1}/{TRANSIENT_RETRIES} in {delay}s", file=sys.stderr)
+        time.sleep(delay)
+    return []  # unreachable
+
+
 def cmd_wait_valid(args: argparse.Namespace) -> int:
     deadline = time.time() + args.timeout
     last_state = None
     while True:
         builds = [
             b
-            for b in app_builds(args.app)
+            for b in poll_builds(args.app, deadline)
             if b.get("attributes", {}).get("version") == args.version
         ]
         if builds:

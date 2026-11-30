@@ -430,3 +430,35 @@ final class PhotoLightEffectTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 }
+
+/// SPEED11130: a Cinema photo's EXIF comment must survive the lossless metadata copy instead of forcing a re-encode.
+final class CinemaUserCommentLosslessTests: XCTestCase {
+    func testSPEED11130CinemaShutterCommentIsASCIIAndCopiesLosslessly() throws {
+        let raw = "BOKKI CAM;Version 27.2;cinemaEffect=cinema_print=0.55;cinema_shutter=180°@1.00;mode=photo"
+        let comment = CaptureMetadataSnapshot.asciiUserComment(raw)
+        XCTAssertEqual(comment, "BOKKI CAM;Version 27.2;cinemaEffect=cinema_print=0.55;cinema_shutter=180deg@1.00;mode=photo")
+        XCTAssertTrue(comment.unicodeScalars.allSatisfy(\.isASCII))
+        XCTAssertEqual(CaptureMetadataSnapshot.asciiUserComment("a한b"), "a?b")
+        let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 256,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.7, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+        let heic = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(heic, "public.heic" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        var failure: String?
+        let copied = EncodedPhotoMetadataWriter.copying(
+            heic as Data, updating: [kCGImagePropertyExifDictionary: [kCGImagePropertyExifUserComment: comment]],
+            onFailure: { failure = $0 })
+        XCTAssertNotNil(copied)
+        XCTAssertNil(failure)
+        // The unchanged comment is what used to send every Cinema photo to a full re-encode.
+        var oldFailure: String?
+        _ = EncodedPhotoMetadataWriter.copying(
+            heic as Data, updating: [kCGImagePropertyExifDictionary: [kCGImagePropertyExifUserComment: raw]],
+            onFailure: { oldFailure = $0 })
+        XCTAssertNotNil(oldFailure)
+    }
+}

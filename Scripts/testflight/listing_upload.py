@@ -3,8 +3,10 @@
 Connect version that is being prepared, and the subtitle to the app-info localization. Same shape as the BOKKI Filter
 script (reference only). Run from the repository root with Scripts/testflight.env loaded.
 
-  python3 Scripts/testflight/listing_upload.py --dry-run     # show what would change, write nothing
-  python3 Scripts/testflight/listing_upload.py               # create or update every locale in store/l10n
+  python3 Scripts/testflight/listing_upload.py               # dry run (default): show what would change, write nothing
+  python3 Scripts/testflight/listing_upload.py --apply       # create or update every locale in store/l10n (live listing)
+
+UI-S02: writing to the live store listing needs an explicit --apply. --dry-run is still accepted (same as no flag).
 
 The app name of a locale that already exists is not touched; a new locale gets the en-US name. URLs are copied from en-US.
 Prices, the build, screenshots and review information are never touched.
@@ -27,9 +29,12 @@ def ok(code, data, what):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dry-run", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="write to the live App Store listing")
+    mode.add_argument("--dry-run", action="store_true", help="default; kept for old command lines")
     parser.add_argument("--only", help="comma-separated locales")
     args = parser.parse_args()
+    args.dry_run = not args.apply
     only = set(args.only.split(",")) if args.only else None
     code, versions = asc.api("GET", f"/v1/apps/{APP}/appStoreVersions?limit=5")
     version = next(v for v in ok(code, versions, "versions")["data"]
@@ -82,6 +87,8 @@ def main():
                 "type": "appInfoLocalizations", "attributes": dict(iattrs, locale=locale, name=ibase["name"]),
                 "relationships": {"appInfo": {"data": {"type": "appInfos", "id": info["id"]}}}}})
         ok(code, d, f"info {locale}")
+    if args.dry_run:
+        print("dry run: nothing written. Pass --apply to write to the live listing.")
 
 
 if __name__ == "__main__":

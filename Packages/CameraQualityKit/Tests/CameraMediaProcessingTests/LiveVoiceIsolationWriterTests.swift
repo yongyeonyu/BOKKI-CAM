@@ -35,7 +35,19 @@ final class LiveVoiceIsolationWriterTests: XCTestCase {
         do { _ = try await writer.finish(); XCTFail("Expected a failure without audio") } catch {}
     }
 
-    private func feed(seconds: Double, sampleRate: Double, gapAfterSeconds: Double?, backlog: Int) async throws -> LiveVoiceIsolationWriter.Result {
+    /// SPEED11130 QK-01: the movie drops a paused span, so the live voice must too (it used to keep the paused
+    /// samples, or fill the pause with silence, and run ahead of the picture after every resume).
+    func testAPausedSpanIsLeftOutLikeTheMovie() async throws {
+        try XCTSkipUnless(LiveVoiceIsolationWriter.isAvailable, "AUSoundIsolation is not available here")
+        // 3 s delivered: 1 s, 1 s while paused, then 1.5 s of host time later (a gap) 1 s more after resume.
+        let result = try await feed(seconds: 3, sampleRate: 48_000, gapAfterSeconds: nil, backlog: 10_000,
+                                    pause: (from: 1, to: 2, gapAfterResume: 1.5))
+        XCTAssertEqual(try duration(result.url), 2, accuracy: 0.06)
+        XCTAssertEqual(result.audioSeconds, 2, accuracy: 0.06)
+    }
+
+    private func feed(seconds: Double, sampleRate: Double, gapAfterSeconds: Double?, backlog: Int,
+                      pause: (from: Double, to: Double, gapAfterResume: Double)? = nil) async throws -> LiveVoiceIsolationWriter.Result {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("LiveVoice-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -57,6 +69,14 @@ final class LiveVoiceIsolationWriterTests: XCTestCase {
                 seed = seed &* 1_664_525 &+ 1_013_904_223
                 samples[offset] = 0.2 * sin(Float(index + offset) * 2 * .pi * 220 / Float(sampleRate))
                     + Float(Int32(bitPattern: seed)) / Float(Int32.max) * 0.05
+            }
+            if let pause {
+                let at = Double(index) / sampleRate
+                if at >= pause.from, at < pause.to { writer.setPaused(true) }
+                if at >= pause.to, Double(index - frames) / sampleRate < pause.to {
+                    writer.setPaused(false)
+                    time += pause.gapAfterResume
+                }
             }
             writer.append(try sample(buffer, at: time))
             index += frames

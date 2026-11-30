@@ -293,12 +293,18 @@ extension DeferredCaptureProcessing {
         return PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count == 1
     }
 
-    private func persistPhotoUpdates(
+    /// SPEED11130 S5: `job` was read before the Photos transaction was awaited; another stage of the same take
+    /// (for example the original save beside a render) may have checkpointed meanwhile. Only the new Photos
+    /// identifiers are merged into the journal as it is now, so that progress is not written back to the old state.
+    func persistPhotoUpdates(
         _ updates: [String: String],
         into job: DeferredCaptureJob
     ) {
         guard !updates.isEmpty else { return }
         var checkpoint = job
+        if let latest = try? loadJob(at: journalURL(for: job)), latest.id == job.id {
+            checkpoint = latest
+        }
         checkpoint.photoIdentifiers.merge(updates) { _, new in new }
         try? writeJournal(checkpoint)
     }
