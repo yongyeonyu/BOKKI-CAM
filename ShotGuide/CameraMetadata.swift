@@ -94,19 +94,27 @@ struct CaptureLocationSnapshot: Codable, Equatable, Sendable {
             kCGImagePropertyGPSLongitudeRef: longitude >= 0 ? "E" : "W",
             kCGImagePropertyGPSHPositioningError: horizontalAccuracy
         ]
-        let timeFormatter = DateFormatter()
-        timeFormatter.calendar = Calendar(identifier: .gregorian)
-        timeFormatter.locale = Locale(identifier: "en_US_POSIX")
-        timeFormatter.timeZone = TimeZone(secondsFromGMT: 0)
-        timeFormatter.dateFormat = "HH:mm:ss.SSSSSS"
-        gps[kCGImagePropertyGPSTimeStamp] = timeFormatter.string(from: timestamp)
-        timeFormatter.dateFormat = "yyyy:MM:dd"
-        gps[kCGImagePropertyGPSDateStamp] = timeFormatter.string(from: timestamp)
+        gps[kCGImagePropertyGPSTimeStamp] = Self.gpsTimeFormatter.string(from: timestamp)
+        gps[kCGImagePropertyGPSDateStamp] = Self.gpsDateFormatter.string(from: timestamp)
         if let altitude {
             gps[kCGImagePropertyGPSAltitude] = abs(altitude)
             gps[kCGImagePropertyGPSAltitudeRef] = altitude < 0 ? 1 : 0
         }
         return gps
+    }
+
+    /// REVIEW1130 S6: made once, not per photo. Only `string(from:)` is called after setup, which DateFormatter
+    /// allows from any thread (iOS 7+).
+    static let gpsTimeFormatter = makeUTCFormatter("HH:mm:ss.SSSSSS")
+    static let gpsDateFormatter = makeUTCFormatter("yyyy:MM:dd")
+
+    private static func makeUTCFormatter(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = format
+        return formatter
     }
 }
 
@@ -417,13 +425,31 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
         DiagnosticTimestamp.iso8601Fractional.string(from: date)
     }
 
-    private static func exifDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
-        return formatter.string(from: date)
+    static func exifDate(_ date: Date) -> String {
+        exifDateFormatters.formatter(for: .current).string(from: date)
+    }
+
+    /// REVIEW1130 S6: one formatter per time zone, made once instead of on every call (several per photo). The zone is
+    /// still read per call, as before, so a zone change while the app runs is followed. Only `string(from:)` is called
+    /// on a shared formatter, which DateFormatter allows from any thread (iOS 7+).
+    private static let exifDateFormatters = ExifDateFormatterCache()
+
+    private final class ExifDateFormatterCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var formatters: [TimeZone: DateFormatter] = [:]
+
+        func formatter(for zone: TimeZone) -> DateFormatter {
+            lock.lock()
+            defer { lock.unlock() }
+            if let cached = formatters[zone] { return cached }
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = zone
+            formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+            formatters[zone] = formatter
+            return formatter
+        }
     }
 
     private static func publicHardwareModel() -> String {

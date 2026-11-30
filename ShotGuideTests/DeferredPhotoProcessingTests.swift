@@ -567,6 +567,22 @@ final class DeferredPhotoProcessingTests: XCTestCase {
         let renamed = DeferredPhotoProcessing(jobStore: store, photoLibraryWriter: writer(readable: false, exists: true))
         let renamedPending = await renamed.hasPendingJobs()
         XCTAssertTrue(renamedPending)
+
+        // CODEREV1107 G8-7: while another pass holds this take, the pending pass does not rewrite its stage
+        // (it has no take lock) and leaves the take for its next pass.
+        await renamed.acquireTakeLock(takeID)
+        let pass = Task { await renamed.processPending() }
+        let heldResult: Bool?? = await withTaskGroup(of: Bool?.self) { group in
+            group.addTask { await pass.value }
+            group.addTask { try? await Task.sleep(nanoseconds: 10_000_000_000); return nil }
+            let first = await group.next()
+            XCTAssertEqual(try? (JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])?["stage"] as? String,
+                           "completed")
+            await renamed.releaseTakeLock(takeID)
+            group.cancelAll()
+            return first
+        }
+        XCTAssertEqual(heldResult, .some(.some(false)), "the pass returns at once, without waiting on the held take")
     }
 
     @MainActor

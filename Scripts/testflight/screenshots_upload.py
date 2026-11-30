@@ -39,7 +39,8 @@ def wait_delivered(ids):
     while pending:
         still = []
         for i in pending:
-            attrs = ok(asc.api("GET", f"/v1/appScreenshots/{i}"), "state " + i)["data"]["attributes"]
+            # Transient network errors / 429 / 5xx are retried (GET only); see asc.get_with_retry.
+            attrs = asc.get_with_retry(f"/v1/appScreenshots/{i}", deadline, "state " + i)["data"]["attributes"]
             state = (attrs.get("assetDeliveryState") or {}).get("state")
             if state == "FAILED":
                 asc.fail(f"screenshot {attrs.get('fileName')} ({i}) FAILED: {attrs.get('assetDeliveryState')}; "

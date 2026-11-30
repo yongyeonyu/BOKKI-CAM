@@ -56,8 +56,17 @@ if [ ! -f "$ENV_FILE" ]; then
     echo "missing config: $ENV_FILE" >&2
     exit 2
 fi
+# UI-S07: an environment variable of the same name wins over testflight.env (docs/testflight-automation.md).
+# Sourcing the file alone did the opposite, so the TF_* values set before the run are put back afterwards.
+TF_ENV_OVERRIDES=""
+for name in $(compgen -e | grep -E '^TF_[A-Za-z0-9_]*$' || true); do
+    TF_ENV_OVERRIDES="$TF_ENV_OVERRIDES$(declare -p "$name")
+"
+done
 # shellcheck disable=SC1090
 set -a; . "$ENV_FILE"; set +a
+eval "$TF_ENV_OVERRIDES"
+unset TF_ENV_OVERRIDES
 
 for required in TF_ISSUER_ID TF_KEY_ID TF_TEAM_ID TF_PROJECT TF_SCHEME TF_BUNDLE_ID \
                 TF_BETA_GROUP_ID TF_VALID_TIMEOUT; do
@@ -523,7 +532,9 @@ echo
 # ---------------------------------------------------------------- verify
 echo "-- verify: wait for processingState=VALID ----------------------"
 BUILD_ID="$(python3 "$SCRIPT_DIR/testflight/asc.py" wait-valid \
-    --app "$APP_ID" --version "$NEXT_BUILD" --timeout "$TF_VALID_TIMEOUT" 2>&1 | tee "$RUN_DIR/wait-valid.log" | tail -1)"
+    --app "$APP_ID" --version "$NEXT_BUILD" --timeout "$TF_VALID_TIMEOUT" 2>&1 | tee "$RUN_DIR/wait-valid.log" | tail -1)" || true
+# UI-S07: `|| true` - under set -e + pipefail a failed wait-valid used to end the script here, before the message
+# below; the ID check is what decides.
 if [ -z "$BUILD_ID" ] || ! printf '%s' "$BUILD_ID" | grep -qE '^[0-9a-f-]{36}$'; then
     echo "build $NEXT_BUILD never reached VALID — see $RUN_DIR/wait-valid.log" >&2
     exit 1
@@ -533,7 +544,8 @@ echo
 
 echo "-- verify: internal beta group --------------------------------"
 ASSIGN_RESULT="$(python3 "$SCRIPT_DIR/testflight/asc.py" assign \
-    --group "$TF_BETA_GROUP_ID" --build "$BUILD_ID" 2>&1 | tail -1)"
+    --group "$TF_BETA_GROUP_ID" --build "$BUILD_ID" 2>&1 | tail -1)" || true
+# UI-S07: an assign error no longer ends the script before the readback; the group build list below decides.
 echo "  assign: $ASSIGN_RESULT"
 
 python3 "$SCRIPT_DIR/testflight/asc.py" group-builds --group "$TF_BETA_GROUP_ID" --limit 10 \
@@ -548,28 +560,41 @@ echo "  build $NEXT_BUILD is present in $TF_BETA_GROUP_NAME"
 echo
 
 # ------------------------------------------------------------- receipt
-cat > "$RUN_DIR/verification.json" <<JSON
-{
-  "request": "TFCFG1024A",
-  "timestamp_utc": "$STAMP",
-  "bundle_id": "$TF_BUNDLE_ID",
-  "marketing_version": "${MARKETING_VERSION:-unknown}",
-  "previous_build": $CURRENT_BUILD,
-  "build": $NEXT_BUILD,
-  "app_store_connect_app_id": "$APP_ID",
-  "asc_build_id": "$BUILD_ID",
-  "delivery_uuid": "${DELIVERY_UUID:-unknown}",
-  "ipa": "${IPA_PATH:-}",
-  "archive": "$ARCHIVE_PATH",
-  "beta_group_id": "$TF_BETA_GROUP_ID",
-  "beta_group_name": "$TF_BETA_GROUP_NAME",
-  "group_assign": "$ASSIGN_RESULT",
-  "processing_state": "VALID",
-  "group_readback": "present",
-  "git_head": "$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)",
-  "git_dirty_paths": $(git -C "$REPO_ROOT" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+# UI-S07: written with json.dumps, so a quote or backslash in a value (the assign message is free text) cannot
+# break the receipt.
+GIT_HEAD="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+GIT_DIRTY="$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+python3 -I - "$RUN_DIR/verification.json" \
+    "$STAMP" "$TF_BUNDLE_ID" "${MARKETING_VERSION:-unknown}" "$CURRENT_BUILD" "$NEXT_BUILD" "$APP_ID" \
+    "$BUILD_ID" "${DELIVERY_UUID:-unknown}" "${IPA_PATH:-}" "$ARCHIVE_PATH" "$TF_BETA_GROUP_ID" \
+    "$TF_BETA_GROUP_NAME" "$ASSIGN_RESULT" "$GIT_HEAD" "$GIT_DIRTY" <<'RECEIPT'
+import json, sys
+(out, stamp, bundle, marketing, previous, build, app_id, asc_build, delivery, ipa, archive, group_id, group_name,
+ assign, head, dirty) = sys.argv[1:]
+receipt = {
+    "request": "TFCFG1024A",
+    "timestamp_utc": stamp,
+    "bundle_id": bundle,
+    "marketing_version": marketing,
+    "previous_build": int(previous),
+    "build": int(build),
+    "app_store_connect_app_id": app_id,
+    "asc_build_id": asc_build,
+    "delivery_uuid": delivery,
+    "ipa": ipa,
+    "archive": archive,
+    "beta_group_id": group_id,
+    "beta_group_name": group_name,
+    "group_assign": assign,
+    "processing_state": "VALID",
+    "group_readback": "present",
+    "git_head": head,
+    "git_dirty_paths": int(dirty or 0),
 }
-JSON
+with open(out, "w", encoding="utf-8") as handle:
+    json.dump(receipt, handle, indent=2, ensure_ascii=False)
+    handle.write("\n")
+RECEIPT
 
 if [ "$KEEP_ARCHIVE" -eq 0 ]; then
     rm -rf "$ARCHIVE_PATH"

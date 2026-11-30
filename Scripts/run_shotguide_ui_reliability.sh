@@ -9,73 +9,10 @@ run_performance="${SHOTGUIDE_RUN_PERFORMANCE:-0}"
 configuration="${CONFIGURATION:-Debug}"
 run_soak="${SHOTGUIDE_RUN_SOAK:-${SHOTGUIDE_RUN_20M_SOAK:-0}}"
 run_worst_case="${SHOTGUIDE_RUN_WORST_CASE:-0}"
-build_lock_dir="${TAPTION_BUILD_LOCK:-/tmp/.taption-build.lock}"
-build_lock_acquired=0
-
-release_build_lock() {
-  if [[ "$build_lock_acquired" == "1" && -d "$build_lock_dir" ]]; then
-    lock_owner="$(<"$build_lock_dir/owner.pid" 2>/dev/null || true)"
-    if [[ "$lock_owner" == "$$" ]]; then
-      # Sandboxed runners can create files in /tmp but are refused unlink/rmdir there
-      # ("Operation not permitted"), so deletion is best effort. When it fails, leave a
-      # sentinel owner that `kill -0` rejects so the next run can take the lock over
-      # immediately instead of waiting for the staleness window.
-      if ! { unlink "$build_lock_dir/owner.pid" 2>/dev/null && rmdir "$build_lock_dir" 2>/dev/null }; then
-        print -r -- "-" > "$build_lock_dir/owner.pid" 2>/dev/null || true
-      fi
-    fi
-  fi
-  build_lock_acquired=0
-}
-
-# Take over a lock whose owner is gone by rewriting owner.pid in place. Avoids depending
-# on unlink/rmdir, which a sandboxed runner may not be allowed to perform outside the
-# workspace. Returns 0 only when this process verifiably owns the lock.
-take_over_stale_lock() {
-  print -r -- "$$" > "$build_lock_dir/owner.pid" 2>/dev/null || return 1
-  [[ "$(<"$build_lock_dir/owner.pid" 2>/dev/null || true)" == "$$" ]]
-}
-
-acquire_build_lock() {
-  local timeout="${TAPTION_BUILD_LOCK_TIMEOUT:-3600}"
-  local waited=0
-  local lock_owner
-  local lock_age
-
-  while ! mkdir "$build_lock_dir" 2>/dev/null; do
-    lock_owner="$(<"$build_lock_dir/owner.pid" 2>/dev/null || true)"
-    if [[ -n "$lock_owner" ]] && ! kill -0 "$lock_owner" 2>/dev/null; then
-      unlink "$build_lock_dir/owner.pid" 2>/dev/null || true
-      rmdir "$build_lock_dir" 2>/dev/null || true
-      if take_over_stale_lock; then
-        build_lock_acquired=1
-        return 0
-      fi
-      sleep 5
-      (( waited += 5 ))
-      continue
-    fi
-    if [[ -z "$lock_owner" ]]; then
-      lock_age=$(( $(date +%s) - $(stat -f %m "$build_lock_dir" 2>/dev/null || print 0) ))
-      if (( lock_age > 120 )); then
-        rmdir "$build_lock_dir" 2>/dev/null || true
-        if take_over_stale_lock; then
-          build_lock_acquired=1
-          return 0
-        fi
-      fi
-    fi
-    if (( waited >= timeout )); then
-      print -u2 "Timed out waiting for the Taption build lock after ${waited}s."
-      return 1
-    fi
-    sleep 5
-    (( waited += 5 ))
-  done
-
-  print -r -- "$$" > "$build_lock_dir/owner.pid"
-  build_lock_acquired=1
-}
+# UI-S04: builds take the shared BOKKI build lock (`lockf -t 900 /tmp/bokki-build.lock`, docs/engineering-rules.md
+# §2-4) instead of the old TaptionPlan lock; the phone runs take /tmp/bokki-device-<UDID>.lock (Scripts/device_lock.sh).
+build_lock_file=/tmp/bokki-build.lock
+build_lock_timeout=900
 
 wait_for_xcode_quiet_window() {
   local timeout="${SHOTGUIDE_XCODE_QUIET_TIMEOUT:-1800}"
@@ -89,10 +26,6 @@ wait_for_xcode_quiet_window() {
     (( waited += 5 ))
   done
 }
-
-trap release_build_lock EXIT
-trap 'release_build_lock; exit 130' INT
-trap 'release_build_lock; exit 143' TERM
 
 if [[ "$run_soak" != "1" && "$run_worst_case" != "1" && "$run_performance" != "1" ]]; then
   print -u2 'Set SHOTGUIDE_RUN_PERFORMANCE=1, SHOTGUIDE_RUN_SOAK=1 or SHOTGUIDE_RUN_WORST_CASE=1.'
@@ -179,7 +112,16 @@ if [[ "$run_performance" == "1" ]]; then
     exit 2
   fi
 fi
-acquire_build_lock
+# The phone lock needs the UDID; check it before the build.
+lock_udid=""
+if [[ "$destination" == *id=* ]]; then
+  lock_udid="${destination#*id=}"
+  lock_udid="${lock_udid%%,*}"
+fi
+if [[ -z "$lock_udid" ]]; then
+  print -u2 'DESTINATION has no id=<UDID>, so the phone lock cannot be taken. Use DESTINATION=platform=iOS,id=<UDID>.'
+  exit 2
+fi
 wait_for_xcode_quiet_window
 
 cd "$project_dir"
@@ -188,7 +130,7 @@ performance_build_options=()
 if [[ "$run_performance" == "1" ]]; then
   performance_build_options=(-testPlan ShotGuideUITestsPerformance)
 fi
-xcodebuild \
+lockf -t "$build_lock_timeout" "$build_lock_file" xcodebuild \
   -project "BOKKI CAM.xcodeproj" \
   -scheme ShotGuideUITests \
   "${performance_build_options[@]}" \
@@ -202,11 +144,15 @@ xcodebuild \
   SHOTGUIDE_WORST_CASE_ITERATIONS="$worst_case_iterations" \
   build-for-testing
 
+# The test runs below drive the phone: hold its lock from here to the end (released by the EXIT trap).
+. "$project_dir/Scripts/device_lock.sh"
+device_lock_acquire "$lock_udid" || exit 1
+trap device_lock_release EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+
 if [[ "$run_soak" == "1" ]]; then
   mkdir -p "$soak_result_bundle_dir"
   for soak_profile in "${soak_profiles[@]}"; do
     if (( soak_cooldown_seconds > 0 )); then
-      release_build_lock
       remaining_cooldown=$soak_cooldown_seconds
       print "Cooling the device before $soak_profile for ${soak_cooldown_seconds}s."
       while (( remaining_cooldown > 0 )); do
@@ -215,7 +161,6 @@ if [[ "$run_soak" == "1" ]]; then
         remaining_cooldown=$(( remaining_cooldown - cooldown_step ))
         print "Device cooldown before $soak_profile: ${remaining_cooldown}s remaining."
       done
-      acquire_build_lock
       wait_for_xcode_quiet_window
     fi
     if pgrep -x xcodebuild >/dev/null; then

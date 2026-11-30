@@ -461,10 +461,12 @@ struct DeferredCaptureJournalStore {
         job.directory.appendingPathComponent("deferred-processing.json")
     }
 
-    static func excludeHUDDataFromBackup(directory: URL, hud: DeferredCaptureHUD?) throws {
+    static func excludeHUDDataFromBackup(directory: URL, hud: DeferredCaptureHUD?,
+                                         includingJournal: Bool = true) throws {
         guard hud != nil else { return }
         let journal = directory.appendingPathComponent("deferred-processing.json")
-        for var url in [directory, journal] where FileManager.default.fileExists(atPath: url.path) {
+        let urls = includingJournal ? [directory, journal] : [directory]
+        for var url in urls where FileManager.default.fileExists(atPath: url.path) {
             guard try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true else { continue }
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
@@ -474,10 +476,12 @@ struct DeferredCaptureJournalStore {
 
     func writeJournal(_ job: DeferredCaptureJob) throws {
         try fileManager.createDirectory(at: job.directory, withIntermediateDirectories: true)
+        // REVIEW1130 (HKDEL1002A): a new HUD take folder is excluded from backup before its first journal byte is
+        // written. The journal file itself is excluded after the atomic write, which replaces the file.
+        try Self.excludeHUDDataFromBackup(directory: job.directory, hud: job.hud, includingJournal: false)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        // SPEED11130: not pretty-printed (rewritten at every checkpoint). Backup exclusion is set once, after the
-        // atomic write, because the write replaces the file and the attribute on the old one is lost anyway.
+        // SPEED11130: not pretty-printed (rewritten at every checkpoint).
         encoder.outputFormatting = [.sortedKeys]
         let journal = journalURL(for: job)
         try encoder.encode(job).write(to: journal, options: .atomic)

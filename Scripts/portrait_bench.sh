@@ -10,6 +10,10 @@ VARIANTS="${5:-v0 v1 v2 v3 v4}"; POSITIONS="${6:-front back}"
 BUNDLE="com.taption.shotguide"
 APP="${APP:-/private/tmp/HZBLK92301-device-derived-b/Build/Products/Debug-iphoneos/ShotGuide.app}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# UI-S05: hold the phone lock for the whole bench, cooldowns included (see Scripts/device_lock.sh).
+. "$ROOT/Scripts/device_lock.sh"
+device_lock_acquire "$UDID" || exit 1
+trap device_lock_release EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 OUT="$ROOT/build/validation/PORBENCH1030-$LABEL"; mkdir -p "$OUT"
 LOG="$OUT/run.log"; TSV="$OUT/results.tsv"
 say() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }

@@ -76,6 +76,24 @@ final class AirPodsMovieAudioTests: XCTestCase {
                        "The audio mux must preserve the source video orientation transform.")
     }
 
+    /// REVIEW1130 QK-02: the WAV copy (now with a writer-status check while waiting) still writes the whole take.
+    func testAirPodsWAVLastsAsLongAsTheVideo() async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let video = directory.appendingPathComponent("source.mov")
+        let airPods = directory.appendingPathComponent("airpods.caf")
+        let output = directory.appendingPathComponent("airpods.wav")
+        try makeVideo(at: video, duration: 2)
+        try makeCAF(at: airPods, duration: 2, frequency: 880)
+
+        _ = try await AirPodsMovieAudio.renderAirPodsWAV(
+            video: video, destination: output,
+            plan: plan(videoOrigin: 100, segments: [segment(airPods, role: .AirPods, hostStart: 100, duration: 2)])
+        )
+        let duration = try await AVURLAsset(url: output).load(.duration)
+        XCTAssertEqual(duration.seconds, 2, accuracy: 0.06)
+    }
+
     func testPauseIsRemovedFromSeparateAudioSegments() async throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

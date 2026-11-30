@@ -20,7 +20,7 @@
 | Key ID | `AGB82JKGT3` (식별자) |
 | Team ID | `4FWG8XXYM7` (식별자) |
 | 서명 키 | `~/.appstoreconnect/private_keys/AuthKey_AGB82JKGT3.p8` — **비밀**, 저장소 밖에만 둔다. 파일 이름은 `AuthKey_<KEY_ID>.p8`이어야 하고(`altool`이 찾는 이름) 권한 `600`. 스크립트는 저장소 안의 키를 거부한다 |
-| 배포 인증서 | `TF_SIGNING_CERT_ID`(비우면 계정의 첫 `DISTRIBUTION` 인증서). 프로파일은 이 인증서로만 만든다. 만료되면 새 ID를 넣고 한 번 다시 실행 |
+| 배포 인증서 | `TF_SIGNING_CERT_ID`. 지정한 ID가 계정에 없거나 만료면 실패하고 계정의 인증서 목록을 보여 준다. 비우면 만료되지 않은 `DISTRIBUTION` 인증서 중 이 Mac 키체인에 개인 키가 있는 것, 그다음 만료가 가장 늦은 것(REVIEW1130). 프로파일은 이 인증서로만 만든다. 만료되면 새 ID를 넣고 한 번 다시 실행 |
 | ASC 앱 레코드 | `6804921457`(`BOKKI CAM`, 번들 `com.taption.shotguide`, 1.0.3 트레인). `TF_APP_ID`는 비워 두면 번들 ID로 조회 |
 | 내부 그룹 | `BOKKI CAM Internal` `6a07ae25-4122-4f8d-b215-16874a39683b`(이 레코드 소유) |
 

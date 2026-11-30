@@ -63,6 +63,25 @@ final class CompactCubeLUTTests: XCTestCase {
         let broken = try JSONSerialization.data(withJSONObject: object)
         XCTAssertThrowsError(try JSONDecoder().decode(CompactCubeLUT.self, from: broken))
     }
+
+    /// REVIEW1130: whole RGB triples that are not the stated cube size, and a size whose value count overflows,
+    /// are rejected from the descriptor before a lattice is built.
+    func testREVIEW1130PackedValuesMustMatchTheDescriptorSize() throws {
+        let cube = try sampleCube(size: 3)
+        let encoded = try JSONEncoder().encode(CompactCubeLUT(cube))
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object["packedValues"] = Data(count: 12 * 26).base64EncodedString()   // 26 triples, a 3³ cube has 27
+        XCTAssertThrowsError(try JSONDecoder().decode(CompactCubeLUT.self,
+                                                      from: JSONSerialization.data(withJSONObject: object)))
+        var huge = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var descriptor = try XCTUnwrap(huge["descriptor"] as? [String: Any])
+        descriptor["size"] = Int.max / 2
+        huge["descriptor"] = descriptor
+        XCTAssertThrowsError(try JSONDecoder().decode(CompactCubeLUT.self,
+                                                      from: JSONSerialization.data(withJSONObject: huge)))
+        XCTAssertEqual(CompactCubeLUT.expectedValueCount(for: cube.descriptor), 27)
+        XCTAssertEqual(try JSONDecoder().decode(CompactCubeLUT.self, from: encoded).cube, cube)
+    }
 }
 
 final class DeferredPhotoJobStoreTests: XCTestCase {

@@ -75,9 +75,8 @@ extension DeferredCaptureProcessing {
             originalIdentities: originalIdentities,
             naming: .original
         )
-        job.photoIdentifiers.merge(updates) { _, new in new }
-        try writeJournal(job)
-        return job
+        // REVIEW1130 S5: merged into the journal as it is after the save, not the snapshot from before it.
+        return try checkpointPhotoSave(updates, into: job)
     }
 
     func attachAirPodsAudio(_ targets: [VideoTarget], job initial: DeferredCaptureJob)
@@ -141,9 +140,8 @@ extension DeferredCaptureProcessing {
             try Task.checkCancellation()
             let updates = try await saveArtifacts([target.url], kind: .video, job: job,
                                                   naming: gradedSides ? .gradedSide(index: index) : .processed(index: index))
-            job.photoIdentifiers.merge(updates) { _, new in new }
-            job.completedOutputs["\(target.key).final"] = target.url
-            try writeJournal(job)
+            // REVIEW1130 S5: merged into the journal as it is after the save, not the snapshot from before it.
+            job = try checkpointPhotoSave(updates, into: job) { $0.completedOutputs["\(target.key).final"] = target.url }
         }
         // AIRWAV1019: with AirPods, also keep the AirPods microphone as its own WAV in the
         // Files app, named like the saved movie. A WAV failure never fails the video.

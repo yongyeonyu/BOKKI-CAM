@@ -58,6 +58,28 @@ final class CameraFilmStampTests: XCTestCase {
         XCTAssertNil(CameraFilmStampEncoder.stamped(encoded as Data, fields: [:]))
     }
 
+    /// REVIEW1130 QK-03: a 10-bit HEIC stays 10-bit after the stamp; an 8-bit one stays 8-bit.
+    func testEncodedStampKeepsTenBitHEICDepth() throws {
+        let image = CIImage(color: CIColor(red: 0.3, green: 0.4, blue: 0.5)).cropped(to: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        let deep = try CIContext().heif10Representation(of: image, colorSpace: space, options: [:])
+        let deepSource = try XCTUnwrap(CGImageSourceCreateWithData(deep as CFData, nil))
+        let sourceDepth = (CGImageSourceCopyPropertiesAtIndex(deepSource, 0, nil) as? [CFString: Any])?[kCGImagePropertyDepth] as? Int
+        guard let sourceDepth, sourceDepth > 8 else { throw XCTSkip("this host does not write 10-bit HEIC") }
+
+        let fields = CameraFilmStampEncoder.fields(date: Date(), camera: false, place: "Seoul")
+        let stamped = try XCTUnwrap(CameraFilmStampEncoder.stamped(deep, fields: fields))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(stamped as CFData, nil))
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        XCTAssertGreaterThan(properties[kCGImagePropertyDepth] as? Int ?? 8, 8)
+
+        let shallow = try XCTUnwrap(CIContext().heifRepresentation(of: image, format: .RGBA8, colorSpace: space))
+        let shallowStamped = try XCTUnwrap(CameraFilmStampEncoder.stamped(shallow, fields: fields))
+        let shallowSource = try XCTUnwrap(CGImageSourceCreateWithData(shallowStamped as CFData, nil))
+        let shallowProperties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(shallowSource, 0, nil) as? [CFString: Any])
+        XCTAssertEqual(shallowProperties[kCGImagePropertyDepth] as? Int, 8)
+    }
+
     /// Writes stamped + graded samples when STAMP_RENDER_DIR (and optionally STAMP_PHOTO, STAMP_LUT) is set.
     func testRenderStampSampleWhenRequested() throws {
         let env = ProcessInfo.processInfo.environment

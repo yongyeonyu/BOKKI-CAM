@@ -461,4 +461,35 @@ final class CinemaUserCommentLosslessTests: XCTestCase {
             onFailure: { oldFailure = $0 })
         XCTAssertNotNil(oldFailure)
     }
+
+    /// REVIEW1130 S6: the cached EXIF and GPS formatters write what a formatter made per call wrote, also when
+    /// several photos are stamped at once.
+    func testREVIEW1130CachedMetadataDateFormattersMatchFreshOnesAcrossThreads() {
+        func fresh(_ format: String, _ zone: TimeZone) -> DateFormatter {
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = zone
+            formatter.dateFormat = format
+            return formatter
+        }
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let dates = (0..<64).map { Date(timeIntervalSince1970: 1_790_000_000 + Double($0) * 3_601.123456) }
+        let exif = dates.map { fresh("yyyy:MM:dd HH:mm:ss", .current).string(from: $0) }
+        let gpsTime = dates.map { fresh("HH:mm:ss.SSSSSS", utc).string(from: $0) }
+        let gpsDate = dates.map { fresh("yyyy:MM:dd", utc).string(from: $0) }
+        let mismatches = NSLock()
+        var failures = 0
+        DispatchQueue.concurrentPerform(iterations: dates.count * 4) { iteration in
+            let index = iteration % dates.count
+            let location = CaptureLocationSnapshot(latitude: 37.5, longitude: 127, altitude: nil, horizontalAccuracy: 5,
+                                                   verticalAccuracy: nil, timestamp: dates[index])
+            let gps = location.imageGPSDictionary
+            let matches = CaptureMetadataSnapshot.exifDate(dates[index]) == exif[index]
+                && gps[kCGImagePropertyGPSTimeStamp] as? String == gpsTime[index]
+                && gps[kCGImagePropertyGPSDateStamp] as? String == gpsDate[index]
+            if !matches { mismatches.lock(); failures += 1; mismatches.unlock() }
+        }
+        XCTAssertEqual(failures, 0)
+    }
 }

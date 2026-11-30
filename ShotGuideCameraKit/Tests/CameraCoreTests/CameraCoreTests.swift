@@ -40,6 +40,25 @@ final class CameraCoreTests: XCTestCase {
         XCTAssertLessThan(beyondBandSize.height, withinBandSize.height)
     }
 
+    func testREVIEW1130HorizonLevelingWritesCroppedExifDimensions() throws {
+        // HEIC keeps the stale EXIF size it is given (the JPEG encoder rewrites it on its own).
+        let source = try makeJPEG(
+            orientation: 1,
+            exif: [kCGImagePropertyExifPixelXDimension: 160, kCGImagePropertyExifPixelYDimension: 120],
+            type: "public.heic"
+        )
+        let leveled = try XCTUnwrap(HorizonLeveling.level(
+            source,
+            rollRadians: 12 * .pi / 180,
+            outputFormat: .heic
+        ))
+        let size = try imageSize(leveled)
+        let exif = try XCTUnwrap(imageProperties(leveled)?[kCGImagePropertyExifDictionary] as? [CFString: Any])
+        XCTAssertLessThan(size.width, 160)
+        XCTAssertEqual((exif[kCGImagePropertyExifPixelXDimension] as? NSNumber)?.intValue, Int(size.width))
+        XCTAssertEqual((exif[kCGImagePropertyExifPixelYDimension] as? NSNumber)?.intValue, Int(size.height))
+    }
+
     func testHorizonLevelingRejectsInvalidInput() {
         XCTAssertNil(HorizonLeveling.level(Data(), rollRadians: 0, outputFormat: .jpeg))
         XCTAssertNil(HorizonLeveling.level(Data(), rollRadians: .infinity, outputFormat: .jpeg))
@@ -727,7 +746,7 @@ final class CameraCoreTests: XCTestCase {
         XCTAssertFalse(plan.isAvailable)
     }
 
-    private func makeJPEG(orientation: Int) throws -> Data {
+    private func makeJPEG(orientation: Int, exif: [CFString: Any]? = nil, type: String = "public.jpeg") throws -> Data {
         let context = try XCTUnwrap(CGContext(
             data: nil,
             width: 160,
@@ -741,11 +760,13 @@ final class CameraCoreTests: XCTestCase {
         let output = NSMutableData()
         let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
             output,
-            "public.jpeg" as CFString,
+            type as CFString,
             1,
             nil
         ))
-        CGImageDestinationAddImage(destination, image, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+        var properties: [CFString: Any] = [kCGImagePropertyOrientation: orientation]
+        if let exif { properties[kCGImagePropertyExifDictionary] = exif }
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return output as Data
     }

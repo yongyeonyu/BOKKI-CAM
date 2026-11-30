@@ -114,7 +114,7 @@ Photos 사본을 받아 방향·해상도·FPS·길이·오디오 트랙·검은
 
 ## devicectl 프로브
 
-실기기 테스트 기본 방식입니다(DEVCTL1030). 기기 잠금은 스크립트가 `mkdir`로 만드는 **폴더**라서 같은 경로를 `lockf`로 바깥에서 잡으면 스크립트가 30분 기다리다 멈춥니다([engineering-rules.md §6](engineering-rules.md)).
+실기기 테스트 기본 방식입니다(DEVCTL1030). 기기 잠금은 스크립트가 `mkdir`로 만드는 **폴더**라서 같은 경로를 `lockf`로 바깥에서 잡으면 스크립트가 30분 기다리다 멈춥니다([engineering-rules.md §6](engineering-rules.md)). 셸 스크립트(`devicectl_soak.sh`, `devicectl_verify_ip11.sh`, `menu_sweep_ip11.sh`, `portrait_bench.sh`, `overnight_reliability.sh`, `tune_lens_pair_device.sh`, `run_shotguide_ui_reliability.sh`)는 `Scripts/device_lock.sh`로 같은 잠금을 잡고(`BOKKI_DEVICE_LOCK`로 경로 변경), 남이 잡았으면 바로 끝나며, 자기가 만든 잠금만 종료 때 지웁니다. `run_shotguide_ui_reliability.sh`는 DESTINATION에 `id=<UDID>`가 있어야 합니다(REVIEW1130).
 
 ```bash
 python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]

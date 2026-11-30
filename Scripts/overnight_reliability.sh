@@ -8,7 +8,11 @@
 # a settle wait before every stage, and one retry when the runner failed to initialize.
 set -u
 DEVICE="$1"; LABEL="$2"; STAGES="$3"
-ROOT="/Users/u_mo_c/Documents/BOKKI Cam"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# UI-S05: hold the phone lock for the whole night (see Scripts/device_lock.sh).
+. "$ROOT/Scripts/device_lock.sh"
+device_lock_acquire "$DEVICE" || exit 1
+trap device_lock_release EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 OUT="$ROOT/build/validation/OVNT1029-$LABEL"
 XCTESTRUN="${XCTESTRUN:-/private/tmp/HZBLK92301-device-derived/Build/Products/BOKKI CAM_BOKKI CAM_iphoneos27.1-arm64.xctestrun}"
 mkdir -p "$OUT"

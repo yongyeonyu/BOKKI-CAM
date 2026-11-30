@@ -14,7 +14,6 @@ SHOTS=${2:-3}
 BUNDLE=com.taption.shotguide
 ROOT=${0:A:h:h}
 OUT=${BOKKI_TUNE_OUT:-/private/tmp/bokki-lens-tune/$(date +%m%d-%H%M%S)}
-LOCK=/tmp/bokki-device-$DEVICE.lock
 TOOL=/private/tmp/bokki-lens-tune/tune_lens_pair
 # Wide to ultra-wide zoom ratio the merge reports for this phone (iPhone 11 Pro: 2.0651). A small error
 # only changes the fitted scale, not the distortion.
@@ -26,10 +25,11 @@ cp "$ROOT/Scripts/tune_lens_pair.swift" "${TOOL:h}/main.swift" || exit 1
 swiftc -O "${TOOL:h}/main.swift" \
     "$ROOT/Packages/CameraContracts/Sources/CameraContracts/LensPairDistortionFitter.swift" -o "$TOOL" || {
     echo "FAIL: could not build the measuring tool"; exit 1; }
-if ! mkdir "$LOCK" 2>/dev/null; then
-    echo "FAIL: another session is using this phone ($LOCK). Nothing was run."; exit 1
-fi
-trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+# UI-S05: shared phone lock. The old `trap ... EXIT INT TERM` released the lock on Ctrl-C and then kept
+# driving the phone without it; now INT/TERM exit and the EXIT trap releases (see Scripts/device_lock.sh).
+. "$ROOT/Scripts/device_lock.sh"
+device_lock_acquire "$DEVICE" || exit 1
+trap device_lock_release EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 
 container=(--device $DEVICE --domain-type appDataContainer --domain-identifier $BUNDLE)
 

@@ -120,7 +120,8 @@ public actor DualAspectCaptureRuntime {
         waveformSampleHandler = handler
         waveformGeneration = generation
         waveformGenerationProvider = generationProvider
-        if configured, !isRecording {
+        // REVIEW1130: a wedged session's outputs wait on the stuck media service; keep the handler only.
+        if configured, !isRecording, !sessionWedged {
             installAudioWaveformDelegate()
         }
     }
@@ -179,6 +180,7 @@ public actor DualAspectCaptureRuntime {
 
     // MACROF1007: independent Dual Aspect sensors use the shared SDK control.
     public func configureAutomaticMacro() throws -> Bool {
+        guard !sessionWedged else { throw Self.wedgedSessionError }   // REVIEW1130: no lock on a wedged device
         var supported = false
         var seen = Set<String>()
         for device in [verticalInput?.device, horizontalInput?.device].compactMap({ $0 }) {
@@ -192,6 +194,7 @@ public actor DualAspectCaptureRuntime {
     }
 
     public func focusAndExpose(at devicePoint: CGPoint, pane: DualAspectCapturePane) throws {
+        guard !sessionWedged else { throw Self.wedgedSessionError }   // REVIEW1130: no lock on a wedged device
         let device = pane == .vertical ? verticalInput?.device : horizontalInput?.device
         guard let device else { throw DualAspectRuntimeError.notConfigured }
         let point = CGPoint(

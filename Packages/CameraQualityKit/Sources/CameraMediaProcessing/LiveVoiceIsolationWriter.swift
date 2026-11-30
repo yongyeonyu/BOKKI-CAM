@@ -98,6 +98,9 @@ public final class LiveVoiceIsolationWriter: @unchecked Sendable {
         guard !droppedWhilePaused, lock.withLock({ accepting }) else { return }
         let outputFrames = AVAudioFramePosition((Double(frames) * Self.sampleRate / source.sampleRate).rounded())
         guard admitted, let copy = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(frames)) else {
+            // REVIEW1130 QK-06: an admitted buffer that could not be copied frees its backlog slot, or 48 such
+            // failures would silence the rest of the take.
+            if admitted { lock.withLock { backlog -= 1; silenced += 1 } }
             queue.async { [self] in silence(gapFrames + outputFrames) }
             return
         }
@@ -136,6 +139,8 @@ public final class LiveVoiceIsolationWriter: @unchecked Sendable {
                 } catch {
                     engine?.stop()
                     file = nil
+                    // REVIEW1130 QK-04: nobody can use a half-written voice file; do not leave it in temp.
+                    try? FileManager.default.removeItem(at: outputURL)
                     continuation.resume(throwing: error)
                 }
             }

@@ -639,10 +639,20 @@ extension CameraCaptureController {
                     options.deliveryMode = .highQualityFormat
                     options.resizeMode = .exact
                     thumbnail = await withCheckedContinuation { continuation in
+                        // REVIEW1130: resume once. `.highQualityFormat` calls back once, but a degraded image
+                        // followed by the final one would otherwise resume the continuation twice (a crash).
+                        let resumed = OSAllocatedUnfairLock(initialState: false)
                         PHImageManager.default().requestImage(
                             for: asset, targetSize: CGSize(width: 320, height: 320),
                             contentMode: .aspectFit, options: options
-                        ) { image, _ in continuation.resume(returning: image) }
+                        ) { image, info in
+                            if (info?[PHImageResultIsDegradedKey] as? Bool) == true, image != nil { return }
+                            let first = resumed.withLock { done -> Bool in
+                                defer { done = true }
+                                return !done
+                            }
+                            if first { continuation.resume(returning: image) }
+                        }
                     }
                     if captureReliabilityReadbackRequested {
                         data = await withCheckedContinuation { continuation in

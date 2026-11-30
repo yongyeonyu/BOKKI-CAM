@@ -1,11 +1,15 @@
 #!/bin/bash
 # DEVCTL1030: devicectl-only verification pass on one iPhone (install, screenshots, soaks).
-#   Scripts/devicectl_verify_ip11.sh <udid> <label>
+#   [APP=<ShotGuide.app>] Scripts/devicectl_verify_ip11.sh <udid> <label>
 set -u
 U="$1"; L="$2"
-ROOT="/Users/u_mo_c/Documents/BOKKI Cam"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# UI-S05: one phone lock for the whole pass; the soaks below run under it (see Scripts/device_lock.sh).
+. "$ROOT/Scripts/device_lock.sh"
+device_lock_acquire "$U" || exit 1
+trap device_lock_release EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 OUT="$ROOT/build/validation/VERIFY1030-$L"; mkdir -p "$OUT"
-APP=/private/tmp/edge1030-dd/Build/Products/Debug-iphoneos/ShotGuide.app
+APP="${APP:-/Volumes/BOKKICamWork/dd/Build/Products/Debug-iphoneos/ShotGuide.app}"
 B=com.taption.shotguide
 say() { echo "$(date '+%F %T') $*" | tee -a "$OUT/run.log"; }
 launch() { xcrun devicectl device process launch --terminate-existing --device "$U" "$B" -- "$@" >>"$OUT/run.log" 2>&1; }

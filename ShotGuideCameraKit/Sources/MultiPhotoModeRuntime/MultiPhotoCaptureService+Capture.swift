@@ -73,6 +73,14 @@ extension MultiPhotoCaptureService {
         }
     }
 
+    private func readUserFocusedRoles() async -> Set<MultiCameraRole> {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Set<MultiCameraRole>, Never>) in
+            queue.async { [self] in
+                continuation.resume(returning: userFocusedRoles)
+            }
+        }
+    }
+
     private func applyCaptureTorchOnQueue() -> String? {
         let devices = session.inputs.compactMap { ($0 as? AVCaptureDeviceInput)?.device }.filter(\.hasTorch)
         guard let device = devices.first(where: { $0.deviceType == .builtInWideAngleCamera }) ?? devices.first else {
@@ -180,7 +188,8 @@ extension MultiPhotoCaptureService {
                     }
                     await reapplyCaptureTorch()
                     try await waitUntilCaptureReady(phase: phase, operation: operation)
-                    let focusedRoles = queue.sync { self.userFocusedRoles }
+                    // REVIEW1130 K2: read on the queue without blocking a cooperative thread.
+                    let focusedRoles = await readUserFocusedRoles()
                     try await MultiPhotoCaptureFocusReadiness.waitUntilSettled(
                         on: queue,
                         operationID: operation.id,

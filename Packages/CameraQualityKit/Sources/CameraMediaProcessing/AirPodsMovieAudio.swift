@@ -106,6 +106,20 @@ public enum AirPodsMovieAudio {
         }
         exporter.metadata = try await asset.load(.metadata)
         exporter.timeRange = range
+        // REVIEW1130 QK-04: a failed export or readback no longer leaves a partial movie behind. A file
+        // that was already at `destination` before this call is never removed here.
+        let destinationExisted = FileManager.default.fileExists(atPath: destination.path)
+        do {
+            try await exportNamedMovie(exporter: exporter, destination: destination, writtenRoles: writtenRoles)
+        } catch {
+            if !destinationExisted { try? FileManager.default.removeItem(at: destination) }
+            throw error
+        }
+        return destination
+    }
+
+    private static func exportNamedMovie(exporter: AVAssetExportSession, destination: URL,
+                                         writtenRoles: [String]) async throws {
         try await exporter.export(to: destination, as: .mov)
         let namedMovie = AVMutableMovie(url: destination, options: nil)
         let mutableAudio = namedMovie.tracks(withMediaType: .audio)
@@ -134,7 +148,6 @@ public enum AirPodsMovieAudio {
         guard names == writtenRoles else {
             throw RenderError("Saved microphone track names do not match the recorded sources.")
         }
-        return destination
     }
 
     /// Inserts one recorded microphone track into `target`, aligned to the video timeline
@@ -220,6 +233,21 @@ public enum AirPodsMovieAudio {
         input.expectsMediaDataInRealTime = false
         guard writer.canAdd(input) else { throw RenderError("Cannot write the AirPods WAV.") }
         writer.add(input)
+        // REVIEW1130 QK-02/QK-04: every failure after this point (including cancellation) stops the
+        // reader and writer and removes the partial WAV.
+        do {
+            try await copyWAV(reader: reader, output: output, writer: writer, input: input)
+        } catch {
+            if reader.status == .reading { reader.cancelReading() }
+            if writer.status == .writing { writer.cancelWriting() }
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+        return destination
+    }
+
+    private static func copyWAV(reader: AVAssetReader, output: AVAssetReaderOutput,
+                                writer: AVAssetWriter, input: AVAssetWriterInput) async throws {
         guard reader.startReading(), writer.startWriting() else {
             throw RenderError(reader.error?.localizedDescription ?? writer.error?.localizedDescription
                 ?? "Cannot start the AirPods WAV export.")
@@ -227,6 +255,10 @@ public enum AirPodsMovieAudio {
         writer.startSession(atSourceTime: .zero)
         while let buffer = output.copyNextSampleBuffer() {
             while !input.isReadyForMoreMediaData {
+                // A failed or cancelled writer never becomes ready again; stop instead of waiting forever.
+                guard writer.status == .writing else {
+                    throw RenderError(writer.error?.localizedDescription ?? "AirPods WAV write failed.")
+                }
                 try await Task.sleep(nanoseconds: 2_000_000)
             }
             guard input.append(buffer) else {
@@ -239,7 +271,6 @@ public enum AirPodsMovieAudio {
             throw RenderError(reader.error?.localizedDescription ?? writer.error?.localizedDescription
                 ?? "The AirPods WAV export did not complete.")
         }
-        return destination
     }
 
     private static func time(_ seconds: Double) -> CMTime {

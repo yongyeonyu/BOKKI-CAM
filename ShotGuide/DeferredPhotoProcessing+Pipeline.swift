@@ -308,6 +308,12 @@ extension DeferredPhotoProcessing {
                     includeComposition: includeComposition,
                     deletedCounts: true  // PHOTODEL1116
                 ) else { continue }
+                // CODEREV1107 G8-7: this stage write takes no take lock. A take that another pass holds is left to
+                // that pass (otherwise the two write over each other's stage); the next pass looks at it again.
+                guard !activeTakeIDs.contains(job.takeID) else {
+                    allComplete = false
+                    continue
+                }
                 job.stage = .outputsPersisted
                 try? Self.persist(job, at: directory)
             }

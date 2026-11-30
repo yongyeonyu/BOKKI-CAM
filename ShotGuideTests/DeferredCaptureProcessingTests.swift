@@ -141,6 +141,46 @@ final class DeferredCaptureProcessingTests: XCTestCase {
         XCTAssertEqual(journal.completedOutputs["video.0.final"], rendered)
     }
 
+    // REVIEW1130 S5: the stage callers that record a save (`saveFinalTargets`, `saveInputStage`) took their job
+    // before the Photos save; what another writer put in the journal meanwhile (here the map preparation and a
+    // second stage's checkpoint) stays, and each caller adds only its own identifier and output.
+    func testREVIEW1130StageSaveCheckpointsKeepJournalProgressWrittenDuringTheSave() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("REVIEW1130-S5-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source.mov")
+        let final = directory.appendingPathComponent("final.mov")
+        let legacy = directory.appendingPathComponent("legacy.mov")
+        for url in [source, final, legacy] { try Data("a recorded take".utf8).write(to: url) }
+        let processing = DeferredCaptureProcessing.shared
+        // Identifiers the take already has, so neither save reaches Photos.
+        let snapshot = DeferredCaptureJob(directory: directory, originalVideoURLs: [source],
+                                          storagePolicy: .originalAndProcessed,
+                                          photoIdentifiers: [final.path: "final-asset", legacy.path: "legacy-asset"])
+        try await processing.writeJournal(snapshot)
+        var progressed = snapshot
+        progressed.mapCacheState = .ready
+        progressed.completedOutputs["audio.finalMix"] = directory.appendingPathComponent("mix.mov")
+        progressed.photoIdentifiers[source.path] = "original-asset"
+        try await processing.writeJournal(progressed)
+
+        let afterFinal = try await processing.saveFinalTargets(
+            [DeferredCaptureProcessing.VideoTarget(key: "video.0", url: final)], job: snapshot)
+        let afterInput = try await processing.saveInputStage(legacy, key: "legacy.video.0", kind: .video, job: snapshot)
+        let journal = try await processing.loadJob(at: directory.appendingPathComponent("deferred-processing.json"))
+        for job in [afterInput, journal] {
+            XCTAssertEqual(job.mapCacheState, .ready)
+            XCTAssertNotNil(job.completedOutputs["audio.finalMix"])
+            XCTAssertEqual(job.photoIdentifiers[source.path], "original-asset")
+            XCTAssertEqual(job.photoIdentifiers[final.path], "final-asset")
+            XCTAssertEqual(job.completedOutputs["video.0.final"], final)
+            XCTAssertEqual(job.completedOutputs["legacy.video.0"], legacy)
+        }
+        XCTAssertEqual(afterFinal.mapCacheState, .ready)
+        XCTAssertEqual(afterFinal.completedOutputs["video.0.final"], final)
+    }
+
     func testLUTFST1011FinalOnlyWithoutRenderableLUTCannotPublishRawSource() async throws {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
@@ -315,6 +355,28 @@ final class DeferredCaptureProcessingTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: journal), data)
         }
         XCTAssertEqual(try Data(contentsOf: original), originalData)
+    }
+
+    // REVIEW1130 (HKDEL1002A): writing a HUD take's first journal into a new folder leaves both the folder and the
+    // journal excluded from backup (the folder is excluded right after it is created, before the write).
+    func testREVIEW1130FirstHUDJournalWriteExcludesFolderAndJournal() async throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent("REVIEW1130-HUD-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let directory = parent.appendingPathComponent("take", isDirectory: true)
+        let state = RideTelemetryState(timestamp: Date(), latitude: 0, longitude: 0,
+            speedMetersPerSecond: 5, altitudeMeters: 0, horizontalAccuracy: 3, courseDegrees: 0,
+            distanceMeters: 0, gradePercent: 0, elapsedSeconds: 0)
+        var timeline = RideTelemetryTimeline()
+        timeline.append(.init(hostTimeSeconds: 100, state: state))
+        let hud = DeferredCaptureHUD(style: .dashboard, measurementSystem: .metric, timeline: timeline,
+            commonStartSeconds: 100, layout: .init(normalizedX: 0.7, normalizedY: 0.4, scale: 1, opacity: 1))
+        let job = DeferredCaptureJob(directory: directory,
+                                     originalVideoURLs: [directory.appendingPathComponent("original.mov")], hud: hud)
+        try await DeferredCaptureProcessing.shared.writeJournal(job)
+        let journal = URL(fileURLWithPath: directory.appendingPathComponent("deferred-processing.json").path)
+        XCTAssertEqual(try URL(fileURLWithPath: directory.path).resourceValues(forKeys: [.isExcludedFromBackupKey])
+            .isExcludedFromBackup, true)
+        XCTAssertEqual(try journal.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
     }
 
     func testHKBKP3001ANonHUDCaptureKeepsBackupPolicy() throws {

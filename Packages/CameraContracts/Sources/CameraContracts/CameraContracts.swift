@@ -867,9 +867,27 @@ public struct CaptureClock: Codable, Equatable, Sendable {
     public let nanoseconds: Int64
 
     public init(nanoseconds: Int64) { self.nanoseconds = nanoseconds }
-    public init(seconds: Double) { self.nanoseconds = Int64((seconds * 1_000_000_000).rounded()) }
+    /// REVIEW1130: `Int64(Double)` traps on NaN, infinity and out-of-range values. NaN becomes 0 and
+    /// anything past the Int64 range is clamped; finite in-range seconds convert exactly as before.
+    public init(seconds: Double) {
+        let nanoseconds = (seconds * 1_000_000_000).rounded()
+        if nanoseconds.isNaN {
+            self.nanoseconds = 0
+        } else if nanoseconds >= Double(Int64.max) {
+            self.nanoseconds = .max
+        } else if nanoseconds <= Double(Int64.min) {
+            self.nanoseconds = .min
+        } else {
+            self.nanoseconds = Int64(nanoseconds)
+        }
+    }
     public var seconds: Double { Double(nanoseconds) / 1_000_000_000 }
-    public func offset(to other: CaptureClock) -> Int64 { other.nanoseconds - nanoseconds }
+    /// Saturates instead of trapping when the two clocks are further apart than Int64 can hold.
+    public func offset(to other: CaptureClock) -> Int64 {
+        let (difference, overflow) = other.nanoseconds.subtractingReportingOverflow(nanoseconds)
+        guard overflow else { return difference }
+        return other.nanoseconds < nanoseconds ? .min : .max
+    }
 }
 
 public enum CaptureMediaKind: String, Codable, Sendable {

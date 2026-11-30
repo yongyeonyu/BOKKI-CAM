@@ -4,7 +4,11 @@
 # Results: build/validation/DEVSOAK1030-<label>/{run.log,summary.json,measurements.json}
 set -u
 UDID="$1"; LABEL="$2"; RES="$3"; SECONDS_REC="$4"; MODE="${5:-video}"; COOLDOWN="${6:-300}"
-ROOT="/Users/u_mo_c/Documents/BOKKI Cam"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# UI-S05: hold the phone lock for the whole soak, cooldown included (see Scripts/device_lock.sh).
+. "$ROOT/Scripts/device_lock.sh"
+device_lock_acquire "$UDID" || exit 1
+trap device_lock_release EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 OUT="$ROOT/build/validation/DEVSOAK1030-$LABEL"; mkdir -p "$OUT"
 BUNDLE=com.taption.shotguide
 say() { echo "$(date '+%F %T') $*" | tee -a "$OUT/run.log"; }

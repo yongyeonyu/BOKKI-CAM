@@ -127,6 +127,12 @@ public enum HorizonLeveling {
         guard let destination = CGImageDestinationCreateWithData(output, type as CFString, 1, nil) else { return nil }
         var encodeProperties = properties ?? [:]
         encodeProperties[kCGImageDestinationLossyCompressionQuality] = 1.0  // PHOTOQ1101 (user: no compression)
+        // REVIEW1130 K5: the copied EXIF still named the uncropped raster; give it the cropped size.
+        if var exif = encodeProperties[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+            exif[kCGImagePropertyExifPixelXDimension] = outputCG.width
+            exif[kCGImagePropertyExifPixelYDimension] = outputCG.height
+            encodeProperties[kCGImagePropertyExifDictionary] = exif
+        }
         CGImageDestinationAddImage(destination, outputCG, encodeProperties as CFDictionary)
         // HDRKEEP1101: the gain map, depth and mattes are levelled with the picture.
         AuxiliaryImageGeometry.addTransformed(

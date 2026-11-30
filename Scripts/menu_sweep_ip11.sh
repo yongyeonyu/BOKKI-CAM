@@ -29,9 +29,10 @@ if (( build )); then
     -allowProvisioningUpdates 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build > "$out/build.log" 2>&1 \
     || { grep -E " error:|BUILD FAILED" "$out/build.log" | sort -u | tail -20; exit 1; }
 fi
-lock="/tmp/bokki-device-$device.lock"
-mkdir "$lock" 2>/dev/null || { echo "기기를 다른 세션이 쓰고 있습니다: $lock" >&2; exit 1; }
-trap 'rmdir "$lock" 2>/dev/null || true' EXIT
+# UI-S05: shared phone lock (BOKKI_DEVICE_LOCK override, released on Ctrl-C/TERM too; see Scripts/device_lock.sh).
+. "$root/Scripts/device_lock.sh"
+device_lock_acquire "$device" || exit 1
+trap device_lock_release EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 xcrun devicectl device install app --device "$device" /Volumes/BOKKICamWork/dd/Build/Products/Debug-iphoneos/ShotGuide.app > "$out/install.log" 2>&1
 args=(-ShotGuideUITestPerformance -ShotGuideUITestMenuSweep -ShotGuideUITestRunToken "$stamp")
 [[ -n "$scenarios" ]] && args+=(-ShotGuideUITestMenuSweepScenarios "$scenarios")

@@ -137,7 +137,10 @@ public enum CameraFilmStampEncoder {
         let back = CameraFilmStampRenderer.apply(stamp, to: stored.oriented(orientation)).oriented(orientation.inverse)
         let stamped = back.transformed(by: CGAffineTransform(translationX: -back.extent.minX, y: -back.extent.minY))
         let space = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
-        guard let rendered = context.createCGImage(stamped, from: stamped.extent, format: .RGBA8, colorSpace: space) else {
+        // REVIEW1130 QK-03: a 10-bit HEIC keeps its depth (same rule as `CameraLightEffectEncoder`); 8-bit stays 8-bit.
+        let deep = type == UTType.heic.identifier && ((properties[kCGImagePropertyDepth] as? Int) ?? 8) > 8
+        guard let rendered = context.createCGImage(stamped, from: stamped.extent, format: deep ? .RGBA16 : .RGBA8,
+                                                   colorSpace: space) else {
             return nil
         }
         let output = NSMutableData()

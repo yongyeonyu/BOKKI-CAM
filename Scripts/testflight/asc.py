@@ -28,9 +28,12 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import http.client
 import json
 import os
+import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -126,7 +129,10 @@ def make_token() -> str:
 # UI-S01: every request has a timeout so a stalled connection cannot hang the build-up forever.
 API_TIMEOUT = 60
 # Network failures worth retrying in a polling loop (DNS/connection drop/read timeout).
-TRANSIENT_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)
+# socket.timeout is listed on its own: it is an alias of TimeoutError only from Python 3.10, and /usr/bin/python3
+# on this Mac is 3.9, where a read timeout inside urlopen would otherwise escape the retry.
+TRANSIENT_ERRORS = (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError,
+                    http.client.HTTPException)
 TRANSIENT_RETRIES = 5
 
 
@@ -324,6 +330,31 @@ def cmd_builds(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def get_with_retry(path: str, deadline: float, what: str = "") -> dict:
+    """GET for a polling loop (upload delivery waits): a transient network error, 429 or 5xx is retried up to
+    TRANSIENT_RETRIES times with short backoff, never past the deadline; any other error fails at once.
+    Only for idempotent GETs, never for writes."""
+    what = what or f"GET {path}"
+    for attempt in range(TRANSIENT_RETRIES + 1):
+        try:
+            status, payload = api("GET", path)
+            if status == 200:
+                return payload
+            if not is_transient_status(status):
+                fail(f"{what} failed ({status}): {describe_error(payload)}")
+            problem = f"HTTP {status}"
+        except TRANSIENT_ERRORS as error:
+            problem = f"{type(error).__name__}: {error}"
+        if attempt == TRANSIENT_RETRIES:
+            fail(f"{what} still failing after {TRANSIENT_RETRIES} retries ({problem})")
+        delay = min(5 * 2 ** attempt, 60)
+        if time.time() + delay >= deadline:
+            fail(f"{what} failing at the wait deadline ({problem})", EXIT_TIMEOUT)
+        print(f"{what}: {problem}; retry {attempt + 1}/{TRANSIENT_RETRIES} in {delay}s", file=sys.stderr)
+        time.sleep(delay)
+    return {}  # unreachable
+
+
 def poll_builds(app_id: str, deadline: float) -> list[dict]:
     """app_builds() for a polling loop: a transient network error, 429 or 5xx is retried
     up to TRANSIENT_RETRIES times with short backoff (never past the deadline) before giving up."""
@@ -508,20 +539,98 @@ def ensure_bundle_resource(identifier: str) -> str:
     return payload["data"]["id"]
 
 
+def _certificate_expiry(item: dict):
+    """expirationDate as an aware datetime, or None when missing or unreadable."""
+    from datetime import datetime, timezone
+
+    raw = (item.get("attributes") or {}).get("expirationDate") or ""
+    text = raw.replace("Z", "+00:00")
+    if re.search(r"[+-]\d{4}$", text):
+        text = text[:-2] + ":" + text[-2:]
+    try:
+        value = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _certificate_sha1(item: dict) -> str:
+    content = (item.get("attributes") or {}).get("certificateContent") or ""
+    try:
+        return hashlib.sha1(base64.b64decode(content)).hexdigest().upper() if content else ""
+    except (ValueError, TypeError):
+        return ""
+
+
+def _local_signing_sha1s() -> set[str] | None:
+    """SHA-1 of the valid code-signing identities (certificate + private key) in this Mac's keychains, or None
+    when `security` cannot answer. Local only; nothing leaves the machine."""
+    try:
+        result = subprocess.run(["security", "find-identity", "-v", "-p", "codesigning"],
+                                capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return {match.upper() for match in re.findall(r"\b([0-9A-Fa-f]{40})\b", result.stdout)}
+
+
 def distribution_certificate(preferred: str = "") -> tuple[str, str]:
+    """Pick the DISTRIBUTION certificate the App Store profiles are made with.
+
+    REVIEW (review-ui-security suspicion 3): this used to return the first certificate in API order, and fell back
+    to it silently when TF_SIGNING_CERT_ID named a certificate that no longer exists. With two or more distribution
+    certificates (one expired, or one whose private key is on another Mac) the profiles were then made with a
+    certificate this Mac cannot sign with, and export failed later with an unrelated-looking error. Now:
+    TF_SIGNING_CERT_ID must exist and be unexpired, or the step fails; without it, expired certificates are
+    skipped, ones whose private key is in this Mac's keychain win, and among those the latest expiry wins."""
+    from datetime import datetime, timezone
+
     status, payload = api("GET", "/v1/certificates?limit=200")
     if status != 200:
         fail(f"GET /v1/certificates failed ({status}): {describe_error(payload)}")
     candidates = [item for item in payload.get("data", [])
                   if item.get("attributes", {}).get("certificateType") == "DISTRIBUTION"]
+    now = datetime.now(timezone.utc)
+
+    def name(item: dict) -> str:
+        return item.get("attributes", {}).get("displayName", "")
+
+    def expired(item: dict) -> bool:
+        expiry = _certificate_expiry(item)
+        return expiry is not None and expiry <= now
+
     if preferred:
         for item in candidates:
             if item["id"] == preferred:
-                return item["id"], item.get("attributes", {}).get("displayName", "")
+                if expired(item):
+                    fail(f"TF_SIGNING_CERT_ID {preferred} ({name(item)}) expired "
+                         f"{item['attributes'].get('expirationDate')}; set a current DISTRIBUTION certificate ID")
+                return item["id"], name(item)
+        listed = ", ".join(f"{item['id']} ({name(item)})" for item in candidates) or "none"
+        fail(f"TF_SIGNING_CERT_ID {preferred} is not a DISTRIBUTION certificate in the account "
+             f"(revoked or wrong ID); account has: {listed}")
     if not candidates:
         fail("no DISTRIBUTION certificate in the account — create one before building for TestFlight")
-    chosen = candidates[0]
-    return chosen["id"], chosen.get("attributes", {}).get("displayName", "")
+    live = [item for item in candidates if not expired(item)]
+    if not live:
+        fail("every DISTRIBUTION certificate in the account has expired — create a new one")
+    local = _local_signing_sha1s()
+    if local is not None:
+        usable = [item for item in live if _certificate_sha1(item) in local]
+        if usable:
+            live = usable
+        else:
+            print("  WARNING: no DISTRIBUTION certificate of the account has its private key in this Mac's "
+                  "keychain; export will fail to sign", file=sys.stderr)
+    far_past = datetime.min.replace(tzinfo=timezone.utc)
+    live.sort(key=lambda item: _certificate_expiry(item) or far_past, reverse=True)
+    chosen = live[0]
+    if len(live) > 1:
+        others = ", ".join(f"{item['id']} ({name(item)})" for item in live[1:])
+        print(f"  note: {len(live)} usable DISTRIBUTION certificates; chose the latest-expiring {chosen['id']}. "
+              f"Set TF_SIGNING_CERT_ID to pin one (others: {others})", file=sys.stderr)
+    return chosen["id"], name(chosen)
 
 
 def profiles_for_bundle(bundle_resource: str, profile_type: str, certificate: str) -> dict | None:

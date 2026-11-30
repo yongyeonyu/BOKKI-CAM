@@ -22,10 +22,14 @@ struct CompactCubeLUT: Codable, Sendable {
             cube = try CubeLUT(from: decoder)
             return
         }
+        // REVIEW1130: the descriptor first, so the packed bytes are checked against the size it states before any
+        // lattice is allocated (a damaged journal cannot ask for a huge reserve).
+        let descriptor = try values.decode(LUTDescriptor.self, forKey: .descriptor)
         let packed = try values.decode(Data.self, forKey: .packedValues)
-        guard packed.count % 12 == 0 else {
+        let byteCount = Self.expectedValueCount(for: descriptor)?.multipliedReportingOverflow(by: 12)
+        guard let byteCount, !byteCount.overflow, byteCount.partialValue == packed.count else {
             throw DecodingError.dataCorruptedError(forKey: .packedValues, in: values,
-                                                   debugDescription: "packed cube values are not RGB Float32 triples")
+                                                   debugDescription: "packed cube values do not match the cube size")
         }
         var lattice: [LUTRGBFloat] = []
         lattice.reserveCapacity(packed.count / 12)
@@ -37,11 +41,24 @@ struct CompactCubeLUT: Codable, Sendable {
                 lattice.append(try LUTRGBFloat(red: component(0), green: component(4), blue: component(8)))
             }
         }
-        cube = try CubeLUT(descriptor: try values.decode(LUTDescriptor.self, forKey: .descriptor),
+        cube = try CubeLUT(descriptor: descriptor,
                            title: try values.decodeIfPresent(String.self, forKey: .title),
                            domainMinimum: try values.decode(LUTRGB.self, forKey: .domainMinimum),
                            domainMaximum: try values.decode(LUTRGB.self, forKey: .domainMaximum),
                            values: lattice)
+    }
+
+    /// The value count `CubeLUT.init` requires for this descriptor; nil for a size it would reject.
+    static func expectedValueCount(for descriptor: LUTDescriptor) -> Int? {
+        guard descriptor.size >= 2 else { return nil }
+        switch descriptor.dimension {
+        case .oneD:
+            return descriptor.size
+        case .threeD:
+            let square = descriptor.size.multipliedReportingOverflow(by: descriptor.size)
+            let cube = square.partialValue.multipliedReportingOverflow(by: descriptor.size)
+            return square.overflow || cube.overflow ? nil : cube.partialValue
+        }
     }
 
     func encode(to encoder: Encoder) throws {

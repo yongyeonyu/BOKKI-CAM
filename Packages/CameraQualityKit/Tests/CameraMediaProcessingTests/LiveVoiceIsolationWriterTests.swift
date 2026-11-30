@@ -35,6 +35,16 @@ final class LiveVoiceIsolationWriterTests: XCTestCase {
         do { _ = try await writer.finish(); XCTFail("Expected a failure without audio") } catch {}
     }
 
+    /// REVIEW1130 QK-04: a failed finish does not leave a voice file in temp (the writer owns its output URL).
+    func testAFailedFinishRemovesItsOutputFile() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).m4a")
+        XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: Data([0, 1, 2])))
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let writer = LiveVoiceIsolationWriter(outputURL: url) { $0.seconds }
+        do { _ = try await writer.finish(); XCTFail("Expected a failure without audio") } catch {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
     /// SPEED11130 QK-01: the movie drops a paused span, so the live voice must too (it used to keep the paused
     /// samples, or fill the pause with silence, and run ahead of the picture after every resume).
     func testAPausedSpanIsLeftOutLikeTheMovie() async throws {

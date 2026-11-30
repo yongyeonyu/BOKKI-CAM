@@ -24,12 +24,9 @@ extension DeferredCaptureProcessing {
         guard fileManager.fileExists(atPath: sourceURL.path) else {
             throw ProcessingError.missingInput(sourceURL)
         }
-        var job = initialJob
-        let updates = try await saveArtifacts([sourceURL], kind: kind, job: job)
-        job.photoIdentifiers.merge(updates) { _, new in new }
-        job.completedOutputs[key] = sourceURL
-        try writeJournal(job)
-        return job
+        let updates = try await saveArtifacts([sourceURL], kind: kind, job: initialJob)
+        // REVIEW1130 S5: merged into the journal as it is after the save, not the snapshot from before it.
+        return try checkpointPhotoSave(updates, into: initialJob) { $0.completedOutputs[key] = sourceURL }
     }
 
     func checkpointInputStage(
@@ -301,12 +298,30 @@ extension DeferredCaptureProcessing {
         into job: DeferredCaptureJob
     ) {
         guard !updates.isEmpty else { return }
+        _ = try? checkpointPhotoSave(updates, into: job)
+    }
+
+    /// REVIEW1130 S5: the checkpoint a stage writes after its Photos save. The caller's `job` was read before the
+    /// save was awaited, and the stages run one at a time per take (processing slot, coalesced original save), but
+    /// the map preparation task, a Retry's failure record or a concurrent original save of the same take still
+    /// write the journal meanwhile. So the journal as it is now is the base: the caller's identifiers (identifiers
+    /// are only ever added) and the new ones are merged into it, and `apply` sets only the fields this stage owns.
+    /// The merged job is returned so the caller carries on from what is on disk.
+    @discardableResult
+    func checkpointPhotoSave(
+        _ updates: [String: String],
+        into job: DeferredCaptureJob,
+        apply: (inout DeferredCaptureJob) -> Void = { _ in }
+    ) throws -> DeferredCaptureJob {
         var checkpoint = job
         if let latest = try? loadJob(at: journalURL(for: job)), latest.id == job.id {
             checkpoint = latest
+            checkpoint.photoIdentifiers.merge(job.photoIdentifiers) { current, _ in current }
         }
         checkpoint.photoIdentifiers.merge(updates) { _, new in new }
-        try? writeJournal(checkpoint)
+        apply(&checkpoint)
+        try writeJournal(checkpoint)
+        return checkpoint
     }
 
     private func photoLibraryFilename(for url: URL) -> String {
