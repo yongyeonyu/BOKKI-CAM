@@ -126,7 +126,7 @@ struct RacingHUDMapSurface: View {
                 Image(systemName: "location.north.fill")
                     .font(.system(size: 31, weight: .bold))
                     .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, Color(red: 0.02, green: 0.78, blue: 0.96))
+                    .foregroundStyle(.white, BokkiColors.accent.color)
                     .shadow(color: .black.opacity(0.92), radius: 3)
                     .rotationEffect(.degrees(RideHUDMapDirectionPolicy.markerRotationDegrees(
                         courseDegrees: location?.courseDegrees, headingDegrees: location?.headingDegrees,
@@ -287,7 +287,7 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
         mapView.automaticallyAdjustsContentInset = false
         mapView.minimumZoomLevel = RideHUDMapCameraPolicy.minimumZoomLevel
         mapView.maximumZoomLevel = RideHUDMapCameraPolicy.stationaryZoomLevel
-        mapView.tintColor = UIColor(red: 0.02, green: 0.78, blue: 0.96, alpha: 1)
+        mapView.tintColor = UIColor(cgColor: BokkiColors.accent.dark.cgColor)
         mapView.onViewportChange = { [weak coordinator = context.coordinator, weak mapView] in
             guard let mapView else { return }
             coordinator?.updateContent(in: mapView)
@@ -448,7 +448,7 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
             let casing = lineLayer(
                 identifier: "shotguide-route-casing",
                 source: source,
-                color: UIColor(red: 0.01, green: 0.07, blue: 0.09, alpha: 1),
+                color: UIColor(cgColor: BokkiPalette.ink950.cgColor),
                 width: 11,
                 opacity: 0.94
             )
@@ -457,7 +457,7 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
             let glow = lineLayer(
                 identifier: "shotguide-route-glow",
                 source: source,
-                color: UIColor(red: 0.00, green: 0.88, blue: 0.95, alpha: 1),
+                color: UIColor(cgColor: BokkiColors.accent.dark.cgColor),
                 width: 8,
                 opacity: 0.26
             )
@@ -467,7 +467,7 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
             let route = lineLayer(
                 identifier: "shotguide-route-line",
                 source: source,
-                color: UIColor(red: 0.00, green: 0.86, blue: 0.92, alpha: 1),
+                color: UIColor(cgColor: BokkiColors.accent.dark.cgColor),
                 width: 4,
                 opacity: 0.98
             )
@@ -541,12 +541,12 @@ private struct RacingHUDRadar: View {
             )
             context.stroke(
                 path,
-                with: .color(Color(red: 0.00, green: 0.88, blue: 0.94).opacity(0.28)),
+                with: .color(BokkiColors.accent.color(opacity: 0.28)),
                 style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round)
             )
             context.stroke(
                 path,
-                with: .color(Color(red: 0.00, green: 0.88, blue: 0.94)),
+                with: .color(BokkiColors.accent.color),
                 style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round)
             )
         }

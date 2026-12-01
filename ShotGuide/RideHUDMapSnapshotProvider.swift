@@ -815,7 +815,7 @@ struct RideHUDMapSnapshotProvider {
         context.setLineCap(.round)
         context.setLineJoin(.round)
         context.setLineWidth(11 * widthScale)
-        context.setStrokeColor(CGColor(red: 0.01, green: 0.07, blue: 0.09, alpha: 0.94))
+        context.setStrokeColor(BokkiPalette.ink950.cgColor(opacity: 0.94))
         context.addPath(path)
         context.strokePath()
 
@@ -823,15 +823,15 @@ struct RideHUDMapSnapshotProvider {
         context.setShadow(
             offset: .zero,
             blur: 5 * widthScale,
-            color: CGColor(red: 0, green: 0.88, blue: 0.95, alpha: 0.26)
+            color: BokkiColors.accent.dark.cgColor(opacity: 0.26)
         )
-        context.setStrokeColor(CGColor(red: 0, green: 0.88, blue: 0.95, alpha: 0.26))
+        context.setStrokeColor(BokkiColors.accent.dark.cgColor(opacity: 0.26))
         context.addPath(path)
         context.strokePath()
         context.setShadow(offset: .zero, blur: 0, color: nil)
 
         context.setLineWidth(4 * widthScale)
-        context.setStrokeColor(CGColor(red: 0, green: 0.86, blue: 0.92, alpha: 0.98))
+        context.setStrokeColor(BokkiColors.accent.dark.cgColor(opacity: 0.98))
         context.addPath(path)
         context.strokePath()
         context.restoreGState()
@@ -961,7 +961,7 @@ struct RideHUDMapSnapshotProvider {
             scale: .default
         )
         let marker = UIImage(systemName: "location.north.fill", withConfiguration: configuration)?
-            .withTintColor(UIColor(red: 0.02, green: 0.78, blue: 0.96, alpha: 1), renderingMode: .alwaysOriginal)
+            .withTintColor(UIColor(cgColor: BokkiColors.accent.dark.cgColor), renderingMode: .alwaysOriginal)
         context.saveGState()
         context.setShadow(offset: .zero, blur: 3 * scale, color: UIColor.black.withAlphaComponent(0.92).cgColor)
         context.translateBy(x: markerRect.midX, y: markerRect.midY)

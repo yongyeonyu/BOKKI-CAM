@@ -10,9 +10,9 @@ import SwiftUI
 //
 // 1. 신호색(record·attention·success·accent)은 **면과 표시자**에만 쓴다.
 //    라이트 배경 위 텍스트로 쓰면 대비가 무너진다.
-//    cyan on #F7F9FC = 1.54:1, amber = 1.95:1, success = 1.82:1 (AA 4.5 미달).
+//    blue on #F7F9FC = 2.69:1, amber = 1.95:1, success = 1.82:1 (AA 4.5 미달).
 // 2. 신호색 면 위의 라벨은 흰색이 아니라 `BokkiColors.textOnSignal`(잉크)을 쓴다.
-//    white on cyan = 1.62:1 vs ink950 on cyan = 12.43:1.
+//    white on blue = 2.84:1 vs ink950 on blue = 7.10:1.
 // 3. 프리뷰(임의의 장면) 위 텍스트는 색이 아니라 **스크림 위에서만** 읽힌다.
 //    `BokkiColors.textPrimary` 등은 `BokkiScrim` 또는 유리 면 위에서 사용한다.
 //
@@ -66,6 +66,15 @@ public struct BokkiRGB: Hashable, Sendable {
 
     public func color(opacity: Double) -> Color {
         Color(.sRGB, red: red, green: green, blue: blue, opacity: opacity)
+    }
+
+    /// Core Graphics·UIKit 그리기(지도 경로, 영상에 합성되는 HUD)용 sRGB 색.
+    public var cgColor: CGColor {
+        cgColor(opacity: alpha)
+    }
+
+    public func cgColor(opacity: Double) -> CGColor {
+        CGColor(srgbRed: red, green: green, blue: blue, alpha: opacity)
     }
 
     // MARK: 대비
@@ -127,8 +136,10 @@ public enum BokkiPalette {
     public static let signalRed = BokkiRGB(hex: 0xFF453A)
     public static let signalAmber = BokkiRGB(hex: 0xFF9F0A)
     public static let signalGreen = BokkiRGB(hex: 0x32D74B)
-    /// 라이드 HUD 지도 경로·시스템 강조에 이미 쓰이던 시안 계열(0, 0.88, 0.95).
-    public static let signalCyan = BokkiRGB(hex: 0x00E0F2)
+    /// 시스템 강조·라이드 HUD 지도 경로의 블루(DESIGNDJI1130).
+    /// DJI 계열 블루 #0070D5는 다크 표면에서 4.11:1이라, 같은 색상 계열을 밝혀
+    /// 다크 표면 7.10:1(AAA)을 확보했다. 이전 값은 시안 #00E0F2.
+    public static let signalBlue = BokkiRGB(hex: 0x3D9CFF)
     /// 가이드 오버레이 기본색(기존 `GuideColor.yellow`와 동일).
     public static let guideYellow = BokkiRGB(hex: 0xFFD900)
 }
@@ -218,7 +229,7 @@ public enum BokkiColors {
     public static let textDisabled = BokkiSemanticColor(
         name: "text.disabled", dark: BokkiPalette.white.withAlpha(0.38), light: BokkiPalette.slate500.withAlpha(0.6)
     )
-    /// 신호색 면 위의 라벨. 흰색 금지(white on cyan 1.62:1).
+    /// 신호색 면 위의 라벨. 흰색 금지(white on blue 2.84:1).
     public static let textOnSignal = BokkiSemanticColor(
         name: "text.onSignal", dark: BokkiPalette.ink950, light: BokkiPalette.ink950
     )
@@ -248,9 +259,10 @@ public enum BokkiColors {
     public static let success = BokkiSemanticColor(
         name: "signal.success", dark: BokkiPalette.signalGreen, light: BokkiPalette.signalGreen
     )
-    /// 시스템 강조(지도 경로, 라이브 표시). 12.43:1.
+    /// 시스템 강조(주 동작 버튼, 지도 경로, 라이브 표시). 7.10:1.
+    /// 행동 색은 이것 하나다. 넓은 면·장식에 쓰지 않는다.
     public static let accent = BokkiSemanticColor(
-        name: "signal.accent", dark: BokkiPalette.signalCyan, light: BokkiPalette.signalCyan
+        name: "signal.accent", dark: BokkiPalette.signalBlue, light: BokkiPalette.signalBlue
     )
     /// 가이드 오버레이 선. 14.58:1.
     public static let guide = BokkiSemanticColor(

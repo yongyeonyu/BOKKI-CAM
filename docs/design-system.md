@@ -60,16 +60,18 @@
 | `signal.record` | `#FF453A` | **5.92:1** | 3.23:1 | 녹화 중 |
 | `signal.attention` | `#FF9F0A` | **9.81:1** | 1.95:1 | 주의·한계 안내 |
 | `signal.success` | `#32D74B` | **10.52:1** | 1.82:1 | 저장 완료·정상 |
-| `signal.accent` | `#00E0F2` | **12.43:1** | 1.54:1 | 시스템 강조·지도 경로 |
+| `signal.accent` | `#3D9CFF` | **7.10:1** | 2.69:1 | 유일한 행동 색: 주 동작 버튼·선택 링·지도 경로 |
 | `signal.guide` | `#FFD900` | **14.58:1** | — | 가이드 오버레이 선 |
 
 ### 2.2 색 규칙 3개 (실측 근거)
 
-1. **신호색은 면과 표시자에만 쓴다.** 라이트 표면 위 텍스트로 쓰면 AA(4.5:1)를 못 넘는다 — accent 1.54:1, attention 1.95:1, success 1.82:1. 라이트 배경의 강조 텍스트는 `text.primary`/`text.secondary`를 쓴다.
-2. **신호색 면 위 라벨은 흰색이 아니라 `text.onSignal`(잉크)이다.** 흰색은 cyan 1.62:1, attention 2.06:1, success 1.92:1로 읽히지 않는다. 잉크는 같은 면에서 12.43:1 / 9.81:1 / 10.52:1이다.
+1. **신호색은 면과 표시자에만 쓴다.** 라이트 표면 위 텍스트로 쓰면 AA(4.5:1)를 못 넘는다 — accent 2.69:1, attention 1.95:1, success 1.82:1. 라이트 배경의 강조 텍스트는 `text.primary`/`text.secondary`를 쓴다.
+2. **신호색 면 위 라벨은 흰색이 아니라 `text.onSignal`(잉크)이다.** 흰색은 blue 2.84:1, attention 2.06:1, success 1.92:1로 읽히지 않는다. 잉크는 같은 면에서 7.10:1 / 9.81:1 / 10.52:1이다.
 3. **프리뷰 위 텍스트는 스크림 또는 유리 면 위에서만.** 유리 면(white 8%) 위에서도 보조 텍스트는 9.41:1을 유지한다. 맨 프리뷰 위 흰 텍스트는 밝은 장면에서 0에 가까워진다.
 
-`signal.accent`는 기존 라이드 HUD 시안(0, 0.88, 0.95)을 그대로 승계했다. `signal.guide`는 기존 `GuideColor.yellow`(1, 0.85, 0)와 같은 값이다. 테스트가 이 연속성을 고정한다.
+`signal.accent`는 DESIGNDJI1130에서 시안 `#00E0F2`를 블루 `#3D9CFF`로 바꿨다. 레퍼런스는 루트 `DESIGN.md`(getdesign.md의 DJI 분석, 참고용)다. 그 문서의 DJI 블루 `#0070D5`는 다크 표면에서 4.11:1이라 같은 계열을 밝혀 7.10:1(AAA)을 확보했다. 라이드 HUD 지도 경로(실시간 지도·영상 합성 스냅샷)도 이 토큰을 쓴다. `signal.guide`는 기존 `GuideColor.yellow`(1, 0.85, 0)와 같은 값이다. 테스트가 두 값을 고정한다.
+
+DJI 레퍼런스에서 가져온 원칙(다크 고정·SF·HIG가 우선): 행동 색은 하나, 보조 동작은 외곽선 캡슐, 제목은 semibold 이하(큰 수치 `countdown`만 예외), 주황(`attention`)은 작은 라벨·배지에만. 흰 바탕·Open Sans·DJI 문구와 로고는 가져오지 않는다.
 
 ## 3. 타이포그래피
 
@@ -77,7 +79,7 @@
 |---|---|---|---|---|---|---|
 | `countdown` | 76 | bold | rounded | 84 | −0.5 | 카운트다운·대형 타이머 |
 | `hero` | 44 | semibold | rounded | 52 | −0.5 | 화면당 하나의 큰 값(속도) |
-| `display` | 28 | bold | default | 34 | −0.5 | 패널 제목 |
+| `display` | 28 | semibold | default | 34 | −0.5 | 패널 제목 |
 | `title` | 22 | semibold | default | 28 | 0 | 섹션 제목 |
 | `headline` | 17 | semibold | default | 22 | 0 | 행 제목·버튼 |
 | `body` | 15 | regular | default | 20 | 0 | 본문·설명 |
@@ -139,7 +141,7 @@
 |---|---|
 | `BokkiScrim` | 상/하단 그라디언트. 시작 불투명도 기본 0.72, 0.55 지점 0.55배, 끝 0. 터치 통과 |
 | `BokkiPanelSurface` | `panel` 면 + hairline + 반경 + 그림자. `View.bokkiPanel()` |
-| `BokkiCapsuleButtonStyle` | 최소 높이 44pt. primary(시안 면+잉크) / quiet(유리 면+흰색) / destructive(레코드 면+잉크) |
+| `BokkiCapsuleButtonStyle` | 최소 높이 44pt. primary(블루 면+잉크, 테두리 없음) / quiet(유리 면+흰색+1pt `stroke.emphasis` 외곽선) / destructive(레코드 면+잉크) |
 
 ## 7. 컨트롤 상태
 
@@ -212,4 +214,4 @@ xcodebuild -scheme CameraUI -destination 'generic/platform=iOS' \
 Scripts/run_host_tests.sh
 ```
 
-검사 항목(`BokkiDesignSystemTests`): 다크/라이트 텍스트 대비, 신호색 라이트 텍스트 금지, 신호 면 잉크 라벨, 유리 면 대비, 토큰 이름 유일성, 기존 시안·가이드색 연속성, 타입 스케일 순서, 10pt 하한, 행 높이, 수치 고정, 간격 그리드, 반경 순서, 터치 하한, 선 두께, 상태 상호작용·불투명도·사유, 모션 시간·모션 줄이기, 대비 계산기 기준값.
+검사 항목(`BokkiDesignSystemTests`): 다크/라이트 텍스트 대비, 신호색 라이트 텍스트 금지, 신호 면 잉크 라벨, 유리 면 대비, 토큰 이름 유일성, 강조 블루 값·대비, 제목 무게 semibold 이하, 가이드색 연속성, 타입 스케일 순서, 10pt 하한, 행 높이, 수치 고정, 간격 그리드, 반경 순서, 터치 하한, 선 두께, 상태 상호작용·불투명도·사유, 모션 시간·모션 줄이기, 대비 계산기 기준값.

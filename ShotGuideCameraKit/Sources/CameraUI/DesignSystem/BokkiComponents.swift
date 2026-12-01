@@ -78,9 +78,9 @@ public extension View {
 /// 캡슐 버튼. 최소 44pt 터치 영역과 눌림 피드백을 보장한다.
 public struct BokkiCapsuleButtonStyle: ButtonStyle {
     public enum Prominence: Sendable {
-        /// 주 동작. 시안 면 + 잉크 라벨.
+        /// 주 동작. 강조색(블루) 면 + 잉크 라벨, 테두리 없음.
         case primary
-        /// 보조 동작. 유리 면.
+        /// 보조 동작. 유리 면 + 1pt 강조 테두리(외곽선 캡슐).
         case quiet
         /// 파괴·중단 동작. 레코드 면 + 잉크 라벨.
         case destructive
@@ -99,13 +99,27 @@ public struct BokkiCapsuleButtonStyle: ButtonStyle {
             .padding(.horizontal, BokkiSpacing.xl)
             .frame(minHeight: BokkiHitTarget.minimum)
             .background(Capsule().fill(fill(pressed: configuration.isPressed)))
-            .overlay(Capsule().strokeBorder(BokkiColors.stroke.color, lineWidth: BokkiStroke.hairline))
+            .overlay(Capsule().strokeBorder(border, lineWidth: borderWidth))
             .opacity(configuration.isPressed ? 0.86 : 1)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(.easeOut(duration: BokkiMotion.instant), value: configuration.isPressed)
     }
 
-    /// 신호색 면 위에는 잉크, 유리 면 위에는 흰색. (white on cyan 1.62:1 → 금지)
+    /// 신호색 면은 테두리 없이 면만, 보조 동작은 외곽선 캡슐로 구분한다.
+    private var border: Color {
+        switch prominence {
+        case .primary, .destructive:
+            return .clear
+        case .quiet:
+            return BokkiColors.strokeEmphasis.color
+        }
+    }
+
+    private var borderWidth: CGFloat {
+        prominence == .quiet ? BokkiStroke.thin : 0
+    }
+
+    /// 신호색 면 위에는 잉크, 유리 면 위에는 흰색. (white on blue 2.84:1 → 금지)
     private var foreground: Color {
         switch prominence {
         case .primary, .destructive:

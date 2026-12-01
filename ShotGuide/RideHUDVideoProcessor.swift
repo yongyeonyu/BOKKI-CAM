@@ -425,7 +425,7 @@ actor RideHUDVideoProcessor {
             value,
             in: CGRect(x: 48, y: 76, width: 210, height: 74),
             font: .monospacedDigitSystemFont(ofSize: 58, weight: .bold),
-            color: UIColor(red: 0.05, green: 0.93, blue: 0.94, alpha: opacity),
+            color: UIColor(cgColor: BokkiColors.accent.dark.cgColor(opacity: opacity)),
             alignment: .center
         )
         drawText(
@@ -474,7 +474,7 @@ actor RideHUDVideoProcessor {
         opacity: Double,
         alignment: NSTextAlignment = .left
     ) {
-        let accent = UIColor(red: 0.04, green: 0.90, blue: 0.92, alpha: opacity)
+        let accent = UIColor(cgColor: BokkiColors.accent.dark.cgColor(opacity: opacity))
         let lineY = alignment == .left ? frame.minY : frame.minY
         let lineX = alignment == .left ? frame.minX : frame.maxX - 58
         let context = UIGraphicsGetCurrentContext()

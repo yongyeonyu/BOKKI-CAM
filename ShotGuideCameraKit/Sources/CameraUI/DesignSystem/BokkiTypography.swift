@@ -53,8 +53,8 @@ public enum BokkiTextStyle: String, Sendable, CaseIterable {
 
     public var weight: Font.Weight {
         switch self {
-        case .countdown, .display: .bold
-        case .hero, .title, .headline, .label, .micro, .readout, .readoutLarge: .semibold
+        case .countdown: .bold
+        case .display, .hero, .title, .headline, .label, .micro, .readout, .readoutLarge: .semibold
         case .body: .regular
         case .caption: .medium
         }

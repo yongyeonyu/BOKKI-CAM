@@ -88,13 +88,27 @@ final class BokkiDesignSystemTests: XCTestCase {
         XCTAssertEqual(Set(names).count, names.count, "중복된 토큰 이름: \(names)")
     }
 
-    /// 기존 라이드 HUD 시안(0, 0.88, 0.95)과의 연속성. 브랜드 색이 갑자기 바뀌지 않게 한다.
-    func testAccentKeepsLegacyHUDCyan() {
-        let legacy = BokkiRGB(red: 0, green: 0.88, blue: 0.95)
-        let accent = BokkiColors.accent.dark
-        XCTAssertEqual(accent.red, legacy.red, accuracy: 0.01)
-        XCTAssertEqual(accent.green, legacy.green, accuracy: 0.01)
-        XCTAssertEqual(accent.blue, legacy.blue, accuracy: 0.01)
+    /// 강조색은 DJI 계열 블루를 다크 표면용으로 밝힌 #3D9CFF(DESIGNDJI1130).
+    /// 값이 바뀌면 라이드 HUD 경로와 문서 대비표도 함께 바뀌므로 값 자체를 고정한다.
+    func testAccentIsBrightenedEngineeringBlue() {
+        XCTAssertEqual(BokkiColors.accent.dark.hexString, "#3D9CFF")
+        XCTAssertGreaterThanOrEqual(
+            BokkiColors.accent.contrast(on: BokkiColors.viewfinder, scheme: .dark), 7.0,
+            "지도 경로·주 동작 버튼이 밝은 장면 스크림 위에서도 보이도록 다크 표면 AAA 유지"
+        )
+        XCTAssertGreaterThanOrEqual(
+            BokkiColors.accent.contrast(on: BokkiColors.panel, scheme: .dark), 4.5,
+            "패널 위 선택 링·버튼도 AA 이상"
+        )
+    }
+
+    /// DJI 원칙: 제목은 semibold(600) 이하. 큰 수치(카운트다운)만 예외.
+    func testHeadingsAreNoHeavierThanSemibold() {
+        for style in [BokkiTextStyle.display, .title, .headline, .hero] {
+            XCTAssertNotEqual(style.weight, .bold, "\(style)는 semibold 이하여야 한다")
+            XCTAssertNotEqual(style.weight, .heavy)
+            XCTAssertNotEqual(style.weight, .black)
+        }
     }
 
     /// 기존 `GuideColor.yellow`(1, 0.85, 0)와 같은 값.

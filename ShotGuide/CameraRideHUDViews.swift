@@ -31,7 +31,7 @@ struct RideSpeedometerHUD: View {
                 Text(speedValue)
                     .font(.system(size: width * 0.23, weight: .bold, design: .monospaced))
                     .monospacedDigit()
-                    .foregroundStyle(Color(red: 0.04, green: 0.93, blue: 0.94))
+                    .foregroundStyle(BokkiColors.accent.color)
                     .minimumScaleFactor(0.55)
                     .lineLimit(1)
                 Text(measurementSystem.speedUnit.uppercased())
@@ -716,7 +716,7 @@ struct RideDashboardHUD: View {
         let alignment: HorizontalAlignment = edge == .leading ? .leading : .trailing
         VStack(alignment: alignment, spacing: 2) {
             Rectangle()
-                .fill(Color(red: 0.04, green: 0.90, blue: 0.92))
+                .fill(BokkiColors.accent.color)
                 .frame(
                     width: canvasSize.width * 0.0923,
                     height: canvasSize.height * 0.00237

@@ -294,7 +294,7 @@ enum RideHUDDashboardRenderer {
         let parts = HUDMetricRowLayout.frames(in: widgetFrame)
         var accentFrame = parts.accent
         if edge == .trailing { accentFrame.origin.x = widgetFrame.maxX - accentFrame.width }
-        context.setFillColor(UIColor(red: 0.04, green: 0.90, blue: 0.92, alpha: CGFloat(opacity)).cgColor)
+        context.setFillColor(BokkiColors.accent.dark.cgColor(opacity: opacity))
         context.fill(accentFrame)
         drawText(
             title,
