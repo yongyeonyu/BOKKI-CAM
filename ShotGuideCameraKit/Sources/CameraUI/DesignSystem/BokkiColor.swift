@@ -234,6 +234,17 @@ public enum BokkiColors {
         name: "text.onSignal", dark: BokkiPalette.ink950, light: BokkiPalette.ink950
     )
 
+    // MARK: 받침
+
+    /// 프리뷰 위 컨트롤 캡슐·원형 버튼의 받침(검정 42%). 상단 바·렌즈 줄에서 반복되던 값.
+    public static let backdrop = BokkiSemanticColor(
+        name: "surface.backdrop", dark: BokkiPalette.black.withAlpha(0.42), light: BokkiPalette.white.withAlpha(0.42)
+    )
+    /// 프리뷰 위 편집 도구 바·라벨의 진한 받침(검정 72%, `BokkiScrim` 기본 세기와 같음).
+    public static let backdropStrong = BokkiSemanticColor(
+        name: "surface.backdropStrong", dark: BokkiPalette.black.withAlpha(0.72), light: BokkiPalette.white.withAlpha(0.72)
+    )
+
     // MARK: 선
 
     /// 구분선·테두리 기본. 다크 표면 대비 1.9:1 — 장식용이며 정보를 담지 않는다.
@@ -271,7 +282,7 @@ public enum BokkiColors {
 
     /// 화면 코드에서 쓰는 전체 목록(문서·테스트의 누락 검사용).
     public static let all: [BokkiSemanticColor] = [
-        viewfinder, panel, panelRaised, glass, glassPressed,
+        viewfinder, panel, panelRaised, glass, glassPressed, backdrop, backdropStrong,
         textPrimary, textSecondary, textTertiary, textDisabled, textOnSignal,
         stroke, strokeEmphasis,
         record, attention, success, accent, guide

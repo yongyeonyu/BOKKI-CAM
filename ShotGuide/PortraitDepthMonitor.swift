@@ -1,3 +1,4 @@
+import CameraUI
 import Combine
 import CoreImage
 import CoreVideo
@@ -141,7 +142,7 @@ struct PortraitDepthMonitorView: View {
                     .font(valueFont)
             } else {
                 RoundedRectangle(cornerRadius: 6)
-                    .fill(.white.opacity(0.08))
+                    .fill(BokkiColors.glass.color)
                     .frame(width: imageWidth, height: imageWidth * 0.75)
                     .overlay(Text("No depth").font(valueFont).foregroundStyle(.white.opacity(0.7)))
                 Text(store.unavailableReason ?? silentNotice)

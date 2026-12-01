@@ -829,7 +829,7 @@ struct CameraControlsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .minimumScaleFactor(0.85)
                     Image(systemName: isPresented ? "chevron.up" : "chevron.down")
-                        .foregroundStyle(.white.opacity(0.72))
+                        .foregroundStyle(BokkiColors.textSecondary.color)
                 }
                 .font(CameraSettingsUIStyle.rowFont)
                 .padding(.horizontal, CameraSettingsUIStyle.rowHorizontalPadding)

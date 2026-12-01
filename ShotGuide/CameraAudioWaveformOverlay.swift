@@ -625,9 +625,9 @@ struct AudioWaveformCard: View {
         .padding(.horizontal, compact ? 6 : 8)
         .padding(.vertical, compact ? 5 : 7)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.black.opacity(0.52), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(.black.opacity(0.52), in: RoundedRectangle(cornerRadius: BokkiRadius.sm, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: BokkiRadius.sm, style: .continuous)
                 .stroke(.white.opacity(0.12), lineWidth: 0.5)
         }
         .accessibilityElement(children: .ignore)

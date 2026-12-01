@@ -1316,7 +1316,7 @@ extension GuideEditorView {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .background(.black.opacity(0.72), in: Capsule())
+                        .background(BokkiColors.backdropStrong.color, in: Capsule())
                         .padding(.horizontal, 24)
                         .padding(.bottom, 150 + bottomControlsLift)
                 }

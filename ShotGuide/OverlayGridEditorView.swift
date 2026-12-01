@@ -289,7 +289,7 @@ struct OverlayGridEditorView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
         .frame(height: 48)
-        .background(.black.opacity(0.72), in: Capsule())
+        .background(BokkiColors.backdropStrong.color, in: Capsule())
         .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
     }
 
@@ -317,7 +317,7 @@ struct OverlayGridEditorView: View {
                         .foregroundStyle(.yellow)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(.black.opacity(0.72), in: Capsule())
+                        .background(BokkiColors.backdropStrong.color, in: Capsule())
                 }
                 if showsWidthSlider, selectedPathIndex != nil { widthSlider }
                 // OVLMENU1029B: two rows in the bottom control band (the camera's capture
@@ -331,7 +331,7 @@ struct OverlayGridEditorView: View {
                     .accessibilityIdentifier("shotguide.camera.overlayGrid.toolbar")
                 }
                 .padding(7)
-                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .background(BokkiColors.backdropStrong.color, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(.white.opacity(0.14), lineWidth: 1))
                 .padding(.horizontal, 14)
                 .padding(.bottom, bottomInset)
@@ -350,7 +350,7 @@ struct OverlayGridEditorView: View {
                     toolItems
                 }
                 .padding(8)
-                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .background(BokkiColors.backdropStrong.color, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 22).stroke(.white.opacity(0.14), lineWidth: 1))
                 .padding(.trailing, 16)
             }
@@ -398,10 +398,10 @@ struct OverlayGridEditorView: View {
                 .accessibilityValue(selectedPointHandle != nil ? "point" : "path")
                 .accessibilityIdentifier("shotguide.camera.overlayGrid.delete")
             }
-            .font(.system(size: 17, weight: .semibold))
+            .font(BokkiTextStyle.headline.font)
             .foregroundStyle(.white)
             .padding(.horizontal, 4)
-            .background(.black.opacity(0.72), in: Capsule())
+            .background(BokkiColors.backdropStrong.color, in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 1))
             // Above and to the right of the selection, kept off the screen's edges and its bars.
             .position(x: min(max(anchor.x + 56, 60), size.width - 60),
@@ -478,7 +478,7 @@ struct OverlayGridEditorView: View {
     private func toolLabel(_ candidate: OverlayGridEditorTool, title: String, selected: Bool) -> some View {
         VStack(spacing: 3) {
             Image(systemName: candidate.symbolName)
-                .font(.system(size: 17, weight: .semibold))
+                .font(BokkiTextStyle.headline.font)
             Text(title)
                 .font(.caption2.weight(.semibold))
         }
@@ -540,7 +540,7 @@ struct OverlayGridEditorView: View {
         .padding(.horizontal, 14)
         .frame(height: 40)
         .frame(maxWidth: 320)
-        .background(.black.opacity(0.72), in: Capsule())
+        .background(BokkiColors.backdropStrong.color, in: Capsule())
         .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
         .accessibilityIdentifier("shotguide.camera.overlayGrid.style.width.slider")
     }
@@ -555,11 +555,11 @@ struct OverlayGridEditorView: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 17, weight: .semibold))
+                .font(BokkiTextStyle.headline.font)
                 .foregroundStyle(.white)
                 .frame(minWidth: 44, minHeight: 42)
                 .frame(maxWidth: .infinity)
-                .background(.white.opacity(0.08), in: Capsule())
+                .background(BokkiColors.glass.color, in: Capsule())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -639,7 +639,7 @@ struct OverlayGridEditorView: View {
             .accessibilityValue(selectedPathIsClosed ? "Closed" : "Open")
             .accessibilityIdentifier("shotguide.camera.overlayGrid.style.closed")
         }
-        .font(.system(size: 17, weight: .semibold))
+        .font(BokkiTextStyle.headline.font)
         .foregroundStyle(.white)
         .padding(.horizontal, 7)
     }

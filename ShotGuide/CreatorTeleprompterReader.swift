@@ -1,3 +1,4 @@
+import CameraUI
 import CameraOverlayKit
 import SwiftUI
 import UIKit
@@ -528,7 +529,7 @@ struct CreatorTeleprompterReader: View {
             if isArrow {
                 Circle().fill(Color(white: disabled ? 0.34 : 0.18))
             } else if play {
-                Circle().fill(Color.black.opacity(0.72))
+                Circle().fill(BokkiColors.backdropStrong.color)
             }
         }
         .accessibilityLabel(Text(title))

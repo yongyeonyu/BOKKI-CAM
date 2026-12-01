@@ -1,3 +1,4 @@
+import CameraUI
 import AVKit
 import CameraContracts
 import CameraCore
@@ -705,7 +706,7 @@ struct PhotoLibraryView: View {
             Text(title).font(.headline)
             Text(detail)
                 .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.72))
+                .foregroundStyle(BokkiColors.textSecondary.color)
                 .multilineTextAlignment(.center)
             Button("Close") { close() }
                 .buttonStyle(.borderedProminent)

@@ -212,7 +212,7 @@ extension GuideEditorView {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
-                                .background(.black.opacity(0.72), in: Capsule())
+                                .background(BokkiColors.backdropStrong.color, in: Capsule())
                                 // PHRES2801: top of the preview, clear of the grid centre.
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                                 .padding(.top, 12)

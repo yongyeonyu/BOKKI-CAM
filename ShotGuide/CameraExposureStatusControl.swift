@@ -88,7 +88,7 @@ struct ExposureStatusControl: View {
                             .accessibilityLabel("Exposure compensation")
                     }
                 }
-                .font(.system(size: 15))
+                .font(BokkiTextStyle.body.font)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)

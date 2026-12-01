@@ -757,7 +757,7 @@ struct CameraPreviewPaneEditor: View {
 
     var body: some View {
         Rectangle().fill(.clear)
-            .overlay { RoundedRectangle(cornerRadius: 12).stroke(.yellow, lineWidth: 2) }
+            .overlay { RoundedRectangle(cornerRadius: BokkiRadius.md).stroke(.yellow, lineWidth: 2) }
             .overlay(alignment: .topLeading) {
                 Image(systemName: "arrow.up.left.and.arrow.down.right").padding(8)
                     .foregroundStyle(.yellow).background(.black.opacity(0.6), in: Capsule())

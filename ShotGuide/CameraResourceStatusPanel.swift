@@ -1,3 +1,4 @@
+import CameraUI
 import CameraCore
 import SwiftUI
 
@@ -30,7 +31,7 @@ struct CameraResourceStatusPanel: View {
                     statusRow("Processing", "gearshape.2", String(queueItems.filter(\.isProcessing).count))
                     statusRow("Failed / Waiting", "exclamationmark.triangle", String(queueItems.filter { !$0.isProcessing }.count))
                 }
-                .listRowBackground(Color.white.opacity(0.08))
+                .listRowBackground(BokkiColors.glass.color)
 
                 Section {
                     if queueItems.isEmpty { Text("No pending captures") }
@@ -139,7 +140,7 @@ struct CameraResourceStatusPanel: View {
                 } footer: {
                     Text("camera.processing.orderHint")
                 }
-                .listRowBackground(Color.white.opacity(0.08))
+                .listRowBackground(BokkiColors.glass.color)
                 .confirmationDialog(
                     pendingDelete.count > 1 ? "Delete \(pendingDelete.count) items?" : "Delete this item?",
                     isPresented: Binding(get: { !pendingDelete.isEmpty }, set: { if !$0 { pendingDelete = [] } }),
@@ -428,7 +429,7 @@ private struct CameraResourceHealthHeader: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(BokkiColors.glass.color, in: RoundedRectangle(cornerRadius: BokkiRadius.xl, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }

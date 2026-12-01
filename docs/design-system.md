@@ -35,6 +35,8 @@
 | `surface.panelRaised` | `#1A2029` | `#EDF1F7` | 패널 위 카드·선택 행 |
 | `surface.glass` | white 8% | ink 6% | 프리뷰 위 칩·툴바 |
 | `surface.glassPressed` | white 16% | ink 12% | 눌림·선택된 유리 면 |
+| `surface.backdrop` | black 42% | white 42% | 프리뷰 위 컨트롤 캡슐·원형 버튼 받침(상단 바·렌즈 줄) |
+| `surface.backdropStrong` | black 72% | white 72% | 프리뷰 위 편집 도구 바·라벨의 진한 받침(`BokkiScrim` 기본 세기와 같음) |
 
 텍스트 (다크 대비는 `surface.viewfinder` 기준 실측):
 

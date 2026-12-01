@@ -36,7 +36,7 @@ struct CinematicSubjectOverlay: View {
                 Button {
                     onSelect(subject)
                 } label: {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: BokkiRadius.sm, style: .continuous)
                         .stroke(
                             subject.isFixedFocus ? Color.cyan
                                 : subject.focusMode == "strong" ? Color.yellow : Color.white,
@@ -313,7 +313,7 @@ struct SafeZoneArc: Shape {
 
 struct FocusReticle: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 4)
+        RoundedRectangle(cornerRadius: BokkiRadius.xs)
             .stroke(.yellow, lineWidth: 1.5)
             .frame(width: 72, height: 72)
             .transition(.scale.combined(with: .opacity))

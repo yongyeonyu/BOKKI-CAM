@@ -826,9 +826,9 @@ private struct ScopeWidgetChrome: View {
     var body: some View {
         let snapshot = AnalysisScopeStore.shared.snapshot
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: BokkiRadius.sm)
                 .fill(.black.opacity(0.66))
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: BokkiRadius.sm)
                 .stroke(.white.opacity(0.22), lineWidth: 1)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {

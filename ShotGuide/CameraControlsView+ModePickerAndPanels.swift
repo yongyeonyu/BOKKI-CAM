@@ -639,7 +639,7 @@ extension CameraControlsView {
                             Image(systemName: isRecordingPaused ? "play.fill" : "pause.fill")
                                 .font(.title2.weight(.semibold))
                                 .frame(width: 52, height: 52)
-                                .background(.black.opacity(0.42), in: Circle())
+                                .background(BokkiColors.backdrop.color, in: Circle())
                         }
                         .accessibilityLabel(isRecordingPaused ? cameraUIString("camera.recording.resume") : cameraUIString("camera.recording.pause"))
                         .accessibilityIdentifier("shotguide.camera.recording.pauseResume")
@@ -651,7 +651,7 @@ extension CameraControlsView {
                         Image(systemName: "camera.fill")
                             .font(.title2.weight(.semibold))
                             .frame(width: 52, height: 52)
-                            .background(.black.opacity(0.42), in: Circle())
+                            .background(BokkiColors.backdrop.color, in: Circle())
                     }
                     .accessibilityLabel(cameraUIString("camera.capture.photoDuringVideo"))
                     .accessibilityIdentifier(CameraUIAccessibilityID.photoDuringRecording)
@@ -671,7 +671,7 @@ extension CameraControlsView {
                         Image(systemName: "arrow.triangle.2.circlepath.camera")
                             .font(.system(size: 23, weight: .semibold))
                             .frame(width: 52, height: 52)
-                            .background(.black.opacity(0.42), in: Circle())
+                            .background(BokkiColors.backdrop.color, in: Circle())
                     }
                     .simultaneousGesture(bottomButtonModeDragGesture, including: .all)
                     .accessibilityLabel(cameraUIString("camera.capture.flip"))

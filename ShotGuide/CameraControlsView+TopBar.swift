@@ -39,8 +39,8 @@ extension CameraControlsView {
                 .frame(maxWidth: .infinity)
                 .frame(height: CameraUIControlMetrics.topActionRowHeight)
                 .padding(.horizontal, CameraUIControlMetrics.topBarContentHorizontalPadding)
-                .background(.black.opacity(0.42), in: Capsule())
-                .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                .background(BokkiColors.backdrop.color, in: Capsule())
+                .overlay(Capsule().stroke(BokkiColors.stroke.color, lineWidth: BokkiStroke.thin))
                 // FMTLEFT1101 (user): on notched iPhones the right band was too narrow and clipped the
                 // format, so the save format is its own capsule on the left of the notch/Island.
                 // FMTTAP1101 (user: "PNG / MOV·MP4 only switch the first time"): placed 46 pt up by layout
@@ -117,8 +117,8 @@ extension CameraControlsView {
         }
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 4)
-        .background(.black.opacity(0.42), in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+        .background(BokkiColors.backdrop.color, in: Capsule())
+        .overlay(Capsule().stroke(BokkiColors.stroke.color, lineWidth: BokkiStroke.thin))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shotguide.camera.trailingStatusGroup")
     }
@@ -161,8 +161,8 @@ extension CameraControlsView {
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(.black.opacity(0.42), in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+        .background(BokkiColors.backdrop.color, in: Capsule())
+        .overlay(Capsule().stroke(BokkiColors.stroke.color, lineWidth: BokkiStroke.thin))
         .padding(.horizontal, CameraUIControlMetrics.topBarOuterMargin)
         .padding(.bottom, 8)
         .accessibilityElement(children: .contain)
@@ -196,8 +196,8 @@ extension CameraControlsView {
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(.black.opacity(0.42), in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+        .background(BokkiColors.backdrop.color, in: Capsule())
+        .overlay(Capsule().stroke(BokkiColors.stroke.color, lineWidth: BokkiStroke.thin))
         .padding(.horizontal, CameraUIControlMetrics.topBarOuterMargin)
         .padding(.bottom, 8)
         .accessibilityElement(children: .contain)
@@ -336,8 +336,8 @@ extension CameraControlsView {
         if mode.requiresVideoRecording || mode.isPhotoMode {
             topFormatTrailingControl(labelHeight: labelHeight)
                 .padding(.horizontal, CameraUIControlMetrics.trailingStatusHorizontalPadding)
-                .background(.black.opacity(0.42), in: Capsule())
-                .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                .background(BokkiColors.backdrop.color, in: Capsule())
+                .overlay(Capsule().stroke(BokkiColors.stroke.color, lineWidth: BokkiStroke.thin))
                 .fixedSize()
         }
     }
@@ -862,7 +862,7 @@ extension CameraControlsView {
         .frame(height: maxHeight)
         // UIPOL1016A: scrolled rows must follow the rounded panel edge and fade out at the
         // bottom instead of leaving a cut-off sliver of the next row on the glass border.
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: BokkiRadius.xxl, style: .continuous))
         .mask {
             VStack(spacing: 0) {
                 Rectangle()
@@ -871,10 +871,10 @@ extension CameraControlsView {
             }
         }
         // UIPOL1016A: iOS 26 glass instead of a flat material; frame/radius unchanged.
-        .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: BokkiRadius.xxl, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: BokkiRadius.xxl, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
+            RoundedRectangle(cornerRadius: BokkiRadius.xxl, style: .continuous)
                 .strokeBorder(
                     LinearGradient(colors: [.white.opacity(0.26), .white.opacity(0.05)],
                                    startPoint: .top, endPoint: .bottom),

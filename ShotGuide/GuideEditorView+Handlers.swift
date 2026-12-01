@@ -411,7 +411,7 @@ extension GuideEditorView {
             .foregroundStyle(.white)
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(.black.opacity(0.72), in: Capsule())
+            .background(BokkiColors.backdropStrong.color, in: Capsule())
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .allowsHitTesting(false)
             .accessibilityIdentifier("shotguide.camera.crop.pending")
