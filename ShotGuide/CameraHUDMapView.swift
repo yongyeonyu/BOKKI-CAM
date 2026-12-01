@@ -449,7 +449,7 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
                 identifier: "shotguide-route-casing",
                 source: source,
                 color: UIColor(cgColor: BokkiPalette.ink950.cgColor),
-                width: 11,
+                width: 15,
                 opacity: 0.94
             )
             style.addLayer(casing)
@@ -537,7 +537,7 @@ private struct RacingHUDRadar: View {
             context.stroke(
                 path,
                 with: .color(.black.opacity(0.95)),
-                style: StrokeStyle(lineWidth: 10, lineCap: .round, lineJoin: .round)
+                style: StrokeStyle(lineWidth: 14, lineCap: .round, lineJoin: .round)
             )
             context.stroke(
                 path,

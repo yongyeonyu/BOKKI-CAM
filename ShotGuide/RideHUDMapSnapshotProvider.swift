@@ -814,7 +814,7 @@ struct RideHUDMapSnapshotProvider {
         context.saveGState()
         context.setLineCap(.round)
         context.setLineJoin(.round)
-        context.setLineWidth(11 * widthScale)
+        context.setLineWidth(15 * widthScale)
         context.setStrokeColor(BokkiPalette.ink950.cgColor(opacity: 0.94))
         context.addPath(path)
         context.strokePath()
