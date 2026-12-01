@@ -24,6 +24,19 @@ final class CameraLUTRenderTests: XCTestCase {
         XCTAssertEqual(first.rgbaFloatData.count, 8 * 4 * MemoryLayout<Float>.size)
     }
 
+    /// ENGFILTER1202: the bytes `prepare` writes directly are the ones the old per-value list made, for a 17³ cube with
+    /// values above 1 and below 0.
+    func testPreparedBytesAreTheValuesInRGBAOrderWithAlphaOne() throws {
+        var values: [LUTRGBFloat] = []
+        for index in 0..<(17 * 17 * 17) {
+            let x = Float(index)
+            values.append(try LUTRGBFloat(red: sin(x) * 1.3, green: cos(x * 0.7), blue: x / 4913 - 0.2))
+        }
+        let expected: [Float] = values.flatMap { [$0.red, $0.green, $0.blue, 1] }
+        XCTAssertEqual(CameraLUTRenderer.rgbaFloatData(values), expected.withUnsafeBytes { Data($0) })
+        XCTAssertEqual(CameraLUTRenderer.rgbaFloatData([]), Data())
+    }
+
     func testIntensityZeroHalfAndFullUseOneRendererContract() throws {
         let renderer = CameraLUTRenderer()
         let lut = try swapRedBlueLUT()
