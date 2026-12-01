@@ -800,6 +800,20 @@ extension CameraCaptureService {
             "flash_mode": String(photoSettings.flashMode.rawValue),
             "thermal_state": String(ProcessInfo.processInfo.thermalState.rawValue)
         ]
+        // PHOTO48FIRST1126: a first 24 MP shot sometimes resolves at 4032 wide. These tell whether the
+        // request, the output ceiling or a prepare still in flight is the lower value.
+        func size(_ d: CMVideoDimensions) -> String { "\(d.width)x\(d.height)" }
+        captureTelemetry["requested_dimensions"] = size(photoSettings.maxPhotoDimensions)
+        captureTelemetry["output_max_dimensions"] = size(photoOutput.maxPhotoDimensions)
+        captureTelemetry["prepared_dimensions"] = photoOutput.preparedPhotoSettingsArray
+            .map { size($0.maxPhotoDimensions) }.joined(separator: ",")
+        let prepareClock = Self.photoPrepareClock.withLock { $0 }
+        if prepareClock.started > 0 {
+            captureTelemetry["ms_since_prepare_started"] = String(format: "%.0f", (nativeCaptureStarted - prepareClock.started) * 1_000)
+            captureTelemetry["ms_since_prepare_finished"] = prepareClock.finished.map {
+                String(format: "%.0f", (nativeCaptureStarted - $0) * 1_000)
+            } ?? "pending"
+        }
         if let device = currentVideoInput?.device {
             captureTelemetry["iso"] = String(format: "%.0f", device.iso)
             captureTelemetry["exposure_seconds"] = String(format: "%.5f", CMTimeGetSeconds(device.exposureDuration))

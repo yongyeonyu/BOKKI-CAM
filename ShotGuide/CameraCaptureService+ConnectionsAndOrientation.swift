@@ -875,6 +875,11 @@ extension CameraCaptureService {
         return photoSettings
     }
 
+    /// PHOTO48FIRST1126: when the newest still-pipeline prepare began and whether its callback has
+    /// come back, read by the capture telemetry to judge a first shot delivered below the request.
+    static let photoPrepareClock = OSAllocatedUnfairLock<(started: TimeInterval, finished: TimeInterval?)>(
+        initialState: (0, nil))
+
     /// PREPPH1106 (idea C7): reserve the still pipeline before the first shutter, as Multi Photo already
     /// does. The first of ten Horizon photos on iPhone 11 Pro took 1.33 s to save, the next 0.82 and 0.77 s.
     func prepareStillPhotoSettings(for settings: ShotGuideCaptureSettings) {
@@ -892,8 +897,12 @@ extension CameraCaptureService {
         // warm-up, so a refusal is logged and the first shot simply pays the setup cost.
         let output = photoOutput
         var caught: NSError?
+        Self.photoPrepareClock.withLock { $0 = (started, nil) }
         let ok = SGRunCatchingObjCException({
             output.setPreparedPhotoSettingsArray([prepared]) { done, error in
+                Self.photoPrepareClock.withLock { clock in
+                    if clock.started == started { clock.finished = ProcessInfo.processInfo.systemUptime }
+                }
                 CameraDiagnostics.shared.record("photo_settings_prepared", fields: [
                     "mode": mode, "codec": codec, "prepared": String(done),
                     "elapsed_ms": String(format: "%.1f", (ProcessInfo.processInfo.systemUptime - started) * 1000),
