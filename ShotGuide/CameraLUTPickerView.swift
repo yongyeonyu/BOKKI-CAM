@@ -60,10 +60,10 @@ struct CameraLUTPickerView: View {
                                 Image(systemName: "camera.aperture")
                                     .font(.system(size: 30, weight: .medium))
                                     .frame(width: 112, height: 72)
-                                    .background(.black, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .background(.black, in: Rectangle())
                                     .overlay {
                                         if sensorRAWSelected {
-                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            Rectangle()
                                                 .stroke(.yellow, lineWidth: 3)
                                         }
                                     }
@@ -85,7 +85,7 @@ struct CameraLUTPickerView: View {
                                 }
                             }
                             .padding(10)
-                            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+                            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: BokkiRadius.sm, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .disabled(!sensorRAWAvailable || isRecording)
@@ -109,10 +109,10 @@ struct CameraLUTPickerView: View {
                                         revision: Self.tunable(item) ? recipeRevision : 0
                                     )
                                         .frame(width: 112, height: 72)
-                                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                        .clipShape(Rectangle())
                                         .overlay {
                                             if !sensorRAWSelected && selectedIdentifier == item.id {
-                                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                Rectangle()
                                                     .stroke(.yellow, lineWidth: 3)
                                             }
                                         }
@@ -196,7 +196,7 @@ struct CameraLUTPickerView: View {
                                     }
                                 }
                                 .padding(10)
-                                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+                                .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: BokkiRadius.sm, style: .continuous))
                             }
                             .buttonStyle(.plain)
                             .disabled(isRecording || !isUsable(item.id))
@@ -342,7 +342,7 @@ struct CameraLUTPickerView: View {
                     .font(.system(size: 30, weight: .medium))
                     .foregroundStyle(entry.mode == .off && !entry.cinemaOn ? Color.secondary : Color.yellow)
                     .frame(width: 112, height: 72)
-                    .background(.black, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(.black, in: Rectangle())
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(cameraUIString("camera.light.title"))
@@ -368,7 +368,7 @@ struct CameraLUTPickerView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(10)
-            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: BokkiRadius.sm, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

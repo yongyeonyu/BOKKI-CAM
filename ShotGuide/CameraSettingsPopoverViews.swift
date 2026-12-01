@@ -261,7 +261,7 @@ struct CameraTopPopoverChoice: View {
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .background(
             selected ? Color.white.opacity(0.10) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            in: RoundedRectangle(cornerRadius: BokkiRadius.sm, style: .continuous)
         )
         .contentShape(Rectangle())
         .accessibilityAddTraits(selected ? .isSelected : [])

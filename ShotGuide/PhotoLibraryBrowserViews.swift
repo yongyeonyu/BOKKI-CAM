@@ -1,3 +1,4 @@
+import CameraUI
 import Photos
 import SwiftUI
 
@@ -27,7 +28,7 @@ struct PhotoLibraryThumbnail: View {
                     }
                 }
                 .font(.caption2.weight(.semibold)).foregroundStyle(.white)
-                .padding(4).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 3))
+                .padding(4).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: BokkiRadius.xs))
                 .padding(3)
             }
         }
@@ -65,9 +66,9 @@ struct PhotoLibraryFilmstrip: View {
                     ForEach(assets) { asset in
                         Button { select(asset) } label: {
                             PhotoLibraryThumbnail(asset: asset, side: 46)
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                .clipShape(Rectangle())
                                 .overlay {
-                                    RoundedRectangle(cornerRadius: 4)
+                                    Rectangle()
                                         .stroke(asset.id == selectedID ? .white : .clear, lineWidth: 2)
                                 }
                                 .opacity(asset.id == selectedID ? 1 : 0.65)
