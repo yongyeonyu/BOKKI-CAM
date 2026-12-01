@@ -110,13 +110,48 @@ public struct CameraLensFlare: Equatable, Sendable, Codable {
     }
     """)
 
+    /// ENGFILTER1202: what the flare reads from the picture: where its light is (0…1, origin top left) and that light's
+    /// colour and brightness (above 1 kept). Reading it waits for the GPU twice (the brightest spot, then its colour), most
+    /// of a flare's cost; it depends only on the picture and `center`, not on the other settings, so a caller drawing the
+    /// same picture again while a flare slider moves can read it once (`light(in:canvas:)`) and pass it to
+    /// `apply(to:canvas:light:)`, which then draws exactly what `apply(to:canvas:)` draws.
+    public struct Light: Equatable, Sendable {
+        public var center: CGPoint
+        public var red: Double
+        public var green: Double
+        public var blue: Double
+
+        public init(center: CGPoint, red: Double, green: Double, blue: Double) {
+            self.center = center
+            self.red = red
+            self.green = green
+            self.blue = blue
+        }
+    }
+
+    /// The light this flare takes from the picture: at `center`, or at the brightest spot when `center` is nil. nil when
+    /// there is none (no bright spot, or an unbounded canvas).
+    public func light(in image: CIImage, canvas: CGRect) -> Light? {
+        guard !canvas.isInfinite, !canvas.isNull, canvas.width > 1, canvas.height > 1,
+              let origin = normalized.center ?? Self.brightestPoint(in: image, canvas: canvas) else { return nil }
+        let colour = CameraLightPlacement.lightColor(in: image, canvas: canvas, at: origin)
+        return Light(center: origin, red: colour.r, green: colour.g, blue: colour.b)
+    }
+
     /// The picture with its flare. `canvas` is the picture's frame; an unbounded one returns the picture as it is.
     public func apply(to image: CIImage, canvas: CGRect) -> CIImage {
-        guard !isEmpty, let ghostKernel = Self.ghostKernel, let haloKernel = Self.haloKernel,
+        guard !isEmpty, Self.ghostKernel != nil, Self.haloKernel != nil else { return image }
+        return apply(to: image, canvas: canvas, light: light(in: image, canvas: canvas))
+    }
+
+    /// The picture with its flare from a light read before (`light(in:canvas:)` of this picture); nil draws nothing.
+    public func apply(to image: CIImage, canvas: CGRect, light measured: Light?) -> CIImage {
+        guard !isEmpty, let measured, let ghostKernel = Self.ghostKernel, let haloKernel = Self.haloKernel,
               let work = CameraLightWorkspace(image, canvas: canvas) else { return image }
         let value = normalized
-        guard let origin = value.center ?? Self.brightestPoint(in: image, canvas: canvas) else { return image }
-        let light = CameraLightPlacement.lightColor(in: image, canvas: canvas, at: origin)
+        let origin = measured.center
+        func clean(_ v: Double) -> Double { v.isFinite ? max(v, 0) : 0 }
+        let light = (r: clean(measured.red), g: clean(measured.green), b: clean(measured.blue))
         let peak = max(light.r, light.g, light.b)
         // A weak light draws weak ghosts; below about half brightness, none. Above 1 (HDR) a little more.
         let ramp = min(max((peak - 0.5) / 0.5, 0), 1)

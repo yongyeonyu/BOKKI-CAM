@@ -100,10 +100,12 @@ public struct CameraBokeh: Equatable, Sendable, Codable {
       for (int i = 0; i < 256; i++) {
         float fi = float(i) + 1.0;
         vec2 p = fract(vec2(0.5 + fi * 0.7548776662, 0.5 + fi * 0.5698402910)) * 2.0 - 1.0;
-        float inside = bokkiInside(p, shape);
-        float w = inside * (1.0 + 0.6 * smoothstep(0.75, 1.0, length(p)));
-        sum += sample(src, samplerTransform(src, d + p * radius)).rgb * w;
-        norm += w;
+        // A tap outside the shape weighs nothing: it is not read (ENGFILTER1202). The test depends on i alone.
+        if (bokkiInside(p, shape) > 0.5) {
+          float w = 1.0 + 0.6 * smoothstep(0.75, 1.0, length(p));
+          sum += sample(src, samplerTransform(src, d + p * radius)).rgb * w;
+          norm += w;
+        }
       }
       return vec4(sum * (gain / max(norm, 1.0)), 1.0);
     }
@@ -119,14 +121,45 @@ public struct CameraBokeh: Equatable, Sendable, Codable {
       for (int i = 0; i < 256; i++) {
         float fi = float(i) + 1.0;
         vec2 p = fract(vec2(0.5 + fi * 0.7548776662, 0.5 + fi * 0.5698402910)) * 2.0 - 1.0;
-        float inside = bokkiInside(p, shape);
-        vec3 s = sample(src, samplerTransform(src, d + p * radius)).rgb;
-        float m = max(s.r, max(s.g, s.b));
-        float w = inside * (1.0 + boost * smoothstep(0.7, 1.0, m));
-        sum += s * w;
-        norm += w;
+        if (bokkiInside(p, shape) > 0.5) {
+          vec3 s = sample(src, samplerTransform(src, d + p * radius)).rgb;
+          float m = max(s.r, max(s.g, s.b));
+          float w = 1.0 + boost * smoothstep(0.7, 1.0, m);
+          sum += s * w;
+          norm += w;
+        }
       }
       return vec4(sum / max(norm, 1.0), 1.0);
+    }
+    """)
+
+    // ENGFILTER1202: the blur's weights for a half-size copy. Each pixel carries its colour times its weight and the
+    // weight (both over 8, so alpha stays below 1); the copy averages them, and the half-size blur divides the sums, so
+    // a small lamp keeps the extra weight it has at full size instead of being averaged dim first.
+    private static let weightKernel = try? CIColorKernel(source: """
+    kernel vec4 bokkiBokehWeight(__sample s, float boost) {
+      float m = max(s.r, max(s.g, s.b));
+      float w = (1.0 + boost * smoothstep(0.7, 1.0, m)) / 8.0;
+      return vec4(s.rgb * w, w);
+    }
+    """)
+
+    private static let weightedBlurKernel = try? CIKernel(source: shapeSource + """
+
+    kernel vec4 bokkiBokehBlurWeighted(sampler src, float radius, float shape) {
+      vec2 d = destCoord();
+      vec3 sum = vec3(0.0);
+      float norm = 0.0;
+      for (int i = 0; i < 256; i++) {
+        float fi = float(i) + 1.0;
+        vec2 p = fract(vec2(0.5 + fi * 0.7548776662, 0.5 + fi * 0.5698402910)) * 2.0 - 1.0;
+        if (bokkiInside(p, shape) > 0.5) {
+          vec4 t = sample(src, samplerTransform(src, d + p * radius));
+          sum += t.rgb;
+          norm += t.a;
+        }
+      }
+      return vec4(sum / max(norm, 0.000001), 1.0);
     }
     """)
 
@@ -145,6 +178,31 @@ public struct CameraBokeh: Equatable, Sendable, Codable {
     /// The picture with its bokeh. `keep` is white where the picture stays sharp and black where it may be blurred,
     /// grey in between; it may have any size and is stretched over `canvas`. Without it `backgroundBlur` is ignored.
     public func apply(to image: CIImage, canvas: CGRect, keep mask: CIImage?) -> CIImage {
+        render(image, canvas: canvas, keep: mask, halving: true)
+    }
+
+    /// ENGFILTER1202 (BOKKI Filter: a slider step of bokeh cost about 30 ms in the simulator): the two 256-tap kernels
+    /// cost by the pixels they write. A spread at least this many working pixels wide is drawn on a copy at half the
+    /// size (a quarter of the pixels) and stretched back; at that width a ball or the blur has no detail a full-size
+    /// copy would keep (`CameraBokehTests` compares the two).
+    static let halfSizeRadius = 24.0
+
+    /// `kernel` (source, radius, then `rest`) over `frame`; at half size when `halving` and `radius` is wide enough.
+    private static func spread(_ kernel: CIKernel, source: CIImage, frame: CGRect, radius: Double, rest: [Any], halving: Bool) -> CIImage? {
+        guard halving, radius >= halfSizeRadius else {
+            return kernel.apply(extent: frame, roiCallback: { _, rect in rect.insetBy(dx: -radius - 1, dy: -radius - 1) },
+                                arguments: [source, radius] + rest)
+        }
+        // Half of a pixel centre falls between four source pixels: the copy is their average.
+        let small = source.transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+        let half = radius / 2
+        let extent = CGRect(x: 0, y: 0, width: (frame.width / 2).rounded(.up), height: (frame.height / 2).rounded(.up))
+        return kernel.apply(extent: extent, roiCallback: { _, rect in rect.insetBy(dx: -half - 2, dy: -half - 2) },
+                            arguments: [small, half] + rest)?
+            .clampedToExtent().transformed(by: CGAffineTransform(scaleX: 2, y: 2)).cropped(to: frame)
+    }
+
+    func render(_ image: CIImage, canvas: CGRect, keep mask: CIImage?, halving: Bool) -> CIImage {
         let value = normalized
         let blurring = mask != nil && value.backgroundBlur > 0.001
         let balls = value.size > 0.0005 && value.intensity > 0.001
@@ -154,8 +212,16 @@ public struct CameraBokeh: Equatable, Sendable, Codable {
         if blurring, let mask, !mask.extent.isInfinite, !mask.extent.isNull, mask.extent.width >= 1, mask.extent.height >= 1 {
             let radius = max(1, value.backgroundBlur * 0.05 * work.short)
             let source = work.picture.clampedToExtent()
-            if let blurred = blurKernel.apply(extent: work.frame, roiCallback: { _, rect in rect.insetBy(dx: -radius - 1, dy: -radius - 1) },
-                                              arguments: [source, radius, value.shape.index, 6.0]) {
+            let blurred: CIImage?
+            if halving, radius >= Self.halfSizeRadius, let weightKernel = Self.weightKernel, let weightedBlurKernel = Self.weightedBlurKernel,
+               let weighted = weightKernel.apply(extent: .infinite, arguments: [source, 6.0]) {
+                blurred = Self.spread(weightedBlurKernel, source: weighted, frame: work.frame, radius: radius,
+                                      rest: [value.shape.index], halving: true)
+            } else {
+                blurred = Self.spread(blurKernel, source: source, frame: work.frame, radius: radius,
+                                      rest: [value.shape.index, 6.0], halving: false)
+            }
+            if let blurred {
                 let stretched = mask.cropped(to: mask.extent)
                     .transformed(by: CGAffineTransform(translationX: -mask.extent.minX, y: -mask.extent.minY)
                         .concatenating(CGAffineTransform(scaleX: canvas.width / mask.extent.width, y: canvas.height / mask.extent.height))
@@ -176,9 +242,8 @@ public struct CameraBokeh: Equatable, Sendable, Codable {
                 let thickness = max(1, work.short * 0.012)
                 // A ball is as bright as a point of 1.2 % of the short side spread over its area, tone-compressed.
                 let gain = value.intensity * Double.pi * ballRadius * ballRadius / (thickness * thickness) * 0.6
-                if let drawn = ballKernel.apply(extent: work.frame, roiCallback: { _, rect in rect.insetBy(dx: -ballRadius - 1, dy: -ballRadius - 1) },
-                                                arguments: [soft.composited(over: work.black(work.frame.insetBy(dx: -4096, dy: -4096))),
-                                                            ballRadius, value.shape.index, min(gain, 40)]),
+                if let drawn = Self.spread(ballKernel, source: soft.composited(over: work.black(work.frame.insetBy(dx: -4096, dy: -4096))),
+                                           frame: work.frame, radius: ballRadius, rest: [value.shape.index, min(gain, 40)], halving: halving),
                    let toned = CameraLightKernels.soften?.apply(extent: work.frame, arguments: [drawn]) {
                     result = CameraLightKernels.over(canvas, base: result, light: work.toCanvas(toned), gain: 1)
                 }
