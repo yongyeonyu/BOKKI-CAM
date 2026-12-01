@@ -15,7 +15,7 @@
 - CHARTLINK1130(11/30, BOKKI Chart 연동): 규격 문서 `33da5ad`(CALIB1102 LUT별 검증·준비 단계, CALIB1101 재촬영 기준 6 %·노출 변경 시 중단) main에 push. QR 토큰을 초대에 실어 보내기·버전 확인 순서·초대 실패 재시도·새 QR 안내는 PR #4로 main에 병합됨(`378a337`). 12/1 호스트 CameraQualityKit 171개 실패 0(`CameraCalibrationTests` 포함), 실기기(iPhone+Chart iPad) 미확인. BOKKI Chart 쪽은 Chart main에 반영(`a99a2da`까지, Mac 빌드 미확인).
 - 판매(RELPAID1128, `ceea514`): 유료 다운로드 US$4.99, 체험·인앱 구입·구매 화면 없음. ASC 가격·175개 지역·18개 언어 문구·앱 개인정보 답변 게시.
 - 심사: 1.0.3 **빌드 156** 11/29 13:33 KST 제출(submission `240773d6-ba1e-44f4-a9a7-e0a2a5345681`, 버전 `1b13ffbd-7e29-4a09-a338-6057e63c680b`), 마지막 확인 12/1 23:00 KST `WAITING_FOR_REVIEW`, 승인되면 자동 출시. 확인 명령은 `docs/testflight-automation.md` "심사 제출".
-- TestFlight 최신 **빌드 157**(`b41d67b`, MIC1129 포함, build id `8dc9aed7-4465-4404-a2da-3dd2c7ef9fe2`, `VALID`, 내부 그룹 포함, 영수증 `build/testflight/20261129T155828Z/verification.json`). 설치본 기기 확인 안 함. 심사 연결은 156 그대로. 그 뒤 main에 들어간 LUTSOKCHO1130(`4054489`)·SPEED11130(`bab3e79`)은 TestFlight에 없음. 두 iPhone에는 빌드 157 Debug 설치.
+- TestFlight 최신 **빌드 158**(`8e2d073`, 12/2, LUTSOKCHO1130·SPEED11130·REMAIN1201·DESIGNDJI1130 포함, build id `54eeb000-35cf-46a4-b87d-9fb7f56a50d5`, `VALID`, BOKKI CAM Internal 포함, 영수증 `build/validation/TF158/verification.json`). 설치본 기기 확인 안 함, 테스터 화면 노출 미확인. 심사 연결은 156 그대로.
 - 단위 테스트(`Scripts/run_device_unit_tests.sh <UDID>`, 폰을 쓰는 중이면 카메라 테스트가 실패): 11/30 SPEED11130 [11] 988개 944 통과·42 건너뜀·2 실패(`MultiCamRotationTests` 7절 첫 녹화 실패, `RideHUDLayoutTests` 지도 축척 간헐; 둘 다 바뀐 코드 밖, 재실행 안 함; `build/validation/SPEED11130/`). 11/29 MIC1129 [18] 982개 건너뜀 36·실패 0(`MIC1129/applied/unit18b`). 12/1 REVIEW1130 [11] 992개 949 통과·42 건너뜀·1 실패(`MultiCamRotationTests`, 7절), [18] origin/main `1b94e04` 992개 955 통과·37 건너뜀·실패 0(`build/validation/REVIEW1130/unit11.log`·`unit18.log`, LUTSOKCHO1130 포함).
 - 12/2 DESIGN1202 [18] main `d40fcef`(DESIGNDJI1130 포함) 992개 956 통과·36 건너뜀·실패 0(`build/validation/DESIGN1202/unit18-full.log`).
 - 호스트 12/1 REMAIN1201(`build/validation/REMAIN1201/host-*.log`): CameraContracts 141/0+45, CameraQualityKit 171/0(건너뜀 5)+19, ShotGuideCameraKit 188 중 실패 1(`TimeLapseMovieFragmentsTests.testAUDIT1113AbandonedTimeLapsePlaysUpToItsLastFragment` 3.33 s < 3.53 s, 기기 프로브 3개와 동시 실행 중, 단독 3회 재실행 2 통과·1 실패(11 s 걸린 회차), 3-9). ShotGuideCameraKit 호스트 빌드는 인덱스 저장을 켜면 37 GB를 써서 `--disable-index-store`로 7 GB.
@@ -32,7 +32,7 @@
 ```text
 BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 저장소 /Users/u_mo_c/Documents/BOKKI Cam, main) 작업을 이어 간다. 한국어로 답한다. AGENTS.md → 루트 test.md 순서로 읽고, 주제 문서는 docs/README.md 표에서 고른다. temp.md는 요청 ID 목록일 뿐 남은 일은 모두 test.md에 있다.
 
-현재 상태(2026-12-01): main = origin/main(git log -1로 확인). LUTSOKCHO1130 리뷰 수정은 커밋됨. CHARTLINK1130 규격 문서(`33da5ad`)는 main에, Chart 연동 코드 수정은 PR #4로 병합(`378a337`, 실기기 미확인, 2-1 A14). 1.0.3 빌드 156 심사 제출(11/29), 12/1 23:00 KST까지 WAITING_FOR_REVIEW, 승인되면 자동 출시. TestFlight 최신 157(MIC1129 포함). LUTSOKCHO1130(Sokcho 두 표 룩)·SPEED11130은 TestFlight에 없다.
+현재 상태(2026-12-01): main = origin/main(git log -1로 확인). LUTSOKCHO1130 리뷰 수정은 커밋됨. CHARTLINK1130 규격 문서(`33da5ad`)는 main에, Chart 연동 코드 수정은 PR #4로 병합(`378a337`, 실기기 미확인, 2-1 A14). 1.0.3 빌드 156 심사 제출(11/29), 12/1 23:00 KST까지 WAITING_FOR_REVIEW, 승인되면 자동 출시. TestFlight 최신 158(`8e2d073`, 12/2): LUTSOKCHO1130·SPEED11130·DESIGNDJI1130 포함, 설치본 기기 확인 안 함.
 마지막 테스트: [11] 11/30 SPEED11130 988개 944 통과·42 건너뜀·2 실패(7절 Multi Camera 첫 녹화, RideHUD 지도 간헐). [11] 12/1 REVIEW1130 992개 1 실패(7절 Multi Camera 첫 녹화). [18] 12/2 `d40fcef` 992개 실패 0. 호스트 CameraLUTKit 12/1 310개 실패 0(건너뜀 23). ShotGuideCameraKit 패키지 테스트는 REVIEW1130 뒤 미실행.
 
 우선순위(test.md 2-1 표):
