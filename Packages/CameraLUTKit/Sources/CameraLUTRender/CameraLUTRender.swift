@@ -128,14 +128,11 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         }
         cacheLock.unlock()
 
-        let floats: [Float] = lut.values.flatMap { (value: LUTRGBFloat) -> [Float] in
-            [value.red, value.green, value.blue, 1]
-        }
         let prepared = CameraPreparedLUTCube(
             identifier: lut.descriptor.identifier,
             dimension: lut.descriptor.size,
             fingerprint: fingerprint,
-            rgbaFloatData: floats.withUnsafeBytes { Data($0) }
+            rgbaFloatData: Self.rgbaFloatData(lut.values)
         )
         cacheLock.lock()
         preparedCubes[fingerprint] = prepared
@@ -559,6 +556,25 @@ public final class CameraLUTRenderer: @unchecked Sendable {
             throw CameraLUTRenderError.outputUnavailable
         }
         return output as Data
+    }
+
+    /// ENGFILTER1202: the cube's values as RGBA floats (alpha 1), written straight into the bytes Core Image takes. The
+    /// old `flatMap` made a four-element array per value and then copied the whole list again: ~6 ms of the ~8 ms a cold
+    /// 65³ `prepare` took on a Mac.
+    static func rgbaFloatData(_ values: [LUTRGBFloat]) -> Data {
+        var data = Data(count: values.count * 4 * MemoryLayout<Float>.stride)
+        data.withUnsafeMutableBytes { raw in
+            let out = raw.bindMemory(to: Float.self)
+            values.withUnsafeBufferPointer { values in
+                for (index, value) in values.enumerated() {
+                    out[index * 4] = value.red
+                    out[index * 4 + 1] = value.green
+                    out[index * 4 + 2] = value.blue
+                    out[index * 4 + 3] = 1
+                }
+            }
+        }
+        return data
     }
 
     /// PERF1117: the cache key of a cube. It used to feed every byte of every value through FNV-1a (24 bytes per

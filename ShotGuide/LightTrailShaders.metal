@@ -99,12 +99,17 @@ fragment float4 lightTrailFragmentPass(
 }
 
 // The compressed trail, then its colour moved towards the paint by the tint with the brightness (the brightest channel)
-// kept: the same formula as the photo's bokkiStreakLayTint. With no tint it is the plain trail, as before.
+// kept: the photo's bokkiStreakLayTint. With no tint it is the plain trail, as before.
+// ENGFILTER1202: the photo mixes in linear light (Core Image's working space) and this frame holds gamma-encoded values,
+// so a part tint came out bluer here and a hue between two primaries darker in its weaker channel. The mix is now made
+// on the trail brought to linear light (gamma 2.2) and taken back; PhotoLightEffectTests compares the two paths.
 static float3 lightTrailShaded(float3 light, constant LightTrailUniforms& u) {
     float m = max(light.r, max(light.g, light.b));
     float3 plain = light / (1.0 + m);
     if (u.paint.w > 0.0001) {
-        plain = mix(plain, u.paint.rgb * (m / (1.0 + m)), u.paint.w);
+        float3 linear = pow(plain, float3(2.2));
+        float k = max(linear.r, max(linear.g, linear.b));
+        plain = pow(mix(linear, u.paint.rgb * k, u.paint.w), float3(1.0 / 2.2));
     }
     return plain * u.peak;
 }

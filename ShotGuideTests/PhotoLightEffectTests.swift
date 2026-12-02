@@ -307,6 +307,47 @@ final class PhotoLightEffectTests: XCTestCase {
         XCTAssertGreaterThan(try luminance(blue, at: lamp), 0.8, "the lamp itself stays")
     }
 
+    /// ENGFILTER1202 (BOKKI Filter asked whether video draws Trails' Colour and Hue): the same Trails setting drawn by the
+    /// photo path (`CameraLightStreak.apply`, Core Image) and by the video path (`LiveLightTrailRenderer`, Metal) gives a
+    /// trail of the same colour. The two build on different working sizes, so brightness is not compared, only the
+    /// colour's direction (each channel over the brightest) a little way along the trail.
+    func testVideoTrailColourMatchesThePhotoTrailForTintAndHue() throws {
+        let size = CGSize(width: 1920, height: 1080)
+        let canvas = CGRect(origin: .zero, size: size)
+        let lamp = CGPoint(x: 600, y: 540)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.itur_709))
+        // A warm lamp, so the untinted trail and every painted one are plainly different colours.
+        let scene = CIImage(color: CIColor(red: 1, green: 0.8, blue: 0.4))
+            .cropped(to: CGRect(x: lamp.x - 8, y: lamp.y - 8, width: 16, height: 16))
+            .composited(over: CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: canvas))
+        let input = try makeVideoBuffer(size)
+        CameraGPUResources.context(.realtime).render(scene, to: input, bounds: canvas, colorSpace: space)
+        let photoInput = CIImage(cvPixelBuffer: input)
+        let spot = CGPoint(x: lamp.x + 120, y: lamp.y)
+        func direction(_ c: (Double, Double, Double)) -> [Double] {
+            let top = max(c.0, c.1, c.2, 1e-6)
+            return [c.0 / top, c.1 / top, c.2 / top]
+        }
+        // Hue 0 is blue, 1/3 red, 2/3 green, 0.1 violet (0.6, 0, 1), 0.5 yellow (1, 1, 0) (`CameraLightTrailPlan.tintColor`);
+        // tint 0 keeps the lamp's own colour, a part tint mixes the two.
+        for (tint, hue) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0 / 3), (1.0, 2.0 / 3), (1.0, 0.1), (0.6, 0.0), (0.5, 0.5), (0.3, 0.1)] {
+            let streak = CameraLightStreak(angleDegrees: 0, length: 0.5, intensity: 1, tint: tint, hue: hue)
+            let photo = try rgb(streak.apply(to: photoInput, canvas: canvas), at: spot)
+            let renderer = try XCTUnwrap(LiveLightTrailRenderer(effect: .glow(streak), displayRotationDegrees: 0))
+            let output = try makeVideoBuffer(size)
+            XCTAssertTrue(renderer.render(source: input, destination: output))
+            let video = try rgb(CIImage(cvPixelBuffer: output), at: spot)
+            XCTAssertGreaterThan(max(photo.0, photo.1, photo.2), 0.02, "photo trail reaches the spot (tint \(tint), hue \(hue))")
+            XCTAssertGreaterThan(max(video.0, video.1, video.2), 0.02, "video trail reaches the spot (tint \(tint), hue \(hue))")
+            let a = direction(photo), b = direction(video)
+            print("ENGFILTER1202 trail tint \(tint) hue \(hue): photo \(a) video \(b)")
+            for channel in 0..<3 {
+                XCTAssertEqual(a[channel], b[channel], accuracy: 0.1,
+                               "channel \(channel) at tint \(tint), hue \(hue): photo \(photo), video \(video)")
+            }
+        }
+    }
+
     /// Time the video renderer takes per frame, printed for the device it runs on.
     func testVideoRendererCostIsReported() throws {
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.itur_709))

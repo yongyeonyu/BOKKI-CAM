@@ -63,6 +63,36 @@ final class CameraLUTEngineBenchmarkTests: XCTestCase {
             let fresh = CameraLUTRenderer()
             for cube in cubes { _ = try fresh.prepare(cube) }
         })
+        // ENGFILTER1202: a large imported cube (65³, the biggest size BOKKI Filter takes from a user's file).
+        for size in [33, 65] {
+            var values: [LUTRGBFloat] = []
+            values.reserveCapacity(size * size * size)
+            let top = Float(size - 1)
+            for b in 0..<size { for g in 0..<size { for r in 0..<size {
+                values.append(try LUTRGBFloat(red: Float(r) / top, green: Float(g) / top * 0.98, blue: Float(b) / top))
+            } } }
+            let big = try CubeLUT(descriptor: LUTDescriptor(identifier: "bench\(size)", name: "bench", source: .userImported,
+                                                            dimension: .threeD, size: size),
+                                  title: nil, domainMinimum: try LUTRGB(red: 0, green: 0, blue: 0),
+                                  domainMaximum: try LUTRGB(red: 1, green: 1, blue: 1), values: values)
+            report("prepare_\(size)_cold", try median(9) { _ = try CameraLUTRenderer().prepare(big) })
+            let kept = CameraLUTRenderer()
+            _ = try kept.prepare(big)
+            report("prepare_\(size)_cached", try median(9) { _ = try kept.prepare(big) })
+            // The value-to-bytes step alone, the old per-value list against the direct fill, in turns.
+            var old: [Double] = [], new: [Double] = []
+            for _ in 0..<9 {
+                var began = ProcessInfo.processInfo.systemUptime
+                let floats: [Float] = values.flatMap { (value: LUTRGBFloat) -> [Float] in [value.red, value.green, value.blue, 1] }
+                sink &+= floats.withUnsafeBytes { Data($0) }.count
+                old.append((ProcessInfo.processInfo.systemUptime - began) * 1_000)
+                began = ProcessInfo.processInfo.systemUptime
+                sink &+= CameraLUTRenderer.rgbaFloatData(values).count
+                new.append((ProcessInfo.processInfo.systemUptime - began) * 1_000)
+            }
+            report("prepare_\(size)_bytes_old_flatmap", old.sorted()[4])
+            report("prepare_\(size)_bytes_direct", new.sorted()[4])
+        }
     }
 
     func testRender12MP() throws {

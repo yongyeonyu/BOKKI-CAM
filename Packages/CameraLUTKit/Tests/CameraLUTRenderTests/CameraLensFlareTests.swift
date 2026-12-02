@@ -80,4 +80,27 @@ final class CameraLensFlareTests: XCTestCase {
         XCTAssertLessThan(LightTest.meanDifference(LightTest.reduced(small, to: 270, 180), LightTest.reduced(large, to: 270, 180),
                                                    CGRect(x: 0, y: 0, width: 270, height: 180)), 0.02)
     }
+
+    /// ENGFILTER1202: the light read once and passed in draws exactly what reading it every time draws, for the found
+    /// light and a placed one, and for other settings of the same flare (a slider moving); a dark picture has no light.
+    func testLightReadOnceDrawsTheSameAsReadingItEveryTime() throws {
+        let source = LightTest.scene(width: 480, height: 320, dots: [(0.25, 0.3, 6), (0.7, 0.7, 3)])
+        for center in [nil, CGPoint(x: 0.7, y: 0.7)] as [CGPoint?] {
+            let first = CameraLensFlare(center: center, ghosts: 4, intensity: 0.5)
+            let light = try XCTUnwrap(first.light(in: source, canvas: canvas))
+            if center == nil { XCTAssertEqual(light.center, try XCTUnwrap(CameraLensFlare.brightestPoint(in: source, canvas: canvas))) }
+            XCTAssertEqual(light.red, 1, accuracy: 0.01)
+            for moved in [first, CameraLensFlare(center: center, ghosts: 7, spread: 1.3, shape: 1, halo: 0.9, tint: -0.6, intensity: 0.9),
+                          CameraLensFlare(center: center, ghosts: 0, halo: 0.5, tint: 0.8, intensity: 0.2)] {
+                let fresh = moved.apply(to: source, canvas: canvas)
+                let reused = moved.apply(to: source, canvas: canvas, light: light)
+                XCTAssertGreaterThan(LightTest.meanDifference(fresh, source, canvas), 0.0001, "\(moved) draws something")
+                XCTAssertEqual(LightTest.meanDifference(fresh, reused, canvas), 0, "\(moved)")
+            }
+        }
+        let dark = LightTest.scene(width: 480, height: 320, dots: [], background: 0.1)
+        XCTAssertNil(CameraLensFlare.default.light(in: dark, canvas: canvas))
+        XCTAssertEqual(LightTest.meanDifference(CameraLensFlare.default.apply(to: source, canvas: canvas, light: nil), source, canvas), 0)
+        XCTAssertNil(CameraLensFlare.default.light(in: source, canvas: .infinite))
+    }
 }
