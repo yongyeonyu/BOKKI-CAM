@@ -6165,11 +6165,14 @@ final class CameraProcessingTests: XCTestCase {
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         let duration = try await asset.load(.duration)
-        let cyanPixels = try await cyanPixelCount(inFirstFrameOf: asset)
+        let accentPixels = try await accentBluePixelCount(inFirstFrameOf: asset)
+        let sourceAccentPixels = try await accentBluePixelCount(inFirstFrameOf: AVURLAsset(url: sourceURL))
         XCTAssertEqual(videoTracks.count, 1)
         XCTAssertEqual(audioTracks.count, 0)
         XCTAssertEqual(duration.seconds, 0.1, accuracy: 0.04)
-        XCTAssertGreaterThan(cyanPixels, 12)
+        XCTAssertEqual(sourceAccentPixels, 0, "The gray source must not count as the HUD accent")
+        XCTAssertGreaterThan(accentPixels, 12)
+        print("rideHUDAccentPixels=\(accentPixels) source=\(sourceAccentPixels)")
     }
 
     func testDualAspectProcessorExportsRealRasterOrientations() async throws {
@@ -7650,7 +7653,9 @@ final class CameraProcessingTests: XCTestCase {
         return sqrt(energy / Float(samples.count))
     }
 
-    private func cyanPixelCount(inFirstFrameOf asset: AVAsset) async throws -> Int {
+    /// Counts pixels with the hue of the HUD accent `#3D9CFF` (blue over green over red).
+    /// Channel gaps are compared because compression and text edges darken the exact color.
+    private func accentBluePixelCount(inFirstFrameOf asset: AVAsset) async throws -> Int {
         let tracks = try await asset.loadTracks(withMediaType: .video)
         let track = try XCTUnwrap(tracks.first)
         let reader = try AVAssetReader(asset: asset)
@@ -7676,7 +7681,8 @@ final class CameraProcessingTests: XCTestCase {
             let row = base.advanced(by: y * bytesPerRow)
             for x in 0..<width {
                 let pixel = row.advanced(by: x * 4)
-                if pixel[0] > 150, pixel[1] > 150, pixel[2] < 120 {
+                let blue = Int(pixel[0]), green = Int(pixel[1]), red = Int(pixel[2])
+                if blue > 150, blue - green > 30, green - red > 20 {
                     count += 1
                 }
             }
