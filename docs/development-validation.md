@@ -134,7 +134,7 @@ python3 -I Scripts/devicectl_night_ip11.py <batch> [app-to-install]
 - 실시간 LUT 강제: `-camera.video.liveLUT YES|NO`
 - 사진: `-ShotGuideUITestLUTShots <id,…|all> [-ShotGuideUITestShutterBurst N]`
 - 녹화 뒤 첫 사진(PHOTO48FIRST1126): `-ShotGuideUITestLUTShots identity -ShotGuideUITestShotAfterTake <룩>` → 녹화 전·후 한 장씩, 로그 `photo_shutter_configuration`의 `rebuild`·`bakes`
-- 첫 사진 해상도 비교(PHOTO24FIRST1128): 장시간 사진 프로브에 `-ShotGuideUITestFirstShutterDelayMs N`(첫 셔터만 지연), `-ShotGuideUITestNoZeroShutterLag`(제로 셔터 랙·반응형 촬영 끔); 결과는 `photo_native_capture_telemetry`의 `resolved_width`·`capture_ms`
+- 첫 사진 해상도 비교(PHOTO24FIRST1128): 장시간 사진 프로브에 `-ShotGuideUITestFirstShutterDelayMs N`(첫 셔터만 지연), `-ShotGuideUITestNoZeroShutterLag`(제로 셔터 랙·반응형 촬영 끔); 결과는 `photo_native_capture_telemetry`의 `resolved_width`·`capture_ms`·`requested_dimensions`·`output_max_dimensions`·`prepared_dimensions`·`ms_since_prepare_started`·`ms_since_prepare_finished`(끝나지 않았으면 `pending`)
 - 모드 전환: `-ShotGuideUITestModeBenchmark`, `-ShotGuideUITestSessionChurn -ShotGuideUITestSessionChurnIterations N`
 - 레시피 속도: `-ShotGuideUITestRecipeBench` → `Documents/LUTRECIPE1102/bench.json`
 - 얼굴 처리 속도: 위 벤치의 `cube_face_glow` 행(`CameraLUTFaceGuard.softGlow`).
@@ -231,6 +231,11 @@ for p in ShotGuideCameraKit Packages/CameraContracts Packages/CameraLUTKit Packa
 ```bash
 Scripts/run_host_tests.sh
 ```
+
+- 디스크: ShotGuideCameraKit은 인덱스 저장을 켜면 약 37 GB, 끄면 약 7 GB를 쓴다. `--jobs 4 --disable-index-store --scratch-path /Volumes/BOKKICamWork/tmp/<요청ID>/swift-<n>`을 붙인다.
+- `--filter`는 테스트 메서드 이름으로 건다. 모듈 이름을 붙인 클래스 필터는 0개를 실행한 적이 있다. 실행 수를 꼭 본다.
+- 빛 효과 속도(ENGFILTER1202): `BOKKI_BENCH=1 swift test -c release -Xswiftc -enable-testing --package-path Packages/CameraLUTKit --filter CameraLightBenchmarkTests`.
+- 엔진 공개 API를 바꾼 뒤 Filter 빌드: `~/Documents/BOKKI Filter`에서 `BOKKIFilter` 스킴을 `-destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO`, `-derivedDataPath /Volumes/BOKKICamWork/tmp/<요청ID>/filter-dd`로 빌드한다. Filter는 이 체크아웃의 엔진 폴더를 경로로 참조한다. Filter 파일은 고치지 않는다.
 
 ## 함정
 

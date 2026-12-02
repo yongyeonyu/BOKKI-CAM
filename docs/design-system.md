@@ -89,7 +89,7 @@ DJI 레퍼런스에서 가져온 원칙(다크 고정·SF·HIG가 우선): 행�
 | `caption` | 12 | medium | default | 16 | +0.4 | 보조 설명 |
 | `micro` | 10 | semibold | default | 13 | +0.6 | 최소 라벨·배지 |
 | `readout` | 12 | semibold | monospaced | 16 | 0 | ISO·셔터·FPS |
-| `readoutLarge` | 20 | bold | monospaced | 24 | 0 | 경과 시간·타임코드 |
+| `readoutLarge` | 20 | semibold | monospaced | 24 | 0 | 경과 시간·타임코드 |
 
 규칙:
 
@@ -123,6 +123,7 @@ DJI 레퍼런스에서 가져온 원칙(다크 고정·SF·HIG가 우선): 행�
 | `BokkiShadow` | none · raised(10/3) · floating(18/6) |
 
 - 간격은 4pt 그리드. 예외는 2pt(헤어라인 보정)와 6pt(칩 내부)뿐이며 테스트가 이를 고정한다.
+- 그림 썸네일·아이콘 칸은 직각, 옵션 행은 `BokkiRadius` 8pt, 영상 배지는 4pt(DESIGNDJI1130).
 - 그림자는 패널에만. 프리뷰 위에서는 그림자 대신 스크림을 쓴다(밝은 장면에서 그림자는 보이지 않는다).
 
 ## 5. 모션
