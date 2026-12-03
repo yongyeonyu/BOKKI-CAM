@@ -39,7 +39,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 
 우선순위(test.md 2-1 표):
 (1) 심사 상태 확인. 거절이면 사유를 그대로 보고하고 대응안을 객관식으로 묻는다. 승인·출시되면 홈페이지 App Store 링크와 6절 [손] 항목을 알린다.
-(2) TestFlight 159 설치본 확인(4-8), VERIFY159 실패 2건과 HUDTEST1203 [18] 확인(7절), ENGFILTER1202(3-1)·LUTSOKCHO1130(4-R) 기기 확인.
+(2) TestFlight 159 설치본 확인(4-8), VERIFY159 실패 2건(7절), ENGFILTER1202(3-1)·LUTSOKCHO1130(4-R) 기기 확인.
 (3) SPEED11130 남은 확인(3-5)과 MIC1129 남은 확인(7절).
 (4) PHOTO48FIRST1126 24 MP 첫 장 12 MP 원인(4-R, 진단 필드 커밋됨, 다시 나오면 판정).
 (5) A14 CHARTLINK1130 ①(PR #4는 병합됨, iPhone+Chart iPad 실기기 확인).
@@ -329,7 +329,6 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 
 ## 7. 불확실 (재현·확인 먼저)
 
-- [ ] HUDTEST1203 [18] `CameraProcessingTests.testRideHUDVideoProcessorUsesCaptureEpochAndPreservesSourceMovie`: 색 판정을 새 블루 `#3D9CFF` 기준(`accentBluePixelCount`)으로 고친 뒤 실행 필요(12/3 폰 잠금으로 못 함). [11]은 5회 모두 통과(224픽셀, 원본 0, `build/validation/HUDTEST1203/unit11`).
 - [ ] VERIFY159 저장 영상이 검정: [11] Video `blackOrUndecodableMovie`, [18] Creator 첫 3프레임 검정. [11]은 뷰파인더도 거의 검정(렌즈 가림·어두운 곳으로 추정, 미확정). 밝은 곳에서 렌즈를 트고 다시.
 - [ ] VERIFY159 [11] `MultiCamRotationTests.testMCROTA1009…`: 전체 실행에서 아래 첫 프레임 실패 1회, 단독 5회 중 1회는 영상 길이 약 0.43초(기준 0.5초 초과, 새 증상).
 - [ ] [11][18] REVIEW1116·MIC1129 Multi Camera 첫 녹화의 드문 실패: `MultiCamRotationTests.testMCROTA1009ActualCaptureKeepsItsRasterIndependentOfPreview`가 카메라를 켜고 약 22 ms 뒤 시작해 1.4초 만에 정지한 첫 녹화에서 "The first frames from both multi-camera sides were not received."(11/29 `MIC1129/applied/unit11`, 11/30 SPEED11130 [11]에서도). 마이크가 정지 전까지 안 온 것으로 추정(도착 시각 로그 없음).
