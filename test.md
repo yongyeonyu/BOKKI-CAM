@@ -19,6 +19,7 @@
 - 단위 테스트(`Scripts/run_device_unit_tests.sh <UDID>`, 폰을 쓰는 중이면 카메라 테스트가 실패): 11/30 SPEED11130 [11] 988개 944 통과·42 건너뜀·2 실패(`MultiCamRotationTests` 7절 첫 녹화 실패, `RideHUDLayoutTests` 지도 축척 간헐; 둘 다 바뀐 코드 밖, 재실행 안 함; `build/validation/SPEED11130/`). 11/29 MIC1129 [18] 982개 건너뜀 36·실패 0(`MIC1129/applied/unit18b`). 12/1 REVIEW1130 [11] 992개 949 통과·42 건너뜀·1 실패(`MultiCamRotationTests`, 7절), [18] origin/main `1b94e04` 992개 955 통과·37 건너뜀·실패 0(`build/validation/REVIEW1130/unit11.log`·`unit18.log`, LUTSOKCHO1130 포함).
 - 12/2 ENGFILTER1202(main 병합 `2348191`, 아래는 병합 전 브랜치 결과, 병합 뒤는 VERIFY159): 호스트 CameraLUTKit 314개 실패 0(건너뜀 24)+3/0+Swift Testing 7, CameraQualityKit 171/0(건너뜀 5)+19, [18] `PhotoLightEffectTests` 12/0.
 - 12/2 VERIFY159(main `51351c4`, 빌드 159와 앱 코드 같은 Debug, `build/validation/VERIFY159/`): [18] 993개 957 통과·36 건너뜀·실패 0. [11] 993개 950 통과·41 건너뜀·2 실패(7절). 촬영·저장(`IP11NIGHT1101/VERIFY159-ip11`·`-ip18`): [11] 7개 중 6개 completed, Video 실패 / [18] Video·Multi Camera·Dual Aspect·Portrait completed, Creator 실패, Photo `photo_dimensions_mismatch`(4-R PHOTO48FIRST1126), Multi Photo는 사용자 지시로 중단. 화면 [11] 메인·라이드 HUD·White Balance 정상 표시(뷰파인더는 거의 검정). 호스트 패키지 7개 모두 실패 0. TestFlight 설치본은 두 기기에 없음(둘 다 개발용 159).
+- 12/3 RETEST1203 [11](설치된 개발용 159): 촬영·저장 Video 3회, Multi Camera·Dual Aspect·Creator·Photo·Portrait·Multi Photo 각 1회 모두 completed, 회전 테스트 10회 실패 0. [18](같은 개발용 159): Creator 3회·Video 1회·Multi Photo 2장 모두 completed(`IP11NIGHT1101/RETEST1203-ip11`·`-ip18`). 12/2의 검은 영상([11] Video, [18] Creator 첫 3프레임)은 밝은 곳에서 재현 안 됨, 어두운 화면 때문으로 추정(원인 미확정).
 - 12/2 DESIGN1202 [18] main `d40fcef`(DESIGNDJI1130 포함) 992개 956 통과·36 건너뜀·실패 0(`build/validation/DESIGN1202/unit18-full.log`).
 - 호스트 12/1 REMAIN1201(`build/validation/REMAIN1201/host-*.log`): CameraContracts 141/0+45, CameraQualityKit 171/0(건너뜀 5)+19, ShotGuideCameraKit 188 중 실패 1(`TimeLapseMovieFragmentsTests.testAUDIT1113AbandonedTimeLapsePlaysUpToItsLastFragment` 3.33 s < 3.53 s, 기기 프로브 3개와 동시 실행 중, 단독 3회 재실행 2 통과·1 실패(11 s 걸린 회차), 3-9). ShotGuideCameraKit 호스트 빌드는 인덱스 저장을 켜면 37 GB를 써서 `--disable-index-store`로 7 GB.
 - 호스트: 12/1 CameraLUTKit 310개 실패 0(건너뜀 23)+3/0(LUTSOKCHO1130 리뷰 수정 뒤), CameraQualityKit 테스트 포함 빌드 성공, 앱 서명 없는 빌드 성공. 11/23 ShotGuideCameraKit 실패 0, CameraContracts 156/0+42, CameraOverlayKit 19/0+47, CameraQualityKit 164/0(건너뜀 5).
@@ -39,7 +40,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 
 우선순위(test.md 2-1 표):
 (1) 심사 상태 확인. 거절이면 사유를 그대로 보고하고 대응안을 객관식으로 묻는다. 승인·출시되면 홈페이지 App Store 링크와 6절 [손] 항목을 알린다.
-(2) TestFlight 159 설치본 확인(4-8), VERIFY159 실패 2건(7절), ENGFILTER1202(3-1)·LUTSOKCHO1130(4-R) 기기 확인.
+(2) TestFlight 159 설치본 확인(4-8), VERIFY159 회전 테스트 간헐 실패(7절), ENGFILTER1202(3-1)·LUTSOKCHO1130(4-R) 기기 확인.
 (3) SPEED11130 남은 확인(3-5)과 MIC1129 남은 확인(7절).
 (4) PHOTO48FIRST1126 24 MP 첫 장 12 MP 원인(4-R, 진단 필드 커밋됨, 다시 나오면 판정).
 (5) A14 CHARTLINK1130 ①(PR #4는 병합됨, iPhone+Chart iPad 실기기 확인).
@@ -329,8 +330,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 
 ## 7. 불확실 (재현·확인 먼저)
 
-- [ ] VERIFY159 저장 영상이 검정: [11] Video `blackOrUndecodableMovie`, [18] Creator 첫 3프레임 검정. [11]은 뷰파인더도 거의 검정(렌즈 가림·어두운 곳으로 추정, 미확정). 밝은 곳에서 렌즈를 트고 다시.
-- [ ] VERIFY159 [11] `MultiCamRotationTests.testMCROTA1009…`: 전체 실행에서 아래 첫 프레임 실패 1회, 단독 5회 중 1회는 영상 길이 약 0.43초(기준 0.5초 초과, 새 증상).
+- [ ] VERIFY159 [11] `MultiCamRotationTests.testMCROTA1009…`: 전체 실행에서 아래 첫 프레임 실패 1회, 단독 5회 중 1회는 영상 길이 약 0.43초(기준 0.5초 초과, 새 증상). 12/3 단독 10회 모두 통과(`RETEST1203/rot11`), 원인 미확인. 전체 실행에서 다시 나오는지 확인.
 - [ ] [11][18] REVIEW1116·MIC1129 Multi Camera 첫 녹화의 드문 실패: `MultiCamRotationTests.testMCROTA1009ActualCaptureKeepsItsRasterIndependentOfPreview`가 카메라를 켜고 약 22 ms 뒤 시작해 1.4초 만에 정지한 첫 녹화에서 "The first frames from both multi-camera sides were not received."(11/29 `MIC1129/applied/unit11`, 11/30 SPEED11130 [11]에서도). 마이크가 정지 전까지 안 온 것으로 추정(도착 시각 로그 없음).
 - [ ] [11][18][손] MIC1129(`07d69a0`) 남은 확인: (1) [18] 4K·긴 녹화·발열 드롭(여유 공간 약 5.9 GB라 4K는 짧게). (2) 저장본 재생·소리 [손], 미리보기 지연 눈 확인. (3) 켜진 세션의 설정 전환이 11/29 03:41부터 느려진 이유(`MIC1129/run1~run4`). [11] 11/30 측정(`MIC1129/long11/`, `compare11-4ksw/`): 7개 테이크 completed·마이크 시작 실패 0·`dropped_frames` 0, writer 준비 안 됨 버림(`input_not_ready_tolerated`)은 4K30 HW 0~1, 4K30 SW+HW 0~26(시작 약 0.33초 안, `writer_back_pressure` 경고 약 2초 뒤 해제; 수정 전에도 있어 MIC1129가 만든 것 아님), 1080p30 600초 1. 재실행: `-ShotGuideUITestPerformance -ShotGuideUITestRecordingRepeat -ShotGuideUITestRecordingLongRun -ShotGuideUITestNoPreferencePersistence -ShotGuideUITestRecordingMode dualCapture -ShotGuideUITestRecordingPreviewCadence -ShotGuideUITestRecordingResolution uhd4K|hd1080 -ShotGuideUITestRecordingFPS 30 -ShotGuideUITestRecordingCycles N -ShotGuideUITestRecordingSeconds S`(SW는 `-ShotGuideUITestRecordingSoftwarePreview` 추가, 보고서 `Documents/MCPREV1006/`, 여유 공간만 볼 때 `-ShotGuideUITestLongRunInspectOnly`는 `Documents/SOAK301005/`).
 - `RideHUDLayoutTests` 지도 축척 간헐 실패(11/26·27·30): 앱이 앞에 없으면 `foregroundMapPrecomputeRequired`로 추정, 원인 미확인.
