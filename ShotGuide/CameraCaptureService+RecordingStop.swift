@@ -1528,6 +1528,7 @@ extension CameraCaptureService {
         // actually configured with. Recording and burst configure through here as
         // well, so a later shutter press compares against the real state.
         configuredBakesPhotoEffects = bakesPhotoEffects
+        awaitsFirstStillAfterStart = true
         if wasRunning && !session.isRunning {
             // FSTALL1026A: this restart is the one that froze on 2026-10-26 — the
             // session was running before the graph changed, so the start happened

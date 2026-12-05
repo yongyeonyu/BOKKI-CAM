@@ -329,6 +329,7 @@ extension CameraCaptureService {
             "bakes": "\(configuredBakesPhotoEffects)>\(bakesPhotoEffects)",
             "resolution_changed": String(previousSettings.photoResolution != requested.photoResolution)
         ])
+        let configureStarted = ProcessInfo.processInfo.systemUptime
         if needsConfiguration {
             // SHUTFREE1101: earlier photos may still be processing; a rebuilt graph would cut them off.
             await waitForPhotosInFlight()
@@ -350,7 +351,40 @@ extension CameraCaptureService {
         }
 
         lifecycle = .capturingPhoto
-        try await settleFocusAndExposure(for: requested)
+        // FIRST12MP1204: a 48 MP first shot came back as 12 MP on iPhone 18 Pro Max when it was
+        // asked for right as focus and exposure finished moving (0 ms 4 of 4, 150 ms or more 0 of 16).
+        let firstStill = awaitsFirstStillAfterStart
+        awaitsFirstStillAfterStart = false
+        let maximum = photoOutput.maxPhotoDimensions
+        let pixels = Int(maximum.width) * Int(maximum.height)
+        // FIRST24MP1205: a 24 MP first shot taken within about a second of the last photo output
+        // prepare after launch came back as 12 MP on iPhone 18 Pro Max (under 1,000 ms: 33 of 43,
+        // latest failure 977 ms; 1,013 ms or more: 0 of 21). Later shots were 24 MP. First shot only,
+        // waiting until 1.2 s after that prepare started.
+        var startupHoldMilliseconds = 0.0
+        if firstStill, pixels > 13_000_000, pixels < 30_000_000 {
+            let prepared = Self.photoPrepareClock.withLock { $0.started }
+            if prepared > 0 {
+                startupHoldMilliseconds = min(1_200, max(0, 1_200 - (ProcessInfo.processInfo.systemUptime - prepared) * 1_000))
+                if startupHoldMilliseconds > 0 {
+                    try await Task.sleep(nanoseconds: UInt64(startupHoldMilliseconds * 1_000_000))
+                }
+            }
+        }
+        let settleStarted = ProcessInfo.processInfo.systemUptime
+        let waitedToSettle = try await settleFocusAndExposure(for: requested)
+        let settleMilliseconds = (ProcessInfo.processInfo.systemUptime - settleStarted) * 1_000
+        let holdsForFullSize = firstStill && waitedToSettle && pixels >= 30_000_000
+        if holdsForFullSize { try await Task.sleep(nanoseconds: 250_000_000) }
+        CameraDiagnostics.shared.record("photo_shutter_settled", fields: [
+            "configure_ms": String(format: "%.0f", (settleStarted - configureStarted) * 1_000),
+            "settle_ms": String(format: "%.0f", settleMilliseconds),
+            "held": String(holdsForFullSize), "first": String(firstStill),
+            "startup_hold_ms": String(format: "%.0f", startupHoldMilliseconds),
+            "adjusting_focus": String(currentVideoInput?.device.isAdjustingFocus ?? false),
+            "adjusting_exposure": String(currentVideoInput?.device.isAdjustingExposure ?? false),
+            "readiness": String(photoOutput.captureReadiness.rawValue)
+        ])
         let metadataSnapshot = enrichedMetadataSnapshot(
             metadataSnapshot,
             settings: requested

@@ -721,6 +721,7 @@ extension CameraCaptureService {
     /// from a fresh session.
     func startSessionWithWatchdog(phase: String, mode: CameraMode) throws {
         let timeout = SingleCameraSessionRuntime.startTimeout
+        awaitsFirstStillAfterStart = true
         let outcome = sessionRuntime.startRunning(timeout: timeout)
         guard outcome != .timedOut else {
             lifecycle = .failed

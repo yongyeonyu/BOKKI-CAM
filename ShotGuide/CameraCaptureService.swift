@@ -207,6 +207,7 @@ actor CameraCaptureService {
     /// point takes it as a parameter instead of exposing it as mutable state.
     var bakesPhotoEffects = false
     var configuredBakesPhotoEffects = false
+    var awaitsFirstStillAfterStart = true   // FIRST12MP1204: set by every session start or rebuild
     var photoBakeSyncRequest: UInt64 = 0   // PHOTO48FIRST1126: the newest ahead-of-shutter request
     var ownsHorizonAudioSession = false
     var lastConfiguredSettings: ShotGuideCaptureSettings?

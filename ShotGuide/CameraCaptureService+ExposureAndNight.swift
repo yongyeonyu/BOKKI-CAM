@@ -103,16 +103,18 @@ extension CameraCaptureService {
     /// lens change. Let the public camera controls finish their AF/AE settle
     /// window first; otherwise close subjects are frequently captured during
     /// focus travel even though the preview settles a moment later.
-    func settleFocusAndExposure(for settings: ShotGuideCaptureSettings) async throws {
+    /// Returns whether it had to wait.
+    func settleFocusAndExposure(for settings: ShotGuideCaptureSettings) async throws -> Bool {
         guard settings.mode.isPhotoMode,
-              let device = currentVideoInput?.device else { return }
+              let device = currentVideoInput?.device else { return false }
 
         let maximumWaits = 16
-        for _ in 0..<maximumWaits {
+        for waits in 0..<maximumWaits {
             try Task.checkCancellation()
-            guard device.isAdjustingFocus || device.isAdjustingExposure else { return }
+            guard device.isAdjustingFocus || device.isAdjustingExposure else { return waits > 0 }
             try await Task.sleep(nanoseconds: 25_000_000)
         }
+        return true
     }
 
     func adaptHorizonLowLightExposure(deviceID: String, sharpLimit: Double) {
