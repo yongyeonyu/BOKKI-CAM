@@ -217,6 +217,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         var drawable: CGSize
     }
     private var viewfinderGrader: (key: ViewfinderLUTKey, grader: LiveLUTMetalGrader)?
+    /// SOKCHOVF1204: a two-table look's division at its working size, kept for a few frames (`viewfinderSplitDivision`).
+    /// Only the render touches it, and one render runs at a time (`renderInFlight`).
+    private var splitMask: (mask: CIImage, look: String, canvas: CGRect, drawnUptime: TimeInterval, uses: Int)?
     /// LIGHTVID1114: draws the Light effect over the finished viewfinder picture. Guarded by `renderLock`.
     private var lightRenderer: LiveLightTrailRenderer?
     private var lightRendererKey: (effect: CameraLightEffect, turn: Int)?
@@ -1031,7 +1034,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 faceColors: faces.isEmpty ? nil : faceRegionTracker.latestColors,
                 sensor: CameraLUTSensorState.shared.current,   // SENSLUT1101: live gain and white balance
                 recipeTable: .whenReady,   // LITE1103
-                division: backgroundOnly ? .off : .automatic   // LUTSOKCHO1130: the background mask divides it
+                division: backgroundOnly ? .off   // LUTSOKCHO1130: the background mask divides it
+                    : viewfinderSplitDivision(for: oriented, item: item, uptime: sourceInputUptime)
             ) {
                 if backgroundOnly {
                     if let backgroundMask,
@@ -1257,6 +1261,45 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         commandBuffer.commit()
         recordHeartbeatIfNeeded()
         return true
+    }
+
+    /// SOKCHOVF1204: on iPhone 11 Pro Sokcho drew 22–27 fps with the GPU 18–22 ms per frame (Berlin 30 fps, about
+    /// 3 ms), and the division by focus and darkness was more than half of that. The picture moves little between
+    /// frames, so the viewfinder draws the division at its working size once every third frame (or after 0.15 s) and
+    /// lays the kept one over the frames between, the way Portrait reruns its person mask. Saved photos still divide
+    /// every picture themselves. Any other look keeps `.automatic`, which does nothing for it.
+    private static let splitMaskReuses = 2
+    private static let splitMaskMaxAge: TimeInterval = 0.15
+
+    private func viewfinderSplitDivision(for image: CIImage, item: CameraLUTItem,
+                                         uptime: TimeInterval) -> CameraLUTDivision {
+        guard CameraLUTSplit.isSplit(item.id) else {
+            splitMask = nil
+            return .automatic
+        }
+        let canvas = image.extent
+        if var kept = splitMask, kept.look == item.id, kept.canvas == canvas, kept.uses < Self.splitMaskReuses,
+           uptime - kept.drawnUptime >= 0, uptime - kept.drawnUptime < Self.splitMaskMaxAge {
+            kept.uses += 1
+            splitMask = kept
+            return .mask(kept.mask)
+        }
+        guard !canvas.isInfinite, !canvas.isEmpty, let mask = CameraLUTSplit.mask(for: image, canvas: canvas) else {
+            splitMask = nil
+            return .automatic
+        }
+        // Brought back to its working size and marked as an intermediate Core Image keeps (the realtime context does
+        // not keep intermediates by itself): the frames between draw the kept picture instead of the division's
+        // blurs. A kept picture Core Image has let go is drawn again, the same as before.
+        let k = min(1, CameraLUTSplit.workSide / max(canvas.width, canvas.height))
+        let size = CGSize(width: max(1, (canvas.width * k).rounded(.down)), height: max(1, (canvas.height * k).rounded(.down)))
+        let small = mask
+            .transformed(by: CGAffineTransform(translationX: -canvas.minX, y: -canvas.minY))
+            .transformed(by: CGAffineTransform(scaleX: size.width / canvas.width, y: size.height / canvas.height))
+            .cropped(to: CGRect(origin: .zero, size: size))
+            .insertingIntermediate(cache: true)
+        splitMask = (small, item.id, canvas, uptime, 0)
+        return .mask(small)
     }
 
     /// Must be called with `renderLock` held: the cache is written from the
