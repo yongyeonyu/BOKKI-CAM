@@ -63,6 +63,7 @@ enum BackgroundCompositionCoordinator {
             forTaskWithIdentifier: taskIdentifier(for: jobID),
             using: .main
         ) { task in
+            #if !targetEnvironment(macCatalyst)
             guard let task = task as? BGContinuedProcessingTask else {
                 task.setTaskCompleted(success: false)
                 return
@@ -70,6 +71,9 @@ enum BackgroundCompositionCoordinator {
             MainActor.assumeIsolated {
                 handle(task)
             }
+            #else
+            task.setTaskCompleted(success: false)
+            #endif
         }
         guard didRegister else {
             registeredJobIDs.remove(jobID)
@@ -150,6 +154,13 @@ enum BackgroundCompositionCoordinator {
             return
         }
 
+        #if targetEnvironment(macCatalyst)
+        // MACCAT1206: Mac Catalyst has no continued processing task; the window stays open, so the job runs here.
+        pendingJobIDs.remove(jobID)
+        clearPersistedPendingJobID(jobID)
+        clearGPUSelection(for: jobID)
+        runInForeground(jobID: jobID, allowIdleRecovery: true)
+        #else
         if BGTaskScheduler.supportedResources.contains(.gpu) {
             // BGContinuedProcessingTask may be delivered after process relaunch.
             // Store the resource choice before submitting so the handler can
@@ -199,6 +210,7 @@ enum BackgroundCompositionCoordinator {
                 await deferRequest(jobID: jobID, reason: "submit_failed_after_backgrounding")
             }
         }
+        #endif
     }
 
     // QUECTL1003: keep the manual queue reservation until the existing continued worker finishes.
@@ -213,6 +225,7 @@ enum BackgroundCompositionCoordinator {
         return false
     }
 
+    #if !targetEnvironment(macCatalyst)
     private static func makeRequest(jobID: UUID, allowsGPU: Bool) -> BGContinuedProcessingTaskRequest {
         let request = BGContinuedProcessingTaskRequest(
             identifier: taskIdentifier(for: jobID),
@@ -223,6 +236,7 @@ enum BackgroundCompositionCoordinator {
         request.requiredResources = allowsGPU ? .gpu : []
         return request
     }
+    #endif
 
     private static func taskIdentifier(for jobID: UUID) -> String {
         taskPrefix + jobID.uuidString
@@ -312,6 +326,7 @@ enum BackgroundCompositionCoordinator {
         }
     }
 
+    #if !targetEnvironment(macCatalyst)
     private static func handle(_ task: BGContinuedProcessingTask) {
         guard let jobID = jobID(for: task.identifier) else {
             task.setTaskCompleted(success: false)
@@ -374,6 +389,7 @@ enum BackgroundCompositionCoordinator {
         // The worker's durable journal remains authoritative if the OS expires this task.
         task.expirationHandler = { worker.cancel() }
     }
+    #endif
 
     private static func jobID(for taskIdentifier: String) -> UUID? {
         guard taskIdentifier.hasPrefix(taskPrefix) else { return nil }

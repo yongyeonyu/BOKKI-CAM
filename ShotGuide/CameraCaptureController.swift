@@ -648,7 +648,7 @@ final class CameraCaptureController {
 
     @ObservationIgnored lazy var captureService = CameraCaptureService(
         previewOrientationDriver: sensorDriver,
-        portraitLockedPreviewCanvas: UIDevice.current.userInterfaceIdiom == .phone
+        portraitLockedPreviewCanvas: AppOrientationGate.fixesPortraitCanvas
     )
     let multiCamService = MultiCamCaptureService()
     let dualAspectLensService = DualAspectLensCaptureService()

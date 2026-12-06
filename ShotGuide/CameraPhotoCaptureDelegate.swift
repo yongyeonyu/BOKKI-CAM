@@ -209,6 +209,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         }
     }
 
+    #if !targetEnvironment(macCatalyst)
     func photoOutput(
         _ output: AVCapturePhotoOutput,
         didFinishCapturingDeferredPhotoProxy deferredPhotoProxy: AVCaptureDeferredPhotoProxy?,
@@ -226,6 +227,7 @@ final class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         photoData = data
         metadata["resourceType"] = "photoProxy"
     }
+    #endif
 
     func photoOutput(
         _ output: AVCapturePhotoOutput,
@@ -348,5 +350,57 @@ extension NaturalBurstFrame {
         var exposure: Double?
         if let seconds, let iso, seconds > 0, iso > 0 { exposure = seconds * iso }
         self.init(data: data, requestedBias: bias.isFinite ? bias : 0, exposure: exposure)
+    }
+}
+
+// MACCAT1206: Mac Catalyst lacks these AVFoundation APIs; on Mac they read as off and ignore writes.
+extension AVCapturePhotoOutput {
+    var sgAutoDeferredPhotoDeliverySupported: Bool {
+        #if targetEnvironment(macCatalyst)
+        false
+        #else
+        isAutoDeferredPhotoDeliverySupported
+        #endif
+    }
+    var sgAutoDeferredPhotoDeliveryEnabled: Bool {
+        get {
+            #if targetEnvironment(macCatalyst)
+            false
+            #else
+            isAutoDeferredPhotoDeliveryEnabled
+            #endif
+        }
+        set {
+            #if !targetEnvironment(macCatalyst)
+            isAutoDeferredPhotoDeliveryEnabled = newValue
+            #endif
+        }
+    }
+}
+
+extension AVCaptureSession {
+    var sgBluetoothHighQualityRecording: Bool {
+        get {
+            #if targetEnvironment(macCatalyst)
+            false
+            #else
+            configuresApplicationAudioSessionForBluetoothHighQualityRecording
+            #endif
+        }
+        set {
+            #if !targetEnvironment(macCatalyst)
+            configuresApplicationAudioSessionForBluetoothHighQualityRecording = newValue
+            #endif
+        }
+    }
+}
+
+extension AVCaptureDevice.Format {
+    var sgSupportsLowLatencyStabilization: Bool {
+        #if targetEnvironment(macCatalyst)
+        false
+        #else
+        isVideoStabilizationModeSupported(.lowLatency)
+        #endif
     }
 }

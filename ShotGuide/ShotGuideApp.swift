@@ -10,6 +10,10 @@ import LUTKit
 @MainActor
 enum AppOrientationGate {
     fileprivate(set) static var mask: UIInterfaceOrientationMask = .portrait
+    /// IPADMAC1206: the camera screen is portrait on every device the app runs on (iPhone, full-screen iPad,
+    /// the Mac window), so its preview canvas never turns with the UI. This replaced
+    /// `userInterfaceIdiom == .phone`, which read false once the app ran natively on iPad and Mac.
+    nonisolated static let fixesPortraitCanvas = true
     private static var animationPause = 0
 
     /// True when the phone is already held sideways, so the album should not open upright first.

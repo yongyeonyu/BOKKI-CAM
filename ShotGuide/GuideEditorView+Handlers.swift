@@ -59,6 +59,9 @@ extension GuideEditorView {
     }
 
     func recordCameraViewport(_ proxy: GeometryProxy, reason: String) {
+        let fullSize = CGSize(width: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing,
+                              height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom)
+        if cameraSurfaceSize != fullSize { cameraSurfaceSize = fullSize }
         recordCameraScreenEvent("camera_ui_viewport_snapshot", fields: [
             "reason": reason,
             "width": String(format: "%.1f", proxy.size.width),
@@ -234,9 +237,11 @@ extension GuideEditorView {
     /// WGSNAP1031: the stored offset plus the live drag, clamped as before and pulled weakly onto
     /// the layout grid by the widget's own frame.
     func subWidgetOffset(translation: CGSize) -> CGSize {
-        let bounds = UIScreen.main.bounds.size
+        // IPADMAC1206: the camera screen's own size, not the main screen's (an iPad or Mac window can differ).
+        let bounds = cameraSurfaceSize
         let stored = storedSubWidgetOffset
         var offset = CGSize(width: stored.width + translation.width, height: stored.height + translation.height)
+        guard bounds.width > 0, bounds.height > 0 else { return offset }
         if translation != .zero, !subWidgetBaseFrame.isEmpty {
             offset = FloatingWidgetSnap.snappedTranslation(offset, frame: subWidgetBaseFrame,
                                                            in: CGRect(origin: .zero, size: bounds))

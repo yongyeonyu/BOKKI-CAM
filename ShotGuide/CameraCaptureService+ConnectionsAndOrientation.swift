@@ -210,7 +210,7 @@ extension CameraCaptureService {
                     supportsPreviewOptimized: connection.isVideoStabilizationSupported && currentVideoInput?.device.activeFormat
                         .isVideoStabilizationModeSupported(.previewOptimized) == true,
                     supportsLowLatency: connection.isVideoStabilizationSupported && currentVideoInput?.device.activeFormat
-                        .isVideoStabilizationModeSupported(.lowLatency) == true,
+                        .sgSupportsLowLatencyStabilization == true,
                     supportsStandard: connection.isVideoStabilizationSupported && currentVideoInput?.device.activeFormat
                         .isVideoStabilizationModeSupported(.standard) == true
                 )
@@ -940,7 +940,7 @@ extension CameraCaptureService {
         Self.applyFirstOrderAmbisonicsIfWanted(to: input, settings: currentSettings,
                                                externalRouteActive: AirPodsTrackRecorder.shared.isActive)
         audioDataOutput.spatialAudioChannelLayoutTag = Self.audioLayoutTag(for: input, mode: currentSettings.mode)
-        session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = !AirPodsTrackRecorder.shared.isActive
+        session.sgBluetoothHighQualityRecording = !AirPodsTrackRecorder.shared.isActive
         ensureBluetoothCapableAudioSession()
         if !session.outputs.contains(where: { $0 === audioDataOutput }),
            session.canAddOutput(audioDataOutput) {
@@ -977,7 +977,9 @@ extension CameraCaptureService {
         }
         let audio = AVAudioSession.sharedInstance()
         var wanted: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP]
+        #if !targetEnvironment(macCatalyst)
         if #available(iOS 26.0, *) { wanted.insert(.bluetoothHighQualityRecording) }
+        #endif
         if !ownsBluetoothAudioSession {
             ownsBluetoothAudioSession = true
             session.usesApplicationAudioSession = true
@@ -1169,7 +1171,7 @@ extension CameraCaptureService {
             "sample_rate": String(audio.sampleRate)
         ]
         if #available(iOS 26.0, *) {
-            fields["bluetooth_hq_recording"] = String(session.configuresApplicationAudioSessionForBluetoothHighQualityRecording)
+            fields["bluetooth_hq_recording"] = String(session.sgBluetoothHighQualityRecording)
         }
         return fields
     }

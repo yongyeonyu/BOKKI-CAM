@@ -13,6 +13,7 @@
 
 - main = `origin/main`(12/2 `b383497`, 앱 빌드 번호 160은 12/5 `f91f763`). 157 뒤에 들어간 것: LUTSOKCHO1130, SPEED11130, REVIEW1130, CHARTLINK1130(PR #4), REMAIN1201 진단, DESIGNDJI1130, ENGFILTER1202. 남은 worktree `/Volumes/BOKKICamWork/tmp/LUTBUSAN1130/wt`에는 커밋 안 된 변경 12파일이 있음(다른 세션 작업, 건드리지 않음, 쓸지 확인 필요).
 - CHARTLINK1130(11/30, BOKKI Chart 연동): 규격 문서 `33da5ad`(CALIB1102 LUT별 검증·준비 단계, CALIB1101 재촬영 기준 6 %·노출 변경 시 중단) main에 push. QR 토큰을 초대에 실어 보내기·버전 확인 순서·초대 실패 재시도·새 QR 안내는 PR #4로 main에 병합됨(`378a337`). 12/1 호스트 CameraQualityKit 171개 실패 0(`CameraCalibrationTests` 포함), 실기기(iPhone+Chart iPad) 미확인. BOKKI Chart 쪽은 Chart main에 반영(`a99a2da`까지, Mac 빌드 미확인).
+- IPADMAC1206(12/6, iPhone·iPad·Mac 지원, 커밋만·TestFlight 안 올림): iPad 세로 전체 화면(조작 막대 480pt 가운데), Mac Catalyst 빌드, Duo는 검은 띠 유지(`docs/device-feature-table.md`). iPad 13" 시뮬레이터 ShotGuideTests 182개 중 36 실패였으나 31개는 바꾸기 전 코드도 실패(카메라·인코더·Vision 없음), 나머지 5개는 레이아웃 테스트 수정·재실행으로 통과. Mac `build-for-testing` 성공(실행 안 함). [18] 993개 957 통과·36 건너뜀·실패 0(`build/validation/IPADDUO1205/ip18-unit.log`), 카메라 화면 변화 없음(`ip18-camera.png`). [11]은 안 돌림.
 - 판매(RELPAID1128, `ceea514`): 유료 다운로드 US$4.99, 체험·인앱 구입·구매 화면 없음. ASC 가격·175개 지역·18개 언어 문구·앱 개인정보 답변 게시.
 - 심사: 1.0.3 **빌드 156** 11/29 13:33 KST 제출(submission `240773d6-ba1e-44f4-a9a7-e0a2a5345681`, 버전 `1b13ffbd-7e29-4a09-a338-6057e63c680b`), 마지막 확인 12/2 22:07 KST `WAITING_FOR_REVIEW`(연결 빌드 156), 승인되면 자동 출시. 1.0.4 버전은 1.0.3 심사 중이라 만들 수 없음(12/2 시도 409). 확인 명령은 `docs/testflight-automation.md` "심사 제출".
 - TestFlight 최신 **빌드 160**(main `ee898a8`, 12/5, 159 + SOKCHOVF1204 Sokcho 뷰파인더 마스크 재사용·FIRST12MP1204/FIRST24MP1205 24·48 MP 첫 장 대기, build id `f78578db-5fe4-4cda-990a-7904f3736ad0`, `VALID`, BOKKI CAM Internal 포함, 영수증 `build/validation/TF160/verification.json`). 저장소 빌드 번호 160 기록(`f91f763`). ASC `internalBuildState=IN_BETA_TESTING`(12/5 확인, 만료 2027-03-04). 12/5 두 기기 설치본은 개발용 159(`builtByDeveloper`), TestFlight 160 설치·테스터 앱 화면은 [손] 미확인. 심사 연결은 156 그대로.
@@ -37,7 +38,7 @@
 ```text
 BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 저장소 /Users/u_mo_c/Documents/BOKKI Cam, main) 작업을 이어 간다. 한국어로 답한다. AGENTS.md → 루트 test.md 순서로 읽고, 주제 문서는 docs/README.md 표에서 고른다. temp.md는 요청 ID 목록일 뿐 남은 일은 모두 test.md에 있다.
 
-현재 상태(2026-12-02): main = origin/main(git log -1로 확인). 1.0.3 빌드 156 심사 제출(11/29), 12/2 22:07 KST까지 WAITING_FOR_REVIEW, 승인되면 자동 출시. TestFlight 최신 160(`ee898a8`, 12/5): 159에 SOKCHOVF1204·FIRST12MP1204/FIRST24MP1205 추가, 설치본 기기 확인 안 함. 1.0.4 버전 레코드는 1.0.3 심사 중이라 ASC가 거부(409 "cannot create a new version of the App in the current state") — 1.0.3이 승인·출시되거나 거절된 뒤 만들고, 그때 `MARKETING_VERSION` 1.0.4 빌드가 따로 필요(1.0.3 빌드는 1.0.4에 연결 불가).
+현재 상태(2026-12-02): main = origin/main(git log -1로 확인). 1.0.3 빌드 156 심사 제출(11/29), 12/2 22:07 KST까지 WAITING_FOR_REVIEW, 승인되면 자동 출시. TestFlight 최신 160(`ee898a8`, 12/5): 159에 SOKCHOVF1204·FIRST12MP1204/FIRST24MP1205 추가, 설치본 기기 확인 안 함. IPADMAC1206(12/6): iPhone·iPad·Mac(Catalyst) 지원 코드 main 커밋(TestFlight 미반영), 실제 iPad·Mac 실행은 미확인(2-1 A16), Duo는 검은 띠 유지. 1.0.4 버전 레코드는 1.0.3 심사 중이라 ASC가 거부(409 "cannot create a new version of the App in the current state") — 1.0.3이 승인·출시되거나 거절된 뒤 만들고, 그때 `MARKETING_VERSION` 1.0.4 빌드가 따로 필요(1.0.3 빌드는 1.0.4에 연결 불가).
 마지막 테스트: [11] 12/1 REVIEW1130 992개 1 실패(7절 Multi Camera 첫 녹화). [18] 12/2 `d40fcef` 992개 실패 0. [11] 12/2 VERIFY159 993개 2 실패(7절), [18] 993개 실패 0, 호스트 패키지 7개 실패 0. 호스트 CameraLUTKit 12/2 314개 실패 0(건너뜀 24), ShotGuideCameraKit 12/1 188개 중 1 실패(타임랩스 간헐, 3-9).
 
 우선순위(test.md 2-1 표):
@@ -46,7 +47,8 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 (3) SPEED11130 남은 확인(3-5)과 MIC1129 남은 확인(7절).
 (4) PHOTO48FIRST1126 24 MP 첫 장 12 MP 원인(4-R, 진단 필드 커밋됨, 다시 나오면 판정).
 (5) A14 CHARTLINK1130 ①(PR #4는 병합됨, iPhone+Chart iPad 실기기 확인).
-(6) 2-1 표의 나머지. [손] 작업은 대신하지 말고 상태만 묻는다. 5절 결정 대기는 내가 정할 때까지 구현하지 않는다.
+(6) A16 IPADMAC1206 실제 iPad·Mac 확인(기기 쓰기 전 연결 상태를 묻는다).
+(7) 2-1 표의 나머지. [손] 작업은 대신하지 말고 상태만 묻는다. 5절 결정 대기는 내가 정할 때까지 구현하지 않는다.
 
 지킬 것: 심사 취소·재제출·연결 빌드 교체·ASC 답변 변경, 커밋·push·브랜치·TestFlight는 내가 말할 때만. UIMIN1017A(요청 없이 메뉴·설정·컨트롤 추가 금지), 앱 UI 문구는 영어만, LUT 이름은 도시(중국 도시 제외). 실기기는 xcrun devicectl로 직접 실행(DEVCTL1030), 잠금 /tmp/bokki-device-<UDID>.lock은 mkdir로 잡고 남의 잠금은 지우지 않는다, 시험 전 남은 ShotGuide 프로세스를 정리한다. 임시 파일은 /Volumes/BOKKICamWork/tmp/<요청ID>/ 아래, 끝나면 그 폴더만 삭제. build/install만으로 기기 기능을 통과시키지 않는다. 엔진(Packages/CameraLUTKit) 공개 API를 바꾸면 BOKKI Filter 빌드도 확인한다(Filter 파일은 고치지 않는다).
 
@@ -72,6 +74,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 | A11 | 1.0.4: 사진 셔터 길게 누르기를 연사로, 영상 HDR 실제 저장 | 코드 | 3-0 |
 | A12 | BOKKI Filter 채팅에 넘길 것 | Filter 채팅 | 3-1 |
 | A13 | 5절 결정 대기 | 사용자 결정 | 5 |
+| A16 | IPADMAC1206 남은 확인: 실제 iPad Pro(M 칩) 카메라·촬영·저장·화면, Mac 실행(서명 빌드, 카메라·사진 저장, 창 크기), Release archive(iPad·Mac), [11] 회귀 단위 테스트. 시뮬레이터 `BOKKICAM-Duo-1205`·`BOKKICAM-iPad13-1205` 삭제(SIMRUL1003). Duo 전체 화면 회전은 실기기 생긴 뒤 | iPad·Mac·[11]·[손] | 4-8, 6 |
 | A14 | CHARTLINK1130 BOKKI Chart 연동(11/30 대표님 결정, 순서대로): ① PR #4(병합됨 `378a337`, 호스트 테스트 통과) 실기기(iPhone+Chart iPad: QR 연결, 다른 토큰 거절, 끊긴 뒤 새 QR 안내) ② 보정·레시피 측정의 "Colour list" 단계를 Chart `describe`로(화면 변경 없음, 옛 Chart는 지금 방식) ③ 영상 프레임 추출 측정. QR 확인 창·차트 선택 메뉴는 넣지 않음(11/30 결정) | [11][18]+Chart iPad | 3-4, 3-10 |
 
 ## 3. 해야 할 일 — 코드
@@ -307,6 +310,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 - [ ] [18] 사진 화면비 UI 테스트와 포맷 메뉴 화면(`dv`), 망원 4·8배·인물 전면·2배 튕김·시네마틱 전면 렌즈(확인 필요).
 
 ### 4-8. 출시 (빌드)
+- [ ] IPADMAC1206: iPad Pro 실기기(카메라 권한·촬영·사진 저장·세로 고정·막대 480pt), Mac Catalyst 서명 실행(카메라·사진 저장·Photos 권한·창 크기 바꿀 때 화면), iPad·Mac Release archive. [11] 전체 단위 테스트(공용 기기, 대표님께 먼저 알림). 기기 쓰기 전 사용자에게 연결 상태를 묻는다.
 - [ ] [11][18][손] RELPAID1128: TestFlight 156 이후 새 설치와 구매 화면 빌드(154 이하)에서 업데이트(11/29 설치 확인은 어느 쪽인지 미기록), 잠금화면 카메라·Controls 위젯이 첫 실행 전후에 열리고 저장됨. 빌드 159 설치본 확인, 테스터 화면 노출 확인.
 - [ ] [손] QAREL1114·AUDIT1113(Debug 삭제 후 TestFlight 새 설치로 권한 초기화): 마이크 거부 영상 10초(4-5 C3와 함께), 사진 권한 거부 후 허용(A3 찍어 둔 사진 들어감·"It will retry"), 처리 중 2회 강제 종료→Failed+Retry(B1), 사진 연속 촬영 직후 강제 종료·재실행 2회 저장, 위치 권한 문구. Location Tagging 끈 사진에 위치 없음, About의 Privacy Policy·Open-Source Notices·메일 링크, 녹화 중 자동 정지 알림, 출력 크기 문구·앨범 이름("BOKKI CAM")·"Support code".
 
@@ -324,6 +328,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 
 ## 6. 출시·손 작업
 
+- [ ] [손] IPADMAC1206 스토어: iPad를 지원하면 ASC에 iPad 13" 스크린샷이 필요하고, Mac 판매는 ASC의 Mac 가용성·Mac용 스크린샷이 필요. 1.0.4 이후 어느 버전에 넣을지 결정.
 - [ ] 1.0.3 심사 결과 대기(빌드 156, `WAITING_FOR_REVIEW`, 승인 후 자동 출시). 제출 때 중국 본토 신고 2개(보안 평가, AI 생성·합성 콘텐츠)는 '아니요'(11/29 결정; AI 기능을 추가하면 다시 확인). 쓰지 않는 인앱 상품 2개(`unlock`·`trial7`, READY_TO_SUBMIT)는 심사에 넣지 않고 남겨 둠(11/28 결정).
 - [ ] 1.0.4 버전 준비(12/2 요청): 1.0.3이 심사 중이라 ASC가 409로 거부. 1.0.3이 심사를 벗어난 뒤 버전을 만들고 `MARKETING_VERSION` 1.0.4 빌드를 올려 연결(1.0.3 빌드는 연결 불가). 제출은 사용자가 말할 때만.
 - [ ] 홈페이지(`~/Documents/bokkiyaw-site`, 별도 세션): 출시 후 App Store 링크. CAM 페이지 404 페이지 차이 미확인.

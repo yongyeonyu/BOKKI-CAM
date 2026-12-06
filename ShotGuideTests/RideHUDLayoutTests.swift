@@ -1,3 +1,5 @@
+// MACCAT1206: MapLibre has no Mac Catalyst slice, so these map tests run on iPhone and iPad only.
+#if canImport(MapLibre)
 import CameraUI
 import CoreLocation
 import SwiftUI
@@ -1180,3 +1182,5 @@ final class RideHUDLayoutTests: XCTestCase {
         XCTAssertEqual(smallFrame.height / small.height, largeFrame.height / large.height, accuracy: 0.0001)
     }
 }
+
+#endif

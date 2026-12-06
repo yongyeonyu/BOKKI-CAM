@@ -41,13 +41,14 @@ final class CameraChromeLayoutTests: XCTestCase {
                 let image = renderedSnapshot(host.view)
                 attach(image, readback: "production controls", name: "CRLAYT1006-\(codec.rawValue)-capsule")
                 let pixels = try Raster(image)
+                let barMaxX = Self.controlsBarEdges(screenWidth: CGFloat(pixels.width)).maxX
                 let capsule = try XCTUnwrap(pixels.darkBounds(in:
-                    CGRect(x: pixels.width - 170, y: 0, width: 170, height: 38)))
+                    CGRect(x: barMaxX - 170, y: 0, width: 170, height: 38)))
                 // FMTLEFT1101: the save format moved to its own left capsule; status + settings are two
                 // 28 pt buttons hugging the right edge, clear of a notch.
                 let expectedWidth = 2 * CameraControlsView.compactStatusItemSize + 2 + 2 * 4
                 XCTAssertEqual(capsule.width, expectedWidth, accuracy: 2)
-                XCTAssertEqual(CGFloat(pixels.width) - capsule.maxX, 2, accuracy: 1)
+                XCTAssertEqual(barMaxX - capsule.maxX, 2, accuracy: 1)
                 let glyphs = pixels.brightColumnGroups(in: capsule.insetBy(dx: 3, dy: 3))
                 XCTAssertEqual(glyphs.count, 2, "Status/gear must render as two distinct groups: \(glyphs)")
                 if glyphs.count == 2 {
@@ -73,9 +74,10 @@ final class CameraChromeLayoutTests: XCTestCase {
             attach(image, readback: "own capsule row", name: "AUDIT1113-own-row")
             let pixels = try Raster(image)
             let rowHeight = placement.addedChromeHeight
+            let bar = Self.controlsBarEdges(screenWidth: CGFloat(pixels.width))
             let trailing = try XCTUnwrap(pixels.darkBounds(in:
-                CGRect(x: CGFloat(pixels.width) - 170, y: 0, width: 170, height: rowHeight - 2)))
-            let leading = try XCTUnwrap(pixels.darkBounds(in: CGRect(x: 0, y: 0, width: 120, height: rowHeight - 2)))
+                CGRect(x: bar.maxX - 170, y: 0, width: 170, height: rowHeight - 2)))
+            let leading = try XCTUnwrap(pixels.darkBounds(in: CGRect(x: bar.minX, y: 0, width: 120, height: rowHeight - 2)))
             let actionRow = try XCTUnwrap(pixels.darkBounds(in:
                 CGRect(x: 0, y: rowHeight - 2, width: CGFloat(pixels.width), height: 60)))
             attach(image, readback: "trailing=\(trailing);leading=\(leading);actionRow=\(actionRow)",
@@ -86,8 +88,8 @@ final class CameraChromeLayoutTests: XCTestCase {
             }
             // Same order as the lifted layout: format on the left, status + settings on the right.
             XCTAssertLessThan(leading.maxX, trailing.minX)
-            XCTAssertEqual(leading.minX, CameraUIControlMetrics.topBarOuterMargin, accuracy: 1)
-            XCTAssertEqual(CGFloat(pixels.width) - trailing.maxX, CameraUIControlMetrics.topBarOuterMargin, accuracy: 1)
+            XCTAssertEqual(leading.minX - bar.minX, CameraUIControlMetrics.topBarOuterMargin, accuracy: 1)
+            XCTAssertEqual(bar.maxX - trailing.maxX, CameraUIControlMetrics.topBarOuterMargin, accuracy: 1)
             XCTAssertEqual(actionRow.minY, rowHeight, accuracy: 2)
             XCTAssertEqual(actionRow.height, CameraUIControlMetrics.topActionRowHeight, accuracy: 2)
         }
@@ -228,6 +230,13 @@ final class CameraChromeLayoutTests: XCTestCase {
             XCTAssertEqual(button.maxX, clearCamera.maxX - 4, accuracy: 2)
             attach(image, readback: "camera=\(clearCamera);button=\(button)", name: "CRLAYT1006-floatingMenu-pixels")
         }
+    }
+
+    /// IPADMAC1206: on screens wider than a phone the controls keep `maxControlsWidth`, centred; on a phone
+    /// these are the screen edges.
+    private static func controlsBarEdges(screenWidth: CGFloat) -> (minX: CGFloat, maxX: CGFloat) {
+        let inset = max(0, (screenWidth - CameraControlsView.maxControlsWidth) / 2)
+        return (inset, screenWidth - inset)
     }
 
     private func withMountedView<V: View>(_ content: V,

@@ -3,7 +3,9 @@ import enum CameraCore.RideHUDMapCameraPolicy
 import enum CameraCore.RideHUDMapDirectionPolicy
 import enum CameraCore.RideHUDMapOrientation
 import CameraUI
+#if canImport(MapLibre)
 @preconcurrency import MapLibre
+#endif
 import SwiftUI
 import UIKit
 
@@ -41,11 +43,13 @@ enum RacingHUDMapStyle {
     }
 
     // HUDPOS1004: keep the existing map instance/tiles while dragging between docks.
+#if canImport(MapLibre)
     static func apply(placement: HUDMapFadeLayout.Placement, backgroundEnabled: Bool = true, to style: MLNStyle) {
         for identifier in ["background", "water", "landuse", "building", "road-label"] {
             style.layer(withIdentifier: identifier)?.isVisible = backgroundEnabled && placement.hasBackground
         }
     }
+#endif
 
     static func zoomLevel(speedMetersPerSecond: Double?) -> Double {
         RideHUDMapCameraPolicy.zoomLevel(speedMetersPerSecond: speedMetersPerSecond)
@@ -101,6 +105,7 @@ struct RacingHUDMapSurface: View {
                             if forceRadar || !mapAvailable {
                                 RacingHUDRadar(location: location, track: track, bearingDegrees: bearingDegrees)
                             } else {
+                                #if canImport(MapLibre)
                                 RacingHUDVectorMap(
                                     location: location,
                                     track: track,
@@ -110,6 +115,9 @@ struct RacingHUDMapSurface: View {
                                     bearingDegrees: bearingDegrees,
                                     onAvailabilityChange: { mapAvailable = $0 }
                                 )
+                                #else
+                                RacingHUDRadar(location: location, track: track, bearingDegrees: bearingDegrees)
+                                #endif
                             }
                         }
                         .frame(width: featureSize.width, height: featureSize.height)
@@ -240,6 +248,7 @@ struct RideHUDMapCompassButton: View {
     }
 }
 
+#if canImport(MapLibre)
 private struct RacingHUDVectorMap: UIViewRepresentable {
     let location: RideLocationSnapshot?
     let track: [RideCoordinate]
@@ -521,6 +530,8 @@ private struct RacingHUDVectorMap: UIViewRepresentable {
     }
     """
 }
+
+#endif
 
 private struct RacingHUDRadar: View {
     let location: RideLocationSnapshot?

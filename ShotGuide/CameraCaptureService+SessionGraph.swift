@@ -885,7 +885,7 @@ extension CameraCaptureService {
             supportsZeroShutterLag: photoOutput.isZeroShutterLagSupported
                 && !LaunchArguments.has(.uiTestNoZeroShutterLag),
             supportsResponsiveCapture: photoOutput.isResponsiveCaptureSupported,
-            supportsDeferredPhotoDelivery: photoOutput.isAutoDeferredPhotoDeliverySupported
+            supportsDeferredPhotoDelivery: photoOutput.sgAutoDeferredPhotoDeliverySupported
                 && !CameraProcessingActivity.comparesWithoutAutoDeferred,
             supportsContentAwareDistortionCorrection: photoOutput.isContentAwareDistortionCorrectionSupported,
             supportsHEVC: photoOutput.availablePhotoCodecTypes.contains(.hevc),
@@ -898,7 +898,7 @@ extension CameraCaptureService {
             isZeroShutterLagEnabled: photoOutput.isZeroShutterLagEnabled,
             isResponsiveCaptureEnabled: photoOutput.isResponsiveCaptureEnabled,
             isFastCapturePrioritizationEnabled: photoOutput.isFastCapturePrioritizationEnabled,
-            isAutoDeferredPhotoDeliveryEnabled: photoOutput.isAutoDeferredPhotoDeliveryEnabled,
+            isAutoDeferredPhotoDeliveryEnabled: photoOutput.sgAutoDeferredPhotoDeliveryEnabled,
             isContentAwareDistortionCorrectionEnabled: photoOutput.isContentAwareDistortionCorrectionEnabled
         )
         let changes = plan.changes(from: current)
@@ -921,7 +921,7 @@ extension CameraCaptureService {
             photoOutput.isFastCapturePrioritizationEnabled = plan.isFastCapturePrioritizationEnabled
         }
         if changes.contains(.autoDeferredPhotoDelivery) {
-            photoOutput.isAutoDeferredPhotoDeliveryEnabled = plan.isAutoDeferredPhotoDeliveryEnabled
+            photoOutput.sgAutoDeferredPhotoDeliveryEnabled = plan.isAutoDeferredPhotoDeliveryEnabled
         }
         if changes.contains(.contentAwareDistortionCorrection) {
             photoOutput.isContentAwareDistortionCorrectionEnabled = plan.isContentAwareDistortionCorrectionEnabled

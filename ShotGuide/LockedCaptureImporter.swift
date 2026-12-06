@@ -1,5 +1,7 @@
 import Foundation
+#if !targetEnvironment(macCatalyst)
 import LockedCameraCapture
+#endif
 import Photos
 
 /// Lock Screen / Control Center captures (written by ShotGuideCaptureExtension into the locked session's
@@ -55,6 +57,7 @@ actor LockedCaptureImporter {
         guard observationTask == nil else { return }
         // Captures an earlier launch copied but could not save.
         Task { await self.savePending() }
+        #if !targetEnvironment(macCatalyst)
         observationTask = Task { [weak self] in
             for await update in LockedCameraCaptureManager.shared.sessionContentUpdates {
                 guard !Task.isCancelled else { return }
@@ -70,6 +73,7 @@ actor LockedCaptureImporter {
                 }
             }
         }
+        #endif
     }
 
     /// Saves every file waiting in `LockedCaptures`. Called on launch and on every return to the foreground.
@@ -104,7 +108,9 @@ actor LockedCaptureImporter {
             guard let copied = try Self.copySessionMediaCount(from: sourceURL, to: root) else { return }
             CameraDiagnostics.shared.record("locked_capture_imported", fields: ["file_count": String(copied)])
             // Every file is durably copied (or already saved), so the system copy can go.
+#if !targetEnvironment(macCatalyst)
             try await LockedCameraCaptureManager.shared.invalidateSessionContent(at: sourceURL)
+            #endif
             Self.markSessionReleased(root: root, session: sourceURL.standardizedFileURL.lastPathComponent)
         } catch {
             CameraDiagnostics.shared.record(error: error, event: "locked_capture_import_failed")

@@ -980,7 +980,7 @@ extension CameraCaptureController {
             angle,
             physicalOrientation: physicalOrientation,
             usesHorizonLevelRotation: !state.isLocked,
-            fixedCanvasPreviewRotation: UIDevice.current.userInterfaceIdiom == .phone
+            fixedCanvasPreviewRotation: AppOrientationGate.fixesPortraitCanvas
                 && orientationLock == .automatic
                 ? CGFloat(CameraCaptureService.portraitCanvasVideoPreviewAngle) : nil,
             sensorRotationOverrides: rotationOverrides
@@ -1234,7 +1234,7 @@ extension CameraCaptureController {
 
     func previewRotationAngle(for role: MultiCameraRole) -> CGFloat {
         let fixedPhotoCanvas = settings.mode.isPhotoMode && orientationLock == .automatic
-            && UIDevice.current.userInterfaceIdiom == .phone
+            && AppOrientationGate.fixesPortraitCanvas
         let automaticAngle = settings.mode == .video || settings.mode == .cinematic || fixedPhotoCanvas
             ? CameraCaptureService.portraitCanvasVideoPreviewAngle
             : Double(videoRotationAngle)

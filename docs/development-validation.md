@@ -52,6 +52,14 @@ xcodebuild -scheme ShotGuideCameraKit-Package \
   -derivedDataPath "/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/sim-dd" -parallel-testing-enabled NO test   # 용도가 끝나면 이 폴더를 지운다
 ```
 
+## Mac Catalyst 빌드 (IPADMAC1206)
+```sh
+xcodebuild -project "BOKKI CAM.xcodeproj" -scheme "BOKKI CAM" -destination 'generic/platform=macOS,variant=Mac Catalyst' \
+  -configuration Debug -derivedDataPath /Volumes/BOKKICamWork/tmp/<요청ID>/dd -clonedSourcePackagesDirPath /Volumes/BOKKICamWork/spm \
+  -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build-for-testing
+```
+Mac에서 `ShotGuideTests`를 실행하면 일부 테스트가 이 Mac의 사진 보관함에 테스트 영상을 저장하므로, 실행은 사용자가 정할 때만 한다. Mac에서 빠지는 테스트: 지도(MapLibre) 테스트, `MultiCamRotationTests`, `ShotGuideUITests.swift`(pinch·하드웨어 버튼).
+
 ## 실기기 단위 테스트 (ShotGuideTests)
 ```sh
 Scripts/run_device_unit_tests.sh <기기 UDID>                       # 전체

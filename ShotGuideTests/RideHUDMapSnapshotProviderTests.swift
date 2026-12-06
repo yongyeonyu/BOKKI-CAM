@@ -321,6 +321,8 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         print("MAPEXP1004 native landscape roads=\(blueRoads) footer_top=\(footerTop) old_cache_rejected=true")
     }
 
+    // MACCAT1206: snapshot options are MapLibre types; MapLibre has no Mac Catalyst slice.
+    #if canImport(MapLibre)
     @MainActor
     func testHUDSPD1003SnapshotCameraUsesSameSpeedScaleAndFixedNorth() throws {
         let styleURL = try XCTUnwrap(Bundle.main.url(forResource: RacingHUDMapStyle.resourceName, withExtension: "json"))
@@ -366,6 +368,8 @@ final class RideHUDMapSnapshotProviderTests: XCTestCase {
         XCTAssertEqual(persistedNorthUp.camera.heading, 0, accuracy: 1e-10,
             "A sample's stored orientation takes precedence over the export fallback")
     }
+
+    #endif
 
     func testMAPDIR1005CacheSignatureIncludesFallbackOrientation() throws {
         var timeline = RideTelemetryTimeline()

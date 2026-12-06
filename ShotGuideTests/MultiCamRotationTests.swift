@@ -1,3 +1,6 @@
+// MACCAT1206: RotationCoordinator.videoRotationAngleRelative is unavailable on Mac Catalyst; the Mac has no
+// multi-camera rotation to check.
+#if !targetEnvironment(macCatalyst)
 import AVFoundation
 import CameraCore
 import CameraSessionRuntime
@@ -327,3 +330,5 @@ final class MultiCamRotationTests: XCTestCase {
         XCTAssertEqual(rows.count, 40)
     }
 }
+
+#endif

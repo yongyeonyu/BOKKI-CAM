@@ -1,3 +1,5 @@
+// MACCAT1206: MapLibre has no Mac Catalyst slice, so these map tests run on iPhone and iPad only.
+#if canImport(MapLibre)
 import CoreLocation
 import CameraUI
 import enum CameraCore.RideHUDMapCameraPolicy
@@ -608,3 +610,5 @@ final class RideHUDMapExtentDiagnosticsTests: XCTestCase {
         return (x, y)
     }
 }
+
+#endif

@@ -5,7 +5,9 @@ import Foundation
 import CameraCore
 import CameraUI
 import ImageIO
+#if canImport(MapLibre)
 @preconcurrency import MapLibre
+#endif
 import UIKit
 import UniformTypeIdentifiers
 
@@ -711,6 +713,9 @@ struct RideHUDMapSnapshotProvider {
         orientation: RideHUDMapOrientation,
         backgroundEnabled: Bool
     ) async throws -> CGImage {
+        #if !canImport(MapLibre)
+        throw ProviderError.mapUnavailable("MapLibre is unavailable on this platform.")
+        #else
         let cancellation = SnapshotCancellation()
         await MainActor.run { cancellation.startObserving() }
         do {
@@ -794,8 +799,10 @@ struct RideHUDMapSnapshotProvider {
             await MainActor.run { cancellation.stopObserving() }
             throw error
         }
+        #endif
     }
 
+    #if canImport(MapLibre)
     private static func drawRoute(
         _ track: [RideCoordinate],
         in overlay: MLNMapSnapshotOverlay,
@@ -836,6 +843,7 @@ struct RideHUDMapSnapshotProvider {
         context.strokePath()
         context.restoreGState()
     }
+    #endif
 
     static func decorate(
         _ image: CGImage,
@@ -1055,6 +1063,7 @@ struct RideHUDMapSnapshotProvider {
         )
     }
 
+#if canImport(MapLibre)
     // HUDSPD1003: the options used by the actual snapshotter are also read back
     // in integration tests, including the stopped scale above the old live cap.
     static func snapshotOptions(
@@ -1082,6 +1091,7 @@ struct RideHUDMapSnapshotProvider {
         options.showsAttribution = false
         return options
     }
+    #endif
 
     private static func isValidCoordinate(latitude: Double, longitude: Double) -> Bool {
         latitude.isFinite && longitude.isFinite &&
@@ -1118,7 +1128,11 @@ struct RideHUDMapSnapshotProvider {
 
     private final class SnapshotCancellation: @unchecked Sendable {
         private let lock = NSLock()
+#if canImport(MapLibre)
         private var snapshotter: MLNMapSnapshotter?
+        #else
+        private var snapshotter: NSObject?
+        #endif
         private var gate: SnapshotContinuationGate?
         private var cancelled = false
         private var observer: NSObjectProtocol?
@@ -1139,6 +1153,7 @@ struct RideHUDMapSnapshotProvider {
             }
         }
 
+#if canImport(MapLibre)
         func set(_ snapshotter: MLNMapSnapshotter) {
             lock.lock()
             self.snapshotter = snapshotter
@@ -1146,6 +1161,7 @@ struct RideHUDMapSnapshotProvider {
             lock.unlock()
             if shouldCancel { cancelSnapshotter(snapshotter) }
         }
+        #endif
 
         func clear() {
             lock.lock()
@@ -1161,9 +1177,14 @@ struct RideHUDMapSnapshotProvider {
             let gate = self.gate
             lock.unlock()
             gate?.resume(throwing: CancellationError())
+            #if canImport(MapLibre)
             if let snapshotter { cancelSnapshotter(snapshotter) }
+            #else
+            _ = snapshotter
+            #endif
         }
 
+#if canImport(MapLibre)
         private func cancelSnapshotter(_ snapshotter: MLNMapSnapshotter) {
             if Thread.isMainThread {
                 snapshotter.cancel()
@@ -1173,6 +1194,7 @@ struct RideHUDMapSnapshotProvider {
                 }
             }
         }
+        #endif
 
         func startObserving() {
             lock.lock()
@@ -1204,6 +1226,7 @@ struct RideHUDMapSnapshotProvider {
         }
     }
 
+#if canImport(MapLibre)
     private final class SnapshotterDelegate: NSObject, MLNMapSnapshotterDelegate {
         private let placement: HUDMapFadeLayout.Placement
         private let backgroundEnabled: Bool
@@ -1231,4 +1254,5 @@ struct RideHUDMapSnapshotProvider {
             lock.unlock()
         }
     }
+    #endif
 }

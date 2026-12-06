@@ -323,7 +323,7 @@ extension CameraCaptureService {
             // TFIX1026A: the deferred-delivery switch can only change with the
             // session transaction, so a change in what we bake has to reconfigure.
             // SAVEHW1101: without deferred delivery there is no switch to change, so no rebuild.
-            || (configuredBakesPhotoEffects != bakesPhotoEffects && photoOutput.isAutoDeferredPhotoDeliverySupported)
+            || (configuredBakesPhotoEffects != bakesPhotoEffects && photoOutput.sgAutoDeferredPhotoDeliverySupported)
         CameraDiagnostics.shared.record("photo_shutter_configuration", fields: [
             "rebuild": String(needsConfiguration), "graph_matches": String(graphMatches), "input_matches": String(inputMatches),
             "bakes": "\(configuredBakesPhotoEffects)>\(bakesPhotoEffects)",
@@ -501,7 +501,7 @@ extension CameraCaptureService {
         bakesPhotoEffects = bakes
         // Re-read after the wait: a shutter, a mode change or a take may have configured the session since.
         guard isConfigured, currentSettings.mode == .photo || currentSettings.mode == .portrait,
-              session.outputs.contains(photoOutput), photoOutput.isAutoDeferredPhotoDeliverySupported,
+              session.outputs.contains(photoOutput), photoOutput.sgAutoDeferredPhotoDeliverySupported,
               configuredBakesPhotoEffects != bakes else { return }
         session.beginConfiguration()
         configurePhotoQualityPipeline(for: currentSettings)
@@ -514,7 +514,7 @@ extension CameraCaptureService {
         configuredBakesPhotoEffects = bakesPhotoEffects
         CameraDiagnostics.shared.record("photo_bake_switch_applied", fields: [
             "bakes": String(bakesPhotoEffects), "mode": currentSettings.mode.rawValue,
-            "deferred": String(photoOutput.isAutoDeferredPhotoDeliveryEnabled),
+            "deferred": String(photoOutput.sgAutoDeferredPhotoDeliveryEnabled),
             "maximum": "\(photoOutput.maxPhotoDimensions.width)x\(photoOutput.maxPhotoDimensions.height)"
         ])
         prepareStillPhotoSettings(for: currentSettings)
@@ -745,7 +745,7 @@ extension CameraCaptureService {
         // (a stamped or LUT shot, which cannot use Apple's deferred delivery) was exposed and then never
         // delivered: no photo, no error, no late arrival. Measured on A13 only; iPhone 18 Pro Max overlaps
         // such shots without loss. `captureReadiness` stays ready throughout, so the wait is on our own count.
-        if Self.serializesFullyProcessedShots, !photoOutput.isAutoDeferredPhotoDeliveryEnabled, !photoRequests.isEmpty {
+        if Self.serializesFullyProcessedShots, !photoOutput.sgAutoDeferredPhotoDeliveryEnabled, !photoRequests.isEmpty {
             let waitStarted = ProcessInfo.processInfo.systemUptime
             while !photoRequests.isEmpty,
                   ProcessInfo.processInfo.systemUptime - waitStarted < Double(Self.photoCaptureTimeoutNanoseconds) / 1e9 {
@@ -830,7 +830,7 @@ extension CameraCaptureService {
             "zero_shutter_lag": String(photoOutput.isZeroShutterLagEnabled),
             "responsive_capture": String(photoOutput.isResponsiveCaptureEnabled),
             "fast_capture_prioritization": String(photoOutput.isFastCapturePrioritizationEnabled),
-            "auto_deferred_delivery": String(photoOutput.isAutoDeferredPhotoDeliveryEnabled),
+            "auto_deferred_delivery": String(photoOutput.sgAutoDeferredPhotoDeliveryEnabled),
             "flash_mode": String(photoSettings.flashMode.rawValue),
             "thermal_state": String(ProcessInfo.processInfo.thermalState.rawValue)
         ]
@@ -1437,11 +1437,11 @@ extension CameraCaptureService {
             // A repeated call must keep the originally saved values.
             if airPodsSavedBluetoothHQ == nil {
                 airPodsSavedAudioMode = currentAudioInput?.multichannelAudioMode
-                airPodsSavedBluetoothHQ = session.configuresApplicationAudioSessionForBluetoothHighQualityRecording
+                airPodsSavedBluetoothHQ = session.sgBluetoothHighQualityRecording
             }
             currentAudioInput?.multichannelAudioMode = .none
             audioDataOutput.spatialAudioChannelLayoutTag = kAudioChannelLayoutTag_Unknown
-            session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = false
+            session.sgBluetoothHighQualityRecording = false
         } else {
             if let mode = airPodsSavedAudioMode, let input = currentAudioInput,
                input.isMultichannelAudioModeSupported(mode) {
@@ -1449,7 +1449,7 @@ extension CameraCaptureService {
                 audioDataOutput.spatialAudioChannelLayoutTag = Self.audioLayoutTag(for: input, mode: currentSettings.mode)
             }
             if let highQuality = airPodsSavedBluetoothHQ {
-                session.configuresApplicationAudioSessionForBluetoothHighQualityRecording = highQuality
+                session.sgBluetoothHighQualityRecording = highQuality
             }
             airPodsSavedAudioMode = nil
             airPodsSavedBluetoothHQ = nil
@@ -1538,7 +1538,7 @@ extension CameraCaptureService {
             && activeGraph == requestedGraph
             // TFIX1026A: a reused session keeps the photo pipeline it was built
             // with, so the deferred-delivery switch has to match too.
-            && (configuredBakesPhotoEffects == bakesPhotoEffects || !photoOutput.isAutoDeferredPhotoDeliverySupported)
+            && (configuredBakesPhotoEffects == bakesPhotoEffects || !photoOutput.sgAutoDeferredPhotoDeliverySupported)
             && currentSettings == requestedSessionSettings
             && currentVideoInput?.device.position == expectedPosition
             && (requested.lensID == nil || currentVideoInput?.device.uniqueID == requested.lensID)

@@ -318,7 +318,10 @@ struct CameraControlsView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let width = layoutSize?.width ?? proxy.size.width
+            let fullWidth = layoutSize?.width ?? proxy.size.width
+            // IPADMAC1206 (user): on iPad and Mac the bars keep a phone's width, centred, instead of spreading
+            // 14 buttons across the window. No iPhone is wider than this, so phones lay out as before.
+            let width = min(fullWidth, Self.maxControlsWidth)
             let height = layoutSize?.height ?? proxy.size.height
             // AUDIT1113 (C2): an own capsule row takes its height from the panel's budget (0 on notch/Island phones).
             let expandedHeight = CameraUIControlMetrics.expandedPanelHeight(
@@ -358,6 +361,7 @@ struct CameraControlsView: View {
                 bottomControls
             }
             .frame(width: width, height: height)
+            .frame(width: fullWidth, height: height)
             // GRIDINVIEW1112 (user): the grid menu is drawn here under its button instead of in a system popover, which
             // alone took about 70 ms to show on iPhone 11.
             .overlayPreferenceValue(CameraGridMenuAnchorKey.self) { anchor in
@@ -388,6 +392,9 @@ struct CameraControlsView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(CameraUIAccessibilityID.controls)
     }
+
+    /// IPADMAC1206: widest the controls get (iPhone Pro Max is 440 pt wide).
+    static let maxControlsWidth: CGFloat = 480
 
     /// FMTLEFT1101: status and settings buttons in the notch band (28 pt; still a comfortable target).
     static let compactStatusItemSize: CGFloat = 28

@@ -1951,7 +1951,7 @@ final class CameraProcessingTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
         // BGGPU1003A: verify the OS resource grant reaches the actual renderer.
-        let supportsGPU = BGTaskScheduler.supportedResources.contains(.gpu)
+        let supportsGPU = backgroundGPUGranted()
         await MainActor.run { BackgroundCompositionCoordinator.start(jobID: job.id, enabled: true) }
         await fulfillment(of: [completed], timeout: 45)
         let result = try await DeferredCaptureProcessing.shared.processPriority(jobID: job.id)
@@ -2387,7 +2387,7 @@ final class CameraProcessingTests: XCTestCase {
         XCTAssertNil(failed)
         XCTAssertNotNil(rejected.failureReason)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("rejected.mov").path))
-        print("PIPBG1003A realtime=320x240@30 alongsideRawWriters=2 rawFrames=15/15 fallback=\(rejected.failureReason ?? "none") bgGPU=\(BGTaskScheduler.supportedResources.contains(.gpu))")
+        print("PIPBG1003A realtime=320x240@30 alongsideRawWriters=2 rawFrames=15/15 fallback=\(rejected.failureReason ?? "none") bgGPU=\(backgroundGPUGranted())")
     }
 
     func testPIPBG1003AFused720pCPUAndGPUBenchmark() async throws {
@@ -9198,7 +9198,7 @@ extension CameraProcessingTests {
                     let connection = try XCTUnwrap(movie?.connection(with: .video) ?? data?.connection(with: .video))
                     let supported = connection.isVideoStabilizationSupported
                         && (device.activeFormat.isVideoStabilizationModeSupported(.standard)
-                            || device.activeFormat.isVideoStabilizationModeSupported(.lowLatency))
+                            || device.activeFormat.sgSupportsLowLatencyStabilization)
                     if supported { XCTAssertGreaterThan(connection.activeVideoStabilizationMode.rawValue, 0) }
                     rows.append(["sensor": device.deviceType.rawValue, "attempt": String(attempt),
                         "eis_supported": String(supported),
@@ -10600,4 +10600,13 @@ final class CameraDiagnosticsRotationTests: XCTestCase {
         XCTAssertEqual(CameraCaptureService.finiteOr(Float.nan, 50), 50)
         XCTAssertEqual(CameraCaptureService.finiteOr(Float(400), 50), 400)
     }
+}
+
+/// MACCAT1206: Mac Catalyst has no continued-processing resources; the job runs in the foreground there.
+private func backgroundGPUGranted() -> Bool {
+    #if targetEnvironment(macCatalyst)
+    false
+    #else
+    BGTaskScheduler.supportedResources.contains(.gpu)
+    #endif
 }

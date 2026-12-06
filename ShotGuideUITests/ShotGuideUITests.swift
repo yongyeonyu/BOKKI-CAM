@@ -1,3 +1,6 @@
+// MACCAT1206: these UI tests drive iPhone gestures and hardware buttons (pinch, XCUIDevice.press) that
+// Mac Catalyst does not have; on Mac the target builds empty.
+#if !targetEnvironment(macCatalyst)
 import XCTest
 import AVFoundation
 import CoreGraphics
@@ -15619,3 +15622,5 @@ final class COMBO1029Tests: XCTestCase {
         app.terminate()
     }
 }
+
+#endif

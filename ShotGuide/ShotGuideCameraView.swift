@@ -146,6 +146,8 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     @State var subWidgetMoved = false
     @State var showingVideoPrompterMenu = false
     @State var subWidgetBaseFrame: CGRect = .zero
+    /// IPADMAC1206: the camera screen's full size (safe areas included), measured by the camera surface.
+    @State var cameraSurfaceSize: CGSize = .zero
     @AppStorage("camera.rideHUD.normalizedX") var rideHUDNormalizedX = 0.70
     @AppStorage("camera.rideHUD.normalizedY") var rideHUDNormalizedY = 0.40
     @AppStorage("camera.rideHUD.scale") var rideHUDScale = 1.0
@@ -504,7 +506,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
     // and the view. Explicit orientation locks retain their display mapping.
     var singlePreviewDisplayRotation: Double {
         if camera.settings.mode.isPhotoMode {
-            return UIDevice.current.userInterfaceIdiom == .phone && camera.orientationLock == .automatic
+            return AppOrientationGate.fixesPortraitCanvas && camera.orientationLock == .automatic
                 ? 0 : cameraContentRotationDegrees
         }
         guard (camera.settings.singleCameraMode == .video || camera.settings.mode == .cinematic),
@@ -515,7 +517,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
         // HZLAND1101 (user: turning Horizon on in landscape spun the preview): since HZPREV1031 the
         // viewfinder gets the sensor frames, already on the portrait canvas like Photo's. The turn
         // below was for the old upright processed raster and rotated them a second time.
-        if UIDevice.current.userInterfaceIdiom == .phone, camera.orientationLock == .automatic {
+        if AppOrientationGate.fixesPortraitCanvas, camera.orientationLock == .automatic {
             return 0
         }
         if let locked = camera.horizonLockActivationOrientation {

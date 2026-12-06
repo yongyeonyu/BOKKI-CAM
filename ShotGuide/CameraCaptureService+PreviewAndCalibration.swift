@@ -138,7 +138,7 @@ extension CameraCaptureService {
                 + "live \(photoOutput.isLivePhotoCaptureEnabled) depth \(photoOutput.isDepthDataDeliveryEnabled) "
                 + "matte \(photoOutput.isPortraitEffectsMatteDeliveryEnabled) proraw \(photoOutput.isAppleProRAWEnabled) "
                 + "zsl \(photoOutput.isZeroShutterLagEnabled) responsive \(photoOutput.isResponsiveCaptureEnabled) "
-                + "deferred \(photoOutput.isAutoDeferredPhotoDeliveryEnabled) preset \(session.sessionPreset.rawValue) "
+                + "deferred \(photoOutput.sgAutoDeferredPhotoDeliveryEnabled) preset \(session.sessionPreset.rawValue) "
                 + "format \(currentVideoInput.map { CMVideoFormatDescriptionGetDimensions($0.device.activeFormat.formatDescription) }.map { "\($0.width)x\($0.height)" } ?? "-") "
                 + "raw \(raw.count) bayer \(raw.filter { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }.count)"
         }
@@ -148,13 +148,13 @@ extension CameraCaptureService {
             calibrationSavedPhotoFeatures = (photoOutput.isLivePhotoCaptureEnabled, photoOutput.isDepthDataDeliveryEnabled,
                                              photoOutput.isPortraitEffectsMatteDeliveryEnabled,
                                              photoOutput.isZeroShutterLagEnabled, photoOutput.isResponsiveCaptureEnabled,
-                                             photoOutput.isAutoDeferredPhotoDeliveryEnabled, session.sessionPreset,
+                                             photoOutput.sgAutoDeferredPhotoDeliveryEnabled, session.sessionPreset,
                                              currentVideoInput?.device.activeFormat)
             session.beginConfiguration()
             photoOutput.isLivePhotoCaptureEnabled = false
             photoOutput.isPortraitEffectsMatteDeliveryEnabled = false
             photoOutput.isDepthDataDeliveryEnabled = false
-            if photoOutput.isAutoDeferredPhotoDeliverySupported { photoOutput.isAutoDeferredPhotoDeliveryEnabled = false }
+            if photoOutput.sgAutoDeferredPhotoDeliverySupported { photoOutput.sgAutoDeferredPhotoDeliveryEnabled = false }
             if photoOutput.isResponsiveCaptureSupported { photoOutput.isResponsiveCaptureEnabled = false }
             if photoOutput.isZeroShutterLagSupported { photoOutput.isZeroShutterLagEnabled = false }
             session.commitConfiguration()
@@ -180,8 +180,8 @@ extension CameraCaptureService {
             }
             if saved.zsl, photoOutput.isZeroShutterLagSupported { photoOutput.isZeroShutterLagEnabled = true }
             if saved.responsive, photoOutput.isResponsiveCaptureSupported { photoOutput.isResponsiveCaptureEnabled = true }
-            if saved.deferred, photoOutput.isAutoDeferredPhotoDeliverySupported {
-                photoOutput.isAutoDeferredPhotoDeliveryEnabled = true
+            if saved.deferred, photoOutput.sgAutoDeferredPhotoDeliverySupported {
+                photoOutput.sgAutoDeferredPhotoDeliveryEnabled = true
             }
             if saved.live, photoOutput.isLivePhotoCaptureSupported { photoOutput.isLivePhotoCaptureEnabled = true }
             if saved.depth, photoOutput.isDepthDataDeliverySupported { photoOutput.isDepthDataDeliveryEnabled = true }
@@ -492,7 +492,7 @@ extension CameraCaptureService {
         result.photoQuality.supportsHEIF = photoOutput.availablePhotoCodecTypes.contains(.hevc)
         result.photoQuality.supportsZeroShutterLag = photoOutput.isZeroShutterLagSupported
         result.photoQuality.supportsResponsiveCapture = photoOutput.isResponsiveCaptureSupported
-        result.photoQuality.supportsDeferredDelivery = photoOutput.isAutoDeferredPhotoDeliverySupported
+        result.photoQuality.supportsDeferredDelivery = photoOutput.sgAutoDeferredPhotoDeliverySupported
         result.photoQuality.supportsVirtualDeviceFusion = photoOutput.isVirtualDeviceFusionSupported
         result.photoQuality.supportsContentAwareDistortionCorrection = photoOutput.isContentAwareDistortionCorrectionSupported
         result.photoQuality.supportsStillImageStabilization = supportsStillImageStabilization

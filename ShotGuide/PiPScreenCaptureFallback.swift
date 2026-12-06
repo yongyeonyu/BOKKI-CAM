@@ -1024,7 +1024,11 @@ private final class CurrentApplicationPickerWaiter: NSObject, SCContentSharingPi
                     self?.finish(.failure(PickerTimeout.error))
                 }
                 guard installTimeout(timeout) else { return }
+                #if targetEnvironment(macCatalyst)
+                picker.present()
+                #else
                 picker.presentForCurrentApplication()
+                #endif
             }
         } onCancel: { [weak self] in self?.finish(.failure(CancellationError())) }
     }
