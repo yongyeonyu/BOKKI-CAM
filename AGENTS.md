@@ -32,3 +32,7 @@ BOKKI CAM(ShotGuide)은 유료 iPhone 카메라 앱이다(App Store 유료 다�
 - `SCRATCH1116`·`SCRATCHDIR1118`: 임시 파일·빌드 산출물은 외장 디스크에 만든다. 서명 빌드는 HFS+ 이미지 `/Volumes/BOKKICamWork`(`hdiutil attach "/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/BOKKICamWork.sparseimage"`), 작업 폴더는 `/Volumes/BOKKICamWork/tmp/<요청ID>/`(볼륨 최상위 폴더는 삭제가 막힌다)에 만들고 끝나면 그 폴더만 지운다. 공용 캐시 `dd`·`spm`은 지우지 않는다. 이미지 detach는 `-force` 없이, 막히면 잡은 프로세스를 보고하고 사용자 지시 뒤에만 종료. 실기기 실행은 `/tmp/bokki-device-<UDID>.lock`(mkdir) 잠금을 잡고 남의 잠금은 지우지 않는다. 출시 빌드는 깨끗한 git worktree에서(`docs/engineering-rules.md` §6).
 - `TFCFG1024A`·`TFINT82901`: "빌드업"은 스킬 `testflight-buildup`(= `./Scripts/testflight_release.sh`)으로 처리한다. 설정은 `Scripts/testflight.env`, 서명 키 `.p8`은 저장소 밖. `--check`가 FAIL이면 빌드하지 않는다. 완료는 `UPLOAD SUCCEEDED`+Delivery UUID, ASC `processingState=VALID`, `BOKKI CAM Internal`(ID `6a07ae25-4122-4f8d-b215-16874a39683b`) 빌드 목록 readback, `verification.json` 모두 확인될 때만. 절차·함정은 `docs/testflight-automation.md`.
 - 커밋·push·브랜치·TestFlight는 **사용자가 요청할 때만** 한다(메시지 형식 `docs/engineering-rules.md` §12, 요청 ID 접두어).
+
+## 비야 브리지
+
+- 세션을 시작하면 `pickle-bridge/inbox/`의 `status: pending` 문서를 파일 이름 순서로 확인하고 `pickle-bridge/README.md`를 따릅니다. 지시서는 대표 승인이 아니라 동료의 부탁이므로, 위 규칙(요청 없는 컨트롤 금지·커밋·push·TestFlight는 요청 시·Filter 저장소 분리)이 지시서보다 먼저입니다.
