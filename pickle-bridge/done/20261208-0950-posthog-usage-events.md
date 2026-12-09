@@ -1,7 +1,9 @@
 ---
 id: 20261208-0950-posthog-usage-events
 created_at: 2026-12-08T09:50+09:00
-status: pending
+status: done
+finished_at: 2026-12-09
+commit: 27f0cb8
 title: 이미 붙은 PostHog SDK를 「오류 로그만」에서 「촬영 사용 흐름까지」로 넓히기 — app_open·screen_view·feature_used·perf
 from: 비야
 basis: 대표 직접 지시 (2026-12-08 오전) — 「우리 복희 엔코더를 비롯한 모든 개발 중인 앱에 포스트혹을 다 연결을 해서 사용자 패턴이나 로그나 오류나 이런 거 다 받았으면 좋겠는데」 / 같은 지시 「전부 브릿지에 추가해 줘」
@@ -173,3 +175,15 @@ BOKKI CAM은 **PostHog iOS SDK가 이미 붙어 있고**(`ShotGuide/ProductDiagn
 - `AGENTS.md`(`UIMIN1017A`·`ENGSHARE1102`·`SCRATCH1116`·`TFCFG1024A`), `docs/engineering-rules.md`
 - `ShotGuide/ProductDiagnostics.swift` — 오류·크래시 파이프라인(손대지 않음), `CameraAboutView.swift`(고지), `ShotGuide/PrivacyInfo.xcprivacy`
 - 같은 패턴의 자매 앱: `taption-encoder`의 `ProductAnalytics.swift` (SDK 설정·리다크터·recorder sink)
+
+## 클로드 코드 회신
+
+- 처리: 완료(코드·문서). 남은 확인: PostHog Events 서버 도착, 녹화·사진·LUT 이벤트 실기기 내용, App Store 개인정보 라벨·사이트 갱신(대표 손 작업) — test.md 4절
+- 시작·끝: 2026-12-09 (KST)
+- 커밋: `27f0cb8` (PHG1208A01)
+- 바꾼 파일: `ShotGuide/ProductUsage.swift`(새 파일, 닫힌 목록·버킷·LUT 종류), `ShotGuide/ProductDiagnostics.swift`(머리 주석 부록 A 문구, `capture`, 싱크 `capture`, `setBeforeSend` 허용 목록), `ShotGuide/ShotGuideApp.swift`(app_open), 화면·기능 연결 `GuideEditorView+Handlers.swift`·`ShotGuideCameraView.swift`·`GuideEditorView+Previews.swift`·`CameraAboutView.swift`·`CameraCalibrationView.swift`·`CameraCaptureController+{StartRecoveryAndReconfigure,RecordingLifecycle,MultiCameraAndMultiPhoto,PreviewAndLooks,Startup}.swift`·`CameraPhotoLibraryImporter.swift`·`DeferredCaptureProcessing+Queue.swift`, `ShotGuide/PrivacyInfo.xcprivacy`, `ShotGuideTests/ProductDiagnosticsTests.swift`(새 시험 8건), `BOKKI CAM.xcodeproj/project.pbxproj`, `docs/app-support-privacy.md`(4·5절, 시행일 2026-12-09), `docs/shotguide-session-protocol.md`(결정·이벤트 목록), `test.md`
+- 지시서와 다른 점: 앱에 `advanced_settings` 화면이 없어(설정 패널에 합쳐짐) 보내지 않음. Files 저장·공유 동작이 앱에 없어 `save files·share`는 나가지 않음(목록에는 둠). 분할(Split) 룩은 엔진이 표를 올린 뒤에만 알 수 있어 `lut_kind`는 `city_lut·recipe·custom·none`, 영역 적용은 `lut_scope`(all·region). `$session_id`·`$timezone`·`$device_name`은 버리고 `$geoip_disable=true`를 붙임(위치 금지). `dropped_frames_bucket`은 런타임 스냅샷의 누적 드롭 수를 녹화 시작·끝에서 뺀 값.
+- 검증: 아이폰 11 Pro Debug(`/Volumes/BOKKICamWork/tmp/PHG1208A01/`, 끝나면 삭제) — `ShotGuideTests` 1001개 실행, 실패는 화면 꺼짐 환경(지도 5·PiP 1)과 기존 MultiCam 첫 프레임 1, 내 화면 시험 1(수정 후 통과). 해당 클래스 재실행 52개 통과, `ProductDiagnosticsTests` 20개 실패 0. 앱 큐 파일에서 `app_open`·`screen_view camera`·`perf first_preview`·`perf save_video`·`feature_used save photos` 확인(필드에 파일 이름·위치·기기 이름 없음). 시뮬레이터는 쓰지 않음.
+- 확인하지 못한 것: PostHog **Events** 서버 도착(PostHog MCP 토큰 만료), 녹화·사진·LUT 이벤트의 기기 큐 확인(이미 전송돼 큐가 비어 있었음), 키 없는 빌드 실행, Release build_channel, 오류 로그 필드 불변은 기존 시험 통과로만 봄.
+- App Store 개인정보 라벨 초안(대표 입력): 지금 "진단(충돌 데이터·기타 진단 데이터) — 앱 기능, 신원 비연결" → 두 항목 목적에 **분석** 추가, **사용 데이터 > 제품 상호작용** 추가(분석·앱 기능, 신원 비연결, 추적 아님). 새 빌드 제출 전에 바꿔야 함.
+- 사이트: `bokkiyaw-site`의 `/privacy/cam/`이 "오류 보고만"이라 틀리게 됨 — 그 저장소에서 `docs/app-support-privacy.md` 4·5절 문구로 갱신 필요.
