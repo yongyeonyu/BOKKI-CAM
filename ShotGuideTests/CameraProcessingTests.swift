@@ -7654,7 +7654,9 @@ final class CameraProcessingTests: XCTestCase {
     }
 
     /// Counts pixels with the hue of the HUD accent `#3D9CFF` (blue over green over red).
-    /// Channel gaps are compared because compression and text edges darken the exact color.
+    /// Hue and saturation are compared because compression and text edges darken the exact color.
+    /// FIRSTGAP1209: the accent's hue is 211° and its saturation 0.76; the window keeps out other blues such as
+    /// system blue `#007AFF` (saturation 1) and sky blue `#87CEEB` (saturation 0.43).
     private func accentBluePixelCount(inFirstFrameOf asset: AVAsset) async throws -> Int {
         let tracks = try await asset.loadTracks(withMediaType: .video)
         let track = try XCTUnwrap(tracks.first)
@@ -7682,7 +7684,11 @@ final class CameraProcessingTests: XCTestCase {
             for x in 0..<width {
                 let pixel = row.advanced(by: x * 4)
                 let blue = Int(pixel[0]), green = Int(pixel[1]), red = Int(pixel[2])
-                if blue > 150, blue - green > 30, green - red > 20 {
+                guard blue > 150, blue > green, green > red else { continue }
+                let spread = Double(blue - red)
+                let hue = 240 + 60 * Double(red - green) / spread
+                let saturation = spread / Double(blue)
+                if (200...222).contains(hue), (0.62...0.88).contains(saturation) {
                     count += 1
                 }
             }

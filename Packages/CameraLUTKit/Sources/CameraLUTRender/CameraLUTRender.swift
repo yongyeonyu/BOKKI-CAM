@@ -98,7 +98,9 @@ public final class CameraLUTRenderer: @unchecked Sendable {
     /// ~575 KB, a 65³ one ~4.4 MB, and every imported or tuned look used to stay for the process's life).
     private var preparedCubeOrder: [UInt64] = []
     /// LUTSOKCHO1130: the prepared second tables, by look and table version (`CameraLUTSplit.entry`).
-    private var preparedBacks: [String: (version: Int, cube: CameraPreparedLUTCube)] = [:]
+    /// LUTBACK1209: only the fingerprint is kept here; the table itself lives in `preparedCubes`, so it leaves with
+    /// the other least-recently-used tables instead of staying for the process's life.
+    private var preparedBacks: [String: (version: Int, fingerprint: UInt64)] = [:]
     static let preparedCubeLimit = 8
     var preparedCubeCount: Int { cacheLock.withLock { preparedCubes.count } }
 
@@ -256,9 +258,15 @@ public final class CameraLUTRenderer: @unchecked Sendable {
     /// A look's second table prepared once per table version: the viewfinder draws a two-table look every frame.
     private func preparedBack(_ back: (cube: CubeLUT, version: Int), for lut: CubeLUT) throws -> CameraPreparedLUTCube {
         let key = CameraLUTRecipe.baseIdentifier(lut.descriptor.identifier)
-        if let kept = cacheLock.withLock({ preparedBacks[key] }), kept.version == back.version { return kept.cube }
+        let kept: CameraPreparedLUTCube? = cacheLock.withLock {
+            guard let entry = preparedBacks[key], entry.version == back.version,
+                  let cube = preparedCubes[entry.fingerprint] else { return nil }
+            touchPreparedCube(entry.fingerprint)
+            return cube
+        }
+        if let kept { return kept }
         let prepared = try prepare(back.cube)
-        cacheLock.withLock { preparedBacks[key] = (back.version, prepared) }
+        cacheLock.withLock { preparedBacks[key] = (back.version, prepared.fingerprint) }
         return prepared
     }
 

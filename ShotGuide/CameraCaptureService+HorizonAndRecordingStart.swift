@@ -337,6 +337,9 @@ extension CameraCaptureService {
             // TFIX1026A: `configuredBakesPhotoEffects` is latched by
             // `configureSession`, so it always reflects the committed graph.
             try configureSession(for: requested)
+            // FIRSTGAP1209: a graph rebuilt at the shutter has nothing prepared, and the first-shot hold reads
+            // the prepare clock; without this the clock still held the launch-time prepare and the hold was 0.
+            prepareStillPhotoSettings(for: requested)
         } else if let device = currentVideoInput?.device {
             // Keep a shutter press from rebuilding the graph, while still
             // applying the latest zoom, focus, exposure and torch controls.
@@ -362,20 +365,29 @@ extension CameraCaptureService {
         // latest failure 977 ms; 1,013 ms or more: 0 of 21). Later shots were 24 MP. First shot only,
         // waiting until 1.2 s after that prepare started.
         var startupHoldMilliseconds = 0.0
-        if firstStill, pixels > 13_000_000, pixels < 30_000_000 {
-            let prepared = Self.photoPrepareClock.withLock { $0.started }
-            if prepared > 0 {
-                startupHoldMilliseconds = min(1_200, max(0, 1_200 - (ProcessInfo.processInfo.systemUptime - prepared) * 1_000))
-                if startupHoldMilliseconds > 0 {
-                    try await Task.sleep(nanoseconds: UInt64(startupHoldMilliseconds * 1_000_000))
+        // FIRSTGAP1209: a hold or settle that is cancelled or fails must not leave the camera in `.capturingPhoto`.
+        let settleStarted: TimeInterval
+        let settleMilliseconds: Double
+        let holdsForFullSize: Bool
+        do {
+            if firstStill, pixels > 13_000_000, pixels < 30_000_000 {
+                let prepared = Self.photoPrepareClock.withLock { $0.started }
+                if prepared > 0 {
+                    startupHoldMilliseconds = min(1_200, max(0, 1_200 - (ProcessInfo.processInfo.systemUptime - prepared) * 1_000))
+                    if startupHoldMilliseconds > 0 {
+                        try await Task.sleep(nanoseconds: UInt64(startupHoldMilliseconds * 1_000_000))
+                    }
                 }
             }
+            settleStarted = ProcessInfo.processInfo.systemUptime
+            let waitedToSettle = try await settleFocusAndExposure(for: requested)
+            settleMilliseconds = (ProcessInfo.processInfo.systemUptime - settleStarted) * 1_000
+            holdsForFullSize = firstStill && waitedToSettle && pixels >= 30_000_000
+            if holdsForFullSize { try await Task.sleep(nanoseconds: 250_000_000) }
+        } catch {
+            lifecycle = .ready
+            throw error
         }
-        let settleStarted = ProcessInfo.processInfo.systemUptime
-        let waitedToSettle = try await settleFocusAndExposure(for: requested)
-        let settleMilliseconds = (ProcessInfo.processInfo.systemUptime - settleStarted) * 1_000
-        let holdsForFullSize = firstStill && waitedToSettle && pixels >= 30_000_000
-        if holdsForFullSize { try await Task.sleep(nanoseconds: 250_000_000) }
         CameraDiagnostics.shared.record("photo_shutter_settled", fields: [
             "configure_ms": String(format: "%.0f", (settleStarted - configureStarted) * 1_000),
             "settle_ms": String(format: "%.0f", settleMilliseconds),
@@ -518,6 +530,9 @@ extension CameraCaptureService {
             "maximum": "\(photoOutput.maxPhotoDimensions.width)x\(photoOutput.maxPhotoDimensions.height)"
         ])
         prepareStillPhotoSettings(for: currentSettings)
+        // FIRSTGAP1209: the bake switch rebuilds the photo pipeline and prepares it again, so the next shot is a
+        // first shot for that pipeline: a 24 MP shot within about a second of this prepare waits like one after a start.
+        awaitsFirstStillAfterStart = true
     }
 
     func capturePhotoWhileRecording(
@@ -582,6 +597,8 @@ extension CameraCaptureService {
         )
         var results: [CaptureResult] = []
         lifecycle = .capturingPhoto
+        // FIRSTGAP1209: the burst is the first shot after the rebuild above; the next single shot is not.
+        awaitsFirstStillAfterStart = false
         defer {
             if lifecycle == .capturingPhoto {
                 lifecycle = .ready

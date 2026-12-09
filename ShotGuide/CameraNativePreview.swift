@@ -536,11 +536,18 @@ final class CameraPreviewView: UIView {
         let sensorAngle = sensorDriver?.previewOrientationTargetSnapshot.map {
             CGFloat($0.previewRotationDegrees)
         }
+        #if targetEnvironment(macCatalyst)
+        // FIRSTGAP1209: a Mac camera has no gravity and the portrait angles below turned its picture 90°; the
+        // system's own angle for the camera (0 for a built-in or desk camera) is used instead.
+        _ = sensorAngle
+        let resolvedAngle = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture ?? 0
+        #else
         let resolvedAngle = usesHorizonLevelRotation
             ? sensorAngle
                 ?? rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
                 ?? rotationAngle
             : (sensorAngle ?? rotationAngle)
+        #endif
         if connection.isVideoRotationAngleSupported(resolvedAngle) {
             connection.videoRotationAngle = resolvedAngle
         }

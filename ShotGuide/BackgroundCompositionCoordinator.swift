@@ -103,6 +103,15 @@ enum BackgroundCompositionCoordinator {
             return
         }
 
+        #if targetEnvironment(macCatalyst)
+        // FIRSTGAP1209: Mac Catalyst has no continued processing task, and registering a task handler after launch
+        // can raise there; the window stays open, so the job runs here without registering.
+        pendingJobIDs.remove(jobID)
+        clearPersistedPendingJobID(jobID)
+        clearGPUSelection(for: jobID)
+        runInForeground(jobID: jobID, allowIdleRecovery: true)
+        return
+        #else
         guard UIApplication.shared.applicationState == .active else {
             releaseAndSchedule(jobID: jobID, reason: "app_not_foreground")
             return
@@ -128,6 +137,7 @@ enum BackgroundCompositionCoordinator {
             "job_id": jobID.uuidString
         ])
         preflightTasks[jobID] = Task { await prepareAndSubmit(jobID: jobID) }
+        #endif
     }
 
     private static func prepareAndSubmit(jobID: UUID) async {

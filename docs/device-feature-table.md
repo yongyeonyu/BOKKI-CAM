@@ -8,8 +8,8 @@
 - 실제로 측정한 기기는 iPhone 11 Pro(`iPhone12,3`), iPhone 18 Pro Max(`iPhone19,7`) 두 대뿐입니다. 나머지 근거는 추론입니다.
 - 고사양 LUT(LUTPIXEL1111·LUTTONE1111, 사용자 결정 2026-11-11)는 iPhone 18 Pro·Pro Max(`iPhone19,2`, `19,3`, `19,7`)에서만 켭니다. 공식 필터를 픽셀마다 계산하고 로컬 톤을 더하며, LUT 목록에 CPU 아이콘이 붙습니다. `DeviceFeatures.gradesFormulaPerPixel`.
 - 표에 없는 iPhone(이 표보다 새 기종)은 영상 LUT를 30 fps까지 실시간으로 하고 실시간 합성은 하지 않습니다(UNLISTED1114, 사용자 결정 2026-11-14). iPad는 꺼짐입니다.
-- IPADMAC1206(12/6 사용자 결정): 앱은 iPhone·iPad 빌드(`TARGETED_DEVICE_FAMILY = "1,2"`)입니다. Mac Catalyst 빌드도 되지만 Mac 앱은 필요 없어 실행·출시하지 않습니다(12/8 결정). iPad는 세로 전체 화면만(`UIRequiresFullScreen`), 위 막대와 아래 렌즈·모드 줄은 폭 480pt로 가운데(`CameraControlsView.maxControlsWidth`). Mac도 표에 없는 기기라 iPad처럼 실시간 LUT·합성·Voice Clear가 꺼집니다. 카메라 화면은 모든 기기에서 세로 캔버스입니다(`AppOrientationGate.fixesPortraitCanvas`).
-- Mac에 없는 것(MACCAT1206, 코드에서 `targetEnvironment(macCatalyst)`로 막음): HUD 지도(MapLibre에 Catalyst 슬라이스 없음, 레이더 화면으로 대체), 잠금화면 카메라 확장, 백그라운드 계속 처리(창이 열린 동안 바로 합성), 지연 사진 전달, Bluetooth 고음질 녹음, `.lowLatency` 손떨림 보정, Intel Mac(x86_64 제외, Float16).
+- IPADMAC1206(12/6 사용자 결정): 앱은 iPhone·iPad 빌드(`TARGETED_DEVICE_FAMILY = "1,2"`)이고 iPad 지원은 유지합니다(12/9 결정, App Store에 한 번 나가면 iPad를 뺄 수 없음). Mac Catalyst 빌드도 되지만 Mac 앱은 필요 없어 실행·출시하지 않습니다(12/8 결정). iPad는 세로 전체 화면만(`UIRequiresFullScreen`), 위 막대와 아래 렌즈·모드 줄은 폭 480pt로 가운데(`CameraControlsView.maxControlsWidth`). Mac도 표에 없는 기기라 iPad처럼 실시간 LUT·합성·Voice Clear가 꺼집니다. 카메라 화면은 모든 기기에서 세로 캔버스입니다(`AppOrientationGate.fixesPortraitCanvas`).
+- Mac에 없는 것(MACCAT1206, 코드에서 `targetEnvironment(macCatalyst)`로 막음): HUD 지도(MapLibre에 Catalyst 슬라이스 없음, 레이더 화면으로 대체), 잠금화면 카메라 확장, 백그라운드 계속 처리(창이 열린 동안 바로 합성, 작업 핸들러도 등록하지 않음 — FIRSTGAP1209), 지연 사진 전달, Bluetooth 고음질 녹음, `.lowLatency` 손떨림 보정, Intel Mac(x86_64 제외, Float16). 미리보기 각도는 세로 계산 대신 시스템 각도(`RotationCoordinator`, 없으면 0°)를 씁니다(FIRSTGAP1209, 실행 확인 안 함).
 - Duo는 12/6 결정으로 펼쳐도 iPhone 폭 세로 열(양옆 검은 띠)로 둡니다. 전체 화면으로 하면 화면이 몸체와 따로 돌아 아이콘이 90° 돌아가므로, 실기기가 생긴 뒤 회전 계산(`cameraContentRotationDegrees`)부터 다시 봅니다.
 - A13 iPhone 11·11 Pro·11 Pro Max는 실시간 LUT를 60 fps까지 켜되, 번짐(bloom·halation·glow)이 있는 룩은 30 fps까지입니다(4K60 번짐 룩은 프레임 누락이 커서 막음). 같은 기종들은 Multi Camera + Horizon을 끕니다(30 fps 유지 불가, 저장된 Horizon 선택을 Multi Camera로 가져가지 않음). SE(2nd)는 실시간 LUT가 꺼져 있습니다.
 - iPhone 12~17의 실시간 LUT는 4K30까지(11/5 결정). 실시간 합성은 iPhone 15 Pro 이상으로 넓혔고(LIVECOMP1107) 15 Pro~17은 미측정 추론입니다.
@@ -65,7 +65,7 @@
 
 ## iPad
 
-모두 실시간 LUT와 실시간 합성이 꺼져 있습니다. 측정한 iPad가 없습니다.
+모두 실시간 LUT와 실시간 합성이 꺼져 있습니다. 성능을 측정한 iPad는 없습니다(12/8 iPad Pro 12.9" 6세대 M2에서 화면·촬영 저장·단위 테스트만 확인).
 
 | 기종 | 식별자 | 칩 | 메모리 | 후면 카메라 수 | 후면 최대 |
 |---|---|---|---|---|---|

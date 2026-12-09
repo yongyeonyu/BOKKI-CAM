@@ -966,6 +966,9 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
             finishRender(commandBuffer: nil)
             return
         }
+        // FIRSTGAP1209: the kept Sokcho mask still holds the camera frame it came from; drop it once another
+        // look (or none) is drawn, since the fast path below never reaches `viewfinderSplitDivision`.
+        if splitMask != nil, !(item.map { CameraLUTSplit.isSplit($0.id) } ?? false) { splitMask = nil }
         if !requiresMask, !portraitMode, regionalLUT == nil, !isHDR, !colorPlan.toneMapHDRInput,
            let item, drawViewfinderLUT(item: item, intensity: intensity, rotationAngle: rotationAngle, mirrored: mirrored,
                                        fillsBounds: fillsBounds, drawable: drawable, commandBuffer: commandBuffer,
