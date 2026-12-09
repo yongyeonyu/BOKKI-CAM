@@ -10,8 +10,17 @@ import PostHog
 /// ERRSEND1126 (owner decision 2026-11-26): an error, a lost take and an interrupted camera are sent at once,
 /// with the diagnostic events that led to them (`recent_log`).
 ///
+/// PHG1208A01 (owner decision 2026-12-08, replaces "errors only"): usage events are collected too — app
+/// launch, screen entry, capture settings and outcome of a take (mode, codec, resolution, frame rate,
+/// duration bucket, dropped-frame bucket), and save durations — alongside the existing error and crash
+/// pipeline (`ProductUsage`, PostHog Events). Automatic capture stays off: no session replay, no automatic
+/// screen or lifecycle events, no element interactions, no person profile, and never a video, photo, file
+/// name, path or location. Always on when a token is present; disclosed in the privacy policy, the in-app
+/// notice and the App Store privacy label.
+///
 /// Privacy rules, enforced here rather than at each call site:
-/// - No usage events, no screen or app-lifecycle events, no session replay, no person profiles.
+/// - Usage events only from `ProductUsage`'s closed list; no session replay, no automatic screen,
+///   lifecycle or interaction events, no person profiles.
 /// - A log carries the event name, device model, app/OS versions, capture settings (mode, codec,
 ///   resolution, frame rate) and error domain/code/type. Never a photo, video, file name, path, URL,
 ///   location, typed text or an error's localized description (it can quote a file name).
@@ -190,6 +199,16 @@ enum ProductDiagnostics {
     static func isBackgroundInterruption(event: String, fields: [String: String]) -> Bool {
         (event == "capture_session_interrupted" || event == "multi_photo_service_capture_session_interrupted")
             && fields["reason"] == "1"
+    }
+
+    /// PHG1208A01: a usage event from `ProductUsage`, through the same started SDK and queue. Names outside
+    /// the closed list are dropped; properties are sanitized again in the SDK's `beforeSend`.
+    static func capture(_ name: String, properties: [String: Any]) {
+        guard started, ProductUsage.allowsEvent(name) else { return }
+        let sink = sink
+        workQueue.async {
+            sink.capture(name, properties: ProductUsage.sanitizedProperties(properties))
+        }
     }
 
     /// Tests only: returns after every report, flush and crash queued so far has reached the sink.
@@ -429,14 +448,17 @@ protocol ProductDiagnosticsSink {
     func start(projectToken: String)
     func flush()
     func log(_ level: ProductDiagnostics.Level, _ body: String, attributes: [String: String])
+    /// PHG1208A01: a usage event (PostHog Events, not Logs).
+    func capture(_ name: String, properties: [String: Any])
 }
 
 struct PostHogDiagnosticsSink: ProductDiagnosticsSink {
     func start(projectToken: String) {
         #if canImport(PostHog)
         let config = PostHogConfig(projectToken: projectToken, host: ProductDiagnostics.host)
-        // Logs only. No screen, lifecycle, interaction, exception or feature-flag traffic, and any
-        // event that would still be produced is dropped before it is queued.
+        // No automatic screen, lifecycle, interaction, exception or feature-flag traffic. PHG1208A01: only
+        // `ProductUsage`'s closed list of events is queued, with its properties sanitized again; any other
+        // event the SDK would produce is dropped.
         config.captureScreenViews = false
         config.captureApplicationLifecycleEvents = false
         config.captureElementInteractions = false
@@ -444,7 +466,11 @@ struct PostHogDiagnosticsSink: ProductDiagnosticsSink {
         config.preloadFeatureFlags = false
         config.errorTrackingConfig.autoCapture = false
         config.personProfiles = .never
-        config.setBeforeSend { _ in nil }
+        config.setBeforeSend { event in
+            guard ProductUsage.allowsEvent(event.event) else { return nil }
+            event.properties = ProductUsage.sanitizedProperties(event.properties)
+            return event
+        }
 
         config.logs.serviceName = ProductDiagnostics.serviceName
         config.logs.environment = ProductDiagnostics.environment
@@ -477,6 +503,12 @@ struct PostHogDiagnosticsSink: ProductDiagnosticsSink {
         case .error: logger.error(body, attributes: attributes)
         case .fatal: logger.fatal(body, attributes: attributes)
         }
+        #endif
+    }
+
+    func capture(_ name: String, properties: [String: Any]) {
+        #if canImport(PostHog)
+        PostHogSDK.shared.capture(name, properties: properties)
         #endif
     }
 }

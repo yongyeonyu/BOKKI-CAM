@@ -64,7 +64,7 @@ struct ShotGuideApp: App {
     @State private var recordedFirstActive = false
 
     init() {
-        ProductDiagnostics.start()   // POSTHOG1116: warnings and errors only, before anything can fail
+        ProductDiagnostics.start()   // POSTHOG1116 / PHG1208A01: errors and usage events, before anything can fail
         CameraLUTRecipeStore.installSaved()   // LUTRECIPE1102: before a queued take can render
         // LUTPIXEL1111 / LUTTONE1111: the high-performance looks, before any look renders (previews, photos, queued takes).
         CameraLUTHighPerformance.setEnabled(LiveLUTPolicy.gradesFormulaPerPixel)
@@ -125,6 +125,7 @@ struct ShotGuideApp: App {
                     BackgroundCompositionCoordinator.resumeForegroundOnlyWork()
                     if guideEditor == nil { guideEditor = GuideEditorView() }
                     presentsCamera = true
+                    ProductUsage.appOpened()   // PHG1208A01: once per launch
                     // LOCKSAVE1116: Lock Screen captures that could not reach Photos yet are retried on every return.
                     Task { await lockedCaptureImporter.savePending() }
                     // PSTART1025V #1: separates process start from the point SwiftUI starts

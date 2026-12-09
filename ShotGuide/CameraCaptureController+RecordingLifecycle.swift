@@ -1793,6 +1793,10 @@ extension CameraCaptureController {
                 ? "pass"
                 : "fail:\(soakCompletion.reason)"
         }
+        // PHG1208A01: one stop per take, whatever ended it.
+        var usageTake = ProductUsage.takeAttributes(settings)
+        usageTake["mode"] = recordingMode.rawValue
+        ProductUsage.takeStopped(usageTake, seconds: ctx.recordingDurationAtStop, passed: soakResult == "pass")
         isRecording = false
         recordingRegionalLUTSnapshot = nil
         isRecordingPaused = false

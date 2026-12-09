@@ -1139,6 +1139,10 @@ extension CameraCaptureController {
                     "saved": String(result.savedToPhotos),
                     "thermal_state": String(describing: ProcessInfo.processInfo.thermalState)
                 ])
+                var usagePhoto = ProductUsage.takeAttributes(settings)   // PHG1208A01
+                usagePhoto["mode"] = request.mode.rawValue
+                usagePhoto["codec"] = request.photoCodec.rawValue
+                ProductUsage.feature("photo", "capture", usagePhoto)
             } catch is CancellationError {
                 return
             } catch let reset as PhotoCaptureMediaServicesResetError {
@@ -1158,12 +1162,14 @@ extension CameraCaptureController {
                 } else {
                     publishDiagnosticsStatus("The camera restarted. The photo was not saved.")
                     notePhotoIntervalOutcome(saved: false)
+                    ProductUsage.feature("photo", "capture", result: .fail, ProductUsage.takeAttributes(captureSettings))
                 }
             } catch {
                 guard ownsResult() else { return }
                 setCaptureReliabilityFailure(for: settings.mode)
                 publishError(error)
                 notePhotoIntervalOutcome(saved: false)
+                ProductUsage.feature("photo", "capture", result: .fail, ProductUsage.takeAttributes(settings))
             }
         })
     }

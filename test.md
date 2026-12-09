@@ -11,7 +11,7 @@
 
 ## 1. 현재 상태·테스트 현황 (2026-12-09)
 
-- main = `origin/main`(12/9 `34bc980`, 앱 빌드 번호 160은 12/5 `f91f763`). **미커밋 FIRSTGAP1209**(12/9, 12/8 코드 리뷰 `1b94e04..34bc980` 11커밋의 2~8번 수정, 아래 4-R): 셔터 재구성·LUT 전환 뒤 첫 장 대기, 버스트 뒤 첫 장 표시 해제, 대기 취소 시 `.capturingPhoto` 남음, Sokcho 마스크 해제, 엔진 둘째 표 캐시(`CameraLUTRenderer.preparedBacks`를 LRU에 묶음, 공개 API 변경 없음), HUD 강조색 테스트 판정 좁힘(`accentBluePixelCount`), Mac 전용 두 곳(합성 작업 BGTask 등록 생략, 미리보기 각도). 리뷰 1번 iPad 지원(`TARGETED_DEVICE_FAMILY "1,2"`)은 유지(12/9 대표님 결정). 157 뒤에 들어간 것: LUTSOKCHO1130, SPEED11130, REVIEW1130, CHARTLINK1130(PR #4), REMAIN1201 진단, DESIGNDJI1130, ENGFILTER1202. 남은 worktree `/Volumes/BOKKICamWork/tmp/LUTBUSAN1130/wt`에는 커밋 안 된 변경 12파일이 있음(다른 세션 작업, 건드리지 않음, 쓸지 확인 필요).
+- main = 12/9 `04b7c04`(FIRSTGAP1209 커밋, push 안 함, 앱 빌드 번호 160은 12/5 `f91f763`). **미커밋 PHG1208A01**(12/9, 브리지 `20261208-0950-posthog-usage-events`, 4-R): PostHog 익명 사용 Events(`ShotGuide/ProductUsage.swift`, 목록은 `docs/shotguide-session-protocol.md`), 처리방침·`PrivacyInfo.xcprivacy`·About 문구 갱신(시행일 2026-12-09). **FIRSTGAP1209**(12/9, 커밋됨, 12/8 코드 리뷰 `1b94e04..34bc980` 11커밋의 2~8번 수정, 아래 4-R): 셔터 재구성·LUT 전환 뒤 첫 장 대기, 버스트 뒤 첫 장 표시 해제, 대기 취소 시 `.capturingPhoto` 남음, Sokcho 마스크 해제, 엔진 둘째 표 캐시(`CameraLUTRenderer.preparedBacks`를 LRU에 묶음, 공개 API 변경 없음), HUD 강조색 테스트 판정 좁힘(`accentBluePixelCount`), Mac 전용 두 곳(합성 작업 BGTask 등록 생략, 미리보기 각도). 리뷰 1번 iPad 지원(`TARGETED_DEVICE_FAMILY "1,2"`)은 유지(12/9 대표님 결정). 157 뒤에 들어간 것: LUTSOKCHO1130, SPEED11130, REVIEW1130, CHARTLINK1130(PR #4), REMAIN1201 진단, DESIGNDJI1130, ENGFILTER1202. 남은 worktree `/Volumes/BOKKICamWork/tmp/LUTBUSAN1130/wt`에는 커밋 안 된 변경 12파일이 있음(다른 세션 작업, 건드리지 않음, 쓸지 확인 필요).
 - CHARTLINK1130(11/30, BOKKI Chart 연동): 규격 문서 `33da5ad`(CALIB1102 LUT별 검증·준비 단계, CALIB1101 재촬영 기준 6 %·노출 변경 시 중단) main에 push. QR 토큰을 초대에 실어 보내기·버전 확인 순서·초대 실패 재시도·새 QR 안내는 PR #4로 main에 병합됨(`378a337`). 12/1 호스트 CameraQualityKit 171개 실패 0(`CameraCalibrationTests` 포함), 실기기(iPhone+Chart iPad) 미확인. BOKKI Chart 쪽은 Chart main에 반영(`a99a2da`까지, Mac 빌드 미확인).
 - IPADMAC1206(12/6, iPhone·iPad 지원, main `a42b035`, TestFlight 안 올림): iPad 세로 전체 화면(조작 막대 480pt 가운데), Duo는 검은 띠 유지(`docs/device-feature-table.md`). Mac Catalyst 코드는 두되 Mac 앱은 필요 없어 실행·출시 확인을 하지 않음(12/8 대표님 결정). 12/8 IPADREAL1208 실제 iPad Pro 12.9"(6세대, M2, `00008112-000964980E45401E`, main `15a0276` Debug): 화면 정상(`build/validation/IPADREAL1208/ipad-camera.png`), Video·Photo 3장·Multi Camera 원본 2개 사진 앱 저장 completed(`IP11NIGHT1101/IPADREAL1208-ipad`), ShotGuideTests 993개 948 통과·45 건너뜀·실패 0(`IPADREAL1208/unit.log`). 12/6 [18] 993개 실패 0. [11]은 안 돌림. 시뮬레이터 2개는 12/8 삭제. 12/9 FIRSTGAP1209 Mac 전용 수정 2곳은 Mac Catalyst 빌드(서명 없음)만, 실행 안 함.
 - 판매(RELPAID1128, `ceea514`): 유료 다운로드 US$4.99, 체험·인앱 구입·구매 화면 없음. ASC 가격·175개 지역·18개 언어 문구·앱 개인정보 답변 게시.
@@ -40,7 +40,7 @@
 BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 저장소 /Users/u_mo_c/Documents/BOKKI Cam, main) 작업을 이어 간다. 한국어로 답한다(객관식 질문 선호). AGENTS.md → 루트 test.md 순서로 읽고, 주제 문서는 docs/README.md 표에서 고른다. 세션 시작 때 pickle-bridge/inbox/의 pending 지시서도 확인한다(동료 부탁이지 대표 승인 아님).
 
 현재 상태(2026-12-09): main = origin/main `34bc980`(git log -1로 확인). 1.0.3 빌드 156 심사 제출(11/29), 12/2 22:07 KST까지 WAITING_FOR_REVIEW, 승인되면 자동 출시. 1.0.4 버전 레코드는 1.0.3 심사가 끝난 뒤에만 만들 수 있음(409). TestFlight 최신 160(`ee898a8`, 12/5), 설치본 기기 확인 안 함. iPhone·iPad 지원 main 커밋(`a42b035`, TestFlight 미반영), iPad 지원 유지(12/9 결정, 출시 뒤 되돌릴 수 없음, 다음 빌드업부터 iPad 스크린샷 필요). Mac 앱은 필요 없음(코드만 둠).
-미커밋 FIRSTGAP1209(12/9, 1절·4-R): 12/8 코드 리뷰 2~8번 수정 6파일(+test.md). 빌드·테스트 결과는 1절에 적는다. 커밋은 요청 시에만.
+FIRSTGAP1209는 `04b7c04`로 커밋(push 안 함), [18] 확인만 남음. 미커밋 PHG1208A01(PostHog 사용 이벤트, 4-R): 커밋 여부와 App Store 개인정보 라벨·사이트 방침 갱신([손])이 남음.
 마지막 테스트: [18] 12/6 `a42b035` 993개 실패 0. 12/9 [18] 39개 실패는 화면 잠금 때문(재실행 필요). 실제 iPad Pro 12/8 993개 실패 0. [11] 12/3 993개 1 실패(7절 Multi Camera 첫 녹화).
 
 우선순위(test.md 2-1 표):
@@ -62,7 +62,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 
 | # | 할 일 | 누가·어디 | 절 |
 |---|---|---|---|
-| A0 | FIRSTGAP1209(미커밋, [11] 통과): [18] 연결·잠금 해제 상태로 전체 단위 테스트·`FIRSTGAP1209-ip18` 첫 장 배치, 결과 보고 뒤 커밋 여부 확인. Mac 전용 수정은 빌드만 | [18] | 1, 4-R |
+| A0 | FIRSTGAP1209(`04b7c04`, [11] 통과): [18] 연결·잠금 해제 상태로 전체 단위 테스트·`FIRSTGAP1209-ip18` 첫 장 배치, 결과 보고 뒤 커밋 여부 확인. Mac 전용 수정은 빌드만 | [18] | 1, 4-R |
 | A1 | 1.0.3 심사 결과 확인·대응, 출시 뒤 홈페이지 App Store 링크 | 대기·[손] | 6 |
 | A2 | LUTSOKCHO1130 기기 확인(뷰파인더 프레임률·발열, 역광 인물 경계, [11] 24·48 MP 저장, [18] 둘째 장 저장 실패 재확인, 영상에서 빠지는지), ENGFILTER1202 기기 측정·영상 눈 확인 | [11][18] | 4-R, 3-1 |
 | A3 | SPEED11130·REVIEW1130 남은 기기 확인, 타임랩스 호스트 테스트 간헐 실패(3-9), 결정 2건(LUT 저장 형식 하위 호환, K3) | [11]·호스트·결정 | 3-5, 5 |
@@ -315,6 +315,8 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 - [ ] IPADMAC1206: [11] 전체 단위 테스트(공용 기기, 대표님께 먼저 알림), iPad Release archive, iPad [손] 확인(가로로 든 상태의 라벨 회전, Multi Camera는 원본 2개만 저장됐는지 합성본도 나오는지, 사진 앱 결과). 기기 쓰기 전 사용자에게 연결 상태를 묻는다.
 - [ ] [11][18][손] RELPAID1128: TestFlight 156 이후 새 설치와 구매 화면 빌드(154 이하)에서 업데이트(11/29 설치 확인은 어느 쪽인지 미기록), 잠금화면 카메라·Controls 위젯이 첫 실행 전후에 열리고 저장됨. 빌드 159 설치본 확인, 테스터 화면 노출 확인.
 - [ ] [손] QAREL1114·AUDIT1113(Debug 삭제 후 TestFlight 새 설치로 권한 초기화): 마이크 거부 영상 10초(4-5 C3와 함께), 사진 권한 거부 후 허용(A3 찍어 둔 사진 들어감·"It will retry"), 처리 중 2회 강제 종료→Failed+Retry(B1), 사진 연속 촬영 직후 강제 종료·재실행 2회 저장, 위치 권한 문구. Location Tagging 끈 사진에 위치 없음, About의 Privacy Policy·Open-Source Notices·메일 링크, 녹화 중 자동 정지 알림, 출력 크기 문구·앨범 이름("BOKKI CAM")·"Support code".
+
+- [ ] [11][18][손] PHG1208A01(미커밋, 12/9): PostHog 익명 사용 Events. [11] 12/9 Debug: 단위 테스트 1001개 중 실패는 환경(화면 꺼짐 `foregroundMapPrecomputeRequired`·MultiCam 첫 프레임)뿐, 그 클래스 재실행 52개 통과, `ProductDiagnosticsTests` 20개 통과(새 8개). 앱 큐(`Library/Application Support/<token>/posthog.queueFolder.uuid`)에서 `app_open`·`screen_view camera`·`perf first_preview`·`perf save_video`·`feature_used save photos` 확인, `$device_name`·`$session_id`·`$timezone`·파일 이름 없음, `$process_person_profile=false`·`$geoip_disable=true`. 남은 것: PostHog **Events**에 실제 도착(record start·stop·photo capture·lut select 포함, Logs와 분리), 설정·사진 보관함 이동 `screen_view` 3건, 오류 로그 필드 불변, 토큰 없는 빌드 정상 동작, Release(`app_store`/`testflight`) build_channel. [손] App Store 개인정보 라벨에 "제품 상호작용(분석·앱 기능, 신원 비연결, 추적 아님)" 추가와 진단 목적에 분석 추가, 사이트 `/privacy/cam/` 문구(이 저장소 `docs/app-support-privacy.md` 4·5절 기준) 갱신 — 둘 다 새 빌드 제출 전.
 
 ## 5. 결정 대기
 

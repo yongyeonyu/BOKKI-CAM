@@ -109,6 +109,7 @@ extension GuideEditorView {
 
         uiScreenInstanceID = UUID()
         recordCameraScreenEvent("camera_ui_screen_appeared")
+        ProductUsage.screen(.camera)   // PHG1208A01
         reconcileOverlayGridSelection()
         if let slot = Self.overlayPhotoFixtureSlot(arguments: ProcessInfo.processInfo.arguments) {
             var updated = camera.settings
@@ -306,6 +307,7 @@ extension GuideEditorView {
     }
 
     func recordCameraPresentation(_ surface: String, isPresented: Bool) {
+        ProductUsage.presentation(surface, isPresented: isPresented)   // PHG1208A01
         recordCameraScreenEvent("camera_ui_presentation_changed", fields: [
             "surface": surface,
             "presented": String(isPresented)
@@ -363,6 +365,7 @@ extension GuideEditorView {
         guard mode != selected else { return }
         finishLayoutEditingBeforeModeChange(to: mode, reason: "mode_binding")
         camera.selectVisibleMode(mode)
+        ProductUsage.feature("mode", "select", ["mode": mode.rawValue])   // PHG1208A01
     }
 
     func photoCaptureBox(in preview: CGRect) -> CGRect? {

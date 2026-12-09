@@ -26,6 +26,7 @@ final class CameraCalibrationRunner: ObservableObject {
     /// `token` comes from the Checker's QR code: connect to that Checker only.
     func start(camera: CameraCaptureController, token: String? = nil) {
         guard !isRunning else { return }
+        ProductUsage.feature("calibration", "start", ["entry": token == nil ? "button" : "qr"])   // PHG1208A01
         task = Task { await run(camera: camera, token: token) }
     }
 
@@ -75,6 +76,9 @@ final class CameraCalibrationRunner: ObservableObject {
                                             step: CalibrationStep(index: 0, total: 0, label: "Colour list", phase: .setup))
             try await link.captured(seq: chart.seq, ok: true)
             let patches = chart.patches.filter(\.isReliable)   // CALIB1102: clipped colours are not measured
+            ProductUsage.feature("calibration", "grid_received", [
+                "grid_kind": "colour_list", "value_bucket": patches.count >= 18 ? "18+" : "<18"
+            ])   // PHG1208A01: the BOKKI Chart (Filter) answered
             guard patches.count >= 6 else { throw CameraCalibrationAnalysis.Failure.notEnoughPatches }
             let skinTones = focus == .skin ? CalibrationSkinTones.tones : []
             let verifyNames = ["dark skin", "light skin", "neutral 5 (.70 D)", "red", "green", "blue"]
@@ -237,8 +241,10 @@ final class CameraCalibrationRunner: ObservableObject {
                 "delta_e_verify_after": String(format: "%.2f", summary.verifyAverageAfter)
             ])
             phase = .finished(profile)
+            ProductUsage.feature("calibration", "result_shown", ["focus": focus.rawValue])   // PHG1208A01
         } catch is CancellationError {
             phase = .idle
+            ProductUsage.feature("calibration", "result_shown", result: .cancel)
         } catch {
             log.append("failed: \(error.localizedDescription)")
             link.end()
@@ -247,6 +253,7 @@ final class CameraCalibrationRunner: ObservableObject {
                 "error": error.localizedDescription, "shots_folder": shots.url.path
             ])
             phase = .failed(error.localizedDescription)
+            ProductUsage.feature("calibration", "result_shown", result: .fail)
         }
         if locked { try? await camera.setCalibrationLocks(false) }
     }

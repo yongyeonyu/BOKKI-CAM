@@ -8,8 +8,10 @@
 	<array/>
 	<key>NSPrivacyCollectedDataTypes</key>
 	<!-- POSTHOG1116 (owner decision 11/16, replaces LISTURL1116): when an error occurs, error information (camera/session
-	     settings, error codes, the support code and recent diagnostic events) is sent automatically to PostHog (US) to fix the problem. No videos, photos, file names or
-	     personal data; not linked to the user, no tracking. Crashes arrive from MetricKit as type/code/signal only. -->
+	     settings, error codes, the support code and recent diagnostic events) is sent automatically to PostHog (US) to fix the problem.
+	     PHG1208A01 (owner decision 12/8): anonymous usage events are sent too (app launch, screen entry, capture settings and
+	     outcome of a take, save durations) for analytics. No videos, photos, file names, locations, filter names or personal
+	     data; not linked to the user, no person profile, no tracking. Crashes arrive from MetricKit as type/code/signal only. -->
 	<array>
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
@@ -19,7 +21,7 @@
 			<key>NSPrivacyCollectedDataTypeTracking</key>
 			<false/>
 			<key>NSPrivacyCollectedDataTypePurposes</key>
-			<array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
+			<array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string><string>NSPrivacyCollectedDataTypePurposeAnalytics</string></array>
 		</dict>
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
@@ -29,7 +31,17 @@
 			<key>NSPrivacyCollectedDataTypeTracking</key>
 			<false/>
 			<key>NSPrivacyCollectedDataTypePurposes</key>
-			<array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string></array>
+			<array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string><string>NSPrivacyCollectedDataTypePurposeAnalytics</string></array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeProductInteraction</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array><string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string><string>NSPrivacyCollectedDataTypePurposeAnalytics</string></array>
 		</dict>
 	</array>
 	<key>NSPrivacyAccessedAPITypes</key>

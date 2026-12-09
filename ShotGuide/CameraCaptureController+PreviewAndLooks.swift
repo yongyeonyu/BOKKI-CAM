@@ -398,6 +398,13 @@ extension CameraCaptureController {
     func selectEditingLUT(_ identifier: String) {
         guard !isRecording else { return }
         defer { syncLiveLUTRecording() }
+        // PHG1208A01: the look's kind only, never its (city) name.
+        let usageCleared = identifier == "identity"
+        ProductUsage.feature("lut", usageCleared ? "clear" : "select", [
+            "lut_kind": ProductUsage.lutKind(usageCleared ? nil : identifier).rawValue,
+            "lut_scope": supportsRegionalLUT && lutEditingTarget != .all ? "region" : "all",
+            "mode": settings.mode.rawValue
+        ])
         turnOffActionForLUT(identifier)
         guard supportsRegionalLUT else { selectLUT(identifier); return }
         guard availableLUTs.contains(where: { $0.id == identifier }) else { return }

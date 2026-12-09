@@ -380,6 +380,10 @@ extension DeferredCaptureProcessing {
             let identifiers = saved.originalVideoURLs.compactMap { saved.photoIdentifiers[$0.path] }
             CameraPerformanceProbe.shared.saved(identifiers)
             CameraUserNotice.post("Video saved to Photos")
+            ProductUsage.saved("save_video", seconds: ProcessInfo.processInfo.systemUptime - started,
+                               bytes: saved.originalVideoURLs.reduce(Int64(0)) { total, url in
+                                   total + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                               })   // PHG1208A01
             CameraDiagnostics.shared.record("video_originals_saved", fields: [
                 "job_id": jobID.uuidString, "asset_count": String(identifiers.count),
                 "duration_ms": String((ProcessInfo.processInfo.systemUptime - started) * 1000)

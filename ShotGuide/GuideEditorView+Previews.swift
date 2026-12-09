@@ -725,6 +725,9 @@ extension GuideEditorView {
                 }
             },
             onResolutionSelected: { id in
+                // PHG1208A01: the menu's own resolution id (e.g. `uhd4k`, `megapixels24`).
+                ProductUsage.feature("quality", "resolution_change",
+                                     ["value_bucket": id, "mode": camera.settings.mode.rawValue])
                 if photo, id == "automatic" {
                     var updated = camera.settings
                     updated.photoResolutionAutomatic = true
@@ -770,6 +773,8 @@ extension GuideEditorView {
             },
             onFrameRateSelected: { id in
                 guard let rate = Double(id) else { return }
+                ProductUsage.feature("quality", "fps_change",
+                                     ["value_bucket": "\(Int(rate.rounded()))", "mode": camera.settings.mode.rawValue])   // PHG1208A01
                 if let pane { camera.setDualAspectFrameRate(rate, pane: pane) }
                 else {
                     var updated = camera.settings

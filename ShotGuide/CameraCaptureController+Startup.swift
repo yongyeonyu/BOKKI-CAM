@@ -1020,6 +1020,7 @@ extension CameraCaptureController {
             "single_preview_frames": String(singlePreviewFrameDeliveryRequired(for: settings)),
             "microphone_readiness": microphoneReadiness.readbackValue
         ])
+        ProductUsage.firstPreviewReady(mode: expectedMode.rawValue)   // PHG1208A01: once per launch
         recordAudioWaveformWidgetState(reason: "camera_start_ready", force: true)
         scheduleAudioWaveformNoSampleCheck(generation: generation)
         // BOOTSPD001: publish camera readiness before Photos/thumbnail work.

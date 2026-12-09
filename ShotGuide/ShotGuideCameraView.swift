@@ -301,6 +301,9 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             .onChange(of: showingRecentCapture) { _, isPresented in
                 recordCameraPresentation("recent_capture", isPresented: isPresented)
             }
+            .onChange(of: showingCalibration) { _, isPresented in
+                recordCameraPresentation("calibration", isPresented: isPresented)
+            }
             .onChange(of: showingResourceStatus) { _, isPresented in
                 recordCameraPresentation("resource_status", isPresented: isPresented)
             }
@@ -887,6 +890,7 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
             get: { camera.settings },
             set: { updated in
                 let previousSlot = camera.settings.overlayGridSlot
+                ProductUsage.settingsChanged(from: camera.settings, to: updated)   // PHG1208A01
                 camera.applySettings(updated)
                 if updated.overlayGridSlot != previousSlot {
                     refreshActiveOverlayPhoto(for: updated.overlayGridSlot)

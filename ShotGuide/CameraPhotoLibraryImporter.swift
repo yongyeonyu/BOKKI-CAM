@@ -109,6 +109,8 @@ actor CameraPhotoLibraryImporter {
                 atPath: handle.directory.appendingPathComponent(job.payloadFilename).path
             )[.size] as? Int) ?? 0
             PendingPhotoLibraryMediaStore.remove(handle.directory)
+            ProductUsage.saved("save_photo", seconds: ProcessInfo.processInfo.systemUptime - commitStarted,
+                               bytes: Int64(payloadBytes))   // PHG1208A01
             CameraDiagnostics.shared.record("photo_library_save_completed", fields: [
                 "id": job.id, "asset_identifier": identifier,
                 "payload_bytes": String(payloadBytes),
@@ -158,6 +160,8 @@ actor CameraPhotoLibraryImporter {
             throw error
         }
         let commitMilliseconds = (ProcessInfo.processInfo.systemUptime - commitStarted) * 1_000
+        ProductUsage.saved("save_photo", seconds: ProcessInfo.processInfo.systemUptime - savingStarted,
+                           bytes: Int64(data.count))   // PHG1208A01
         CameraDiagnostics.shared.record("photo_library_save_completed", fields: [
             "id": pending.job.id, "asset_identifier": identifier,
             "payload_bytes": String(data.count), "staging_milliseconds": String(stagingMilliseconds),

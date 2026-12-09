@@ -13,10 +13,16 @@ final class ProductDiagnosticsTests: XCTestCase {
         func log(_ level: ProductDiagnostics.Level, _ body: String, attributes: [String: String]) {
             lock.withLock { stored.append((level, body, attributes)) }
         }
+        private var storedEvents: [(String, [String: Any])] = []
+        var events: [(String, [String: Any])] { lock.withLock { storedEvents } }
+        func capture(_ name: String, properties: [String: Any]) {
+            lock.withLock { storedEvents.append((name, properties)) }
+        }
     }
 
     override func tearDown() {
         ProductDiagnostics.stopForTests()
+        ProductUsage.resetForTests()
         super.tearDown()
     }
 
@@ -240,5 +246,127 @@ final class ProductDiagnosticsTests: XCTestCase {
                                        "multi_photo_service_capture_session_interrupted", "e8_last_failed"])
         XCTAssertEqual(mine[1].2["reason"], "2")
         XCTAssertEqual(mine[2].2["reason"], "3")
+    }
+
+    // MARK: PHG1208A01 usage events
+
+    func testUsageEventsAreAClosedList() {
+        for name in ["app_open", "screen_view", "feature_used", "perf"] {
+            XCTAssertTrue(ProductUsage.allowsEvent(name), name)
+        }
+        for name in ["$screen", "$pageview", "$autocapture", "Application Opened", "custom", "$exception"] {
+            XCTAssertFalse(ProductUsage.allowsEvent(name), name)
+        }
+    }
+
+    func testUsagePropertiesGoThroughTheRedactor() {
+        let properties = ProductUsage.sanitizedProperties([
+            "mode": "video", "fps": 60, "is_first_open": true,
+            "file_name": "IMG_0001.MOV", "location": "37.5,127.0", "city": "Busan", "user_text": "hello",
+            "result": "saved to /private/var/mobile/a/b.mov", "uptime_seconds": "99999",
+            "$device_name": "Kim's iPhone", "$session_id": "abc", "$timezone": "Asia/Seoul",
+            "$os_version": "26.0", "$process_person_profile": true
+        ])
+        XCTAssertEqual(properties["mode"] as? String, "video")
+        XCTAssertEqual(properties["fps"] as? Int, 60)
+        XCTAssertEqual(properties["is_first_open"] as? Bool, true)
+        XCTAssertEqual(properties["$os_version"] as? String, "26.0")
+        for key in ["file_name", "location", "city", "user_text", "uptime_seconds", "$device_name", "$session_id",
+                    "$timezone"] {
+            XCTAssertNil(properties[key], key)
+        }
+        XCTAssertEqual(properties["result"] as? String, "saved to <path>")
+        XCTAssertEqual(properties["$process_person_profile"] as? Bool, false)
+        XCTAssertEqual(properties["$geoip_disable"] as? Bool, true)
+    }
+
+    func testUsageEventsReachTheSinkWithCommonProperties() {
+        let sink = RecordingSink()
+        ProductDiagnostics.startForTests(sink: sink)
+        ProductUsage.feature("record", "stop", result: .fail, [
+            "mode": "video", "codec": "hevc", "resolution": "4k", "fps": 30,
+            "duration_bucket": ProductUsage.durationBucket(seconds: 42),
+            "dropped_frames_bucket": ProductUsage.droppedFramesBucket(3)
+        ])
+        ProductUsage.perf("save_photo", seconds: 0.25)
+        ProductDiagnostics.drainForTests()
+        let events = sink.events
+        XCTAssertEqual(events.map(\.0), ["feature_used", "perf"])
+        let record = events[0].1
+        XCTAssertEqual(record["feature"] as? String, "record")
+        XCTAssertEqual(record["action"] as? String, "stop")
+        XCTAssertEqual(record["result"] as? String, "fail")
+        XCTAssertEqual(record["duration_bucket"] as? String, "30s-2m")
+        XCTAssertEqual(record["dropped_frames_bucket"] as? String, "1-5")
+        XCTAssertEqual(record["app"] as? String, "bokki-cam")
+        XCTAssertEqual(record["schema"] as? Int, 1)
+        XCTAssertNotNil(record["build_channel"])
+        XCTAssertEqual(record["$process_person_profile"] as? Bool, false)
+        XCTAssertEqual(events[1].1["duration_ms"] as? Int, 250)
+        XCTAssertEqual(events[1].1["operation"] as? String, "save_photo")
+        // Usage events are not logs.
+        XCTAssertTrue(sink.logs.isEmpty)
+    }
+
+    func testUnknownUsageEventsAndActionsAreDropped() {
+        let sink = RecordingSink()
+        ProductDiagnostics.startForTests(sink: sink)
+        ProductDiagnostics.capture("custom_event", properties: ["mode": "video"])
+        ProductDiagnostics.capture("$screen", properties: [:])
+        ProductUsage.feature("record", "explode")
+        ProductUsage.feature("unknown", "select")
+        ProductUsage.perf("upload", seconds: 1)
+        ProductDiagnostics.drainForTests()
+        XCTAssertTrue(sink.events.isEmpty)
+    }
+
+    func testUsageEventsAreNotSentBeforeTheSDKStarts() {
+        let sink = RecordingSink()
+        ProductDiagnostics.startForTests(sink: sink)
+        ProductDiagnostics.stopForTests()
+        ProductUsage.feature("photo", "capture")
+        ProductDiagnostics.drainForTests()
+        XCTAssertTrue(sink.events.isEmpty)
+    }
+
+    func testScreenViewsCarryTheScreenTheyCameFrom() {
+        let sink = RecordingSink()
+        ProductDiagnostics.startForTests(sink: sink)
+        ProductUsage.screen(.camera, now: 10)
+        ProductUsage.screen(.camera, now: 11)   // same screen again: no event
+        ProductUsage.screen(.settings, now: 12.5)
+        ProductUsage.returned(to: .camera, now: 13)
+        ProductUsage.screen(.gallery, now: 14)
+        ProductDiagnostics.drainForTests()
+        let screens = sink.events.map { $0.1 }
+        XCTAssertEqual(screens.compactMap { $0["screen"] as? String }, ["camera", "settings", "gallery"])
+        XCTAssertNil(screens[0]["from_screen"])
+        XCTAssertEqual(screens[1]["from_screen"] as? String, "camera")
+        XCTAssertEqual(screens[1]["stay_ms"] as? Int, 2_500)
+        XCTAssertEqual(screens[2]["from_screen"] as? String, "camera")
+        XCTAssertEqual(screens[2]["stay_ms"] as? Int, 1_000)
+    }
+
+    func testAppOpenIsSentOncePerLaunch() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PHG1208A01-tests"))
+        defaults.removePersistentDomain(forName: "PHG1208A01-tests")
+        let sink = RecordingSink()
+        ProductDiagnostics.startForTests(sink: sink)
+        ProductUsage.appOpened(defaults: defaults)
+        ProductUsage.appOpened(defaults: defaults)
+        ProductDiagnostics.drainForTests()
+        XCTAssertEqual(sink.events.map(\.0), ["app_open"])
+        XCTAssertEqual(sink.events.first?.1["is_first_open"] as? Bool, true)
+        XCTAssertEqual(sink.events.first?.1["entry"] as? String, "direct")
+        defaults.removePersistentDomain(forName: "PHG1208A01-tests")
+    }
+
+    func testLookIdsLeaveOnlyAsAKind() {
+        XCTAssertEqual(ProductUsage.lutKind(nil), .none)
+        XCTAssertEqual(ProductUsage.lutKind("user-My Trip"), .custom)
+        XCTAssertEqual(ProductUsage.lutKind("recipe-custom"), .recipe)
+        XCTAssertEqual(ProductUsage.lutKind("shotguide-busan"), .city_lut)
+        XCTAssertEqual(ProductUsage.lutKind("identity"), .none)
+        XCTAssertEqual(ProductUsage.lutKind("shotguide-busan@0123456789abcdef"), .recipe)
     }
 }

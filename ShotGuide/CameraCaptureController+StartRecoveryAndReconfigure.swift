@@ -1180,6 +1180,7 @@ extension CameraCaptureController {
         settings requestedSettings: ShotGuideCaptureSettings? = nil,
         source: String
     ) {
+        let usageRequestedAt = ProcessInfo.processInfo.systemUptime   // PHG1208A01 perf record_start
         CameraDiagnostics.shared.record("recording_start_requested", fields: [
             "mode": (requestedSettings ?? settings).mode.rawValue,
             "source": source,
@@ -1596,6 +1597,14 @@ extension CameraCaptureController {
                     "mode": captureSettings.mode.rawValue,
                     "generation": String(generation)
                 ])
+                // PHG1208A01: a countdown is not start latency.
+                let usageTake = ProductUsage.takeAttributes(captureSettings)
+                ProductUsage.feature("record", "start", usageTake)
+                ProductUsage.takeStarted()
+                if captureSettings.timerDuration <= 0 {
+                    ProductUsage.perf("record_start", seconds: ProcessInfo.processInfo.systemUptime - usageRequestedAt,
+                                      usageTake)
+                }
             } catch is CancellationError {
                 await discardStartedRecording(
                     usesIndependentDualAspect: usesIndependentDualAspect,
@@ -1618,6 +1627,7 @@ extension CameraCaptureController {
                     "mode": captureSettings.mode.rawValue,
                     "generation": String(generation)
                 ])
+                ProductUsage.feature("record", "cancel", result: .cancel, ProductUsage.takeAttributes(captureSettings))
             } catch {
                 await discardStartedRecording(
                     usesIndependentDualAspect: usesIndependentDualAspect,
@@ -1634,6 +1644,7 @@ extension CameraCaptureController {
                     setCaptureReliabilityFailure(for: captureSettings.mode)
                     publishError(error)
                 }
+                ProductUsage.feature("record", "start", result: .fail, ProductUsage.takeAttributes(captureSettings))
                 if requestedReliabilitySoakProfile != nil {
                     reliabilitySoakFinalResultValue = "fail:recording_start"
                 }
