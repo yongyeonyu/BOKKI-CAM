@@ -97,17 +97,16 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 - [ ] REVIEW1117 의심(미확인): RAW+지역 LUT+Processed only `.blocked` 영구 미저장 / 단일 Horizon 수평본 이동 실패 시 look 손실 / enqueue 뒤 미리보기 복원 오류가 "녹화 실패"로 표시(`RecordingSession.swift`) / 정지 처리 중 모드 전환 시 aperture 등을 현재 값으로 읽음 / `publishOriginalIfRetriesExhausted`가 `.originalAndProcessed`로 강제 / 사진 접근 limited일 때 삭제 판정 오판.
 - [ ] REVIEW1111 촬영 유실: Multi Camera 한쪽 파일이 없으면 "실패" 알림(남은 쪽은 다음 실행에 거둠), 부분 결과 알림(2초)이 곧 이은 "saved"에 덮임, 무응답 사진 delegate가 Multi Photo를 막음(`MultiPhotoCaptureService.swift`).
 - [ ] PAIDQA1120 A3 후속: 30초 시간 초과 뒤 도착한 사진은 저장되나 룩·크롭·스탬프·위치 없음. 처리 중 사진이 앱 이탈·그래프 교체(`reset()`)로 끊기면 룩 없는 사진만 남거나 유실 가능(`CameraCaptureService+Completion.swift`, `+PreviewAndCalibration.swift`).
-- [ ] PAIDQA1120 D4: Horizon 렌더 실패·동작 센서 공백 때 보정 안 된 원본 크기 프레임이 보정본 크기 writer에 그대로 들어감(알림 없음, `HorizonLockFrameProcessor.swift`, `CameraVideoDataMultiplexer.swift`).
+- [ ] PAIDQA1120 D4: `HorizonLockRecorder`에서 writer 시작 크기(`expectedVideoDimensions`)와 다른 프레임 드롭+진단(`horizon_writer_frame_dimensions_mismatch`) 추가 완료(`W4FIN1214`), 실기기 회전/크기 전환 녹화 확인 남음.
 - [ ] AUDIT1113: "Processed" 저장 설정이면 원본이 처리 성공 전까지 보관함에 안 감(`DeferredCaptureProcessing+Stages.swift`). 저장 공간 정리가 실행마다 27개를 "삭제 대상"으로 판정하고 0바이트를 지우는 이유 미확인.
-- [ ] CODEREV1107: G7-7 손상 `deferred-processing.json`이 앱 활성화마다 재예약·자동 정리 없음 / G5-16 미디어 없는 잠금 촬영 세션이 매 실행 다시 들어옴 / G5-18 nominalFrameRate 0 소스가 1 fps 파생본 / G8-8 읽을 수 없는 레거시 `staging.json`이 대기열에서 빠짐 / Dual Aspect 두 소스 내보내기 실패 시 부분 출력 폴더 잔존.
+- [ ] CODEREV1107: G5-16 미디어 없는 잠금 촬영 세션이 매 실행 다시 들어옴 / G5-18 nominalFrameRate 0 소스가 1 fps 파생본 / G8-8 읽을 수 없는 레거시 `staging.json`이 대기열에서 빠짐 / Dual Aspect 두 소스 내보내기 실패 시 부분 출력 폴더 잔존. (`G7-7` 손상 `deferred-processing.json` 무한 재예약은 `STABOPT1214`에서 수정)
 - [ ] EDGE1101: 사진 stage 실패 시 소실·pending 저널 누락 영구 잔존, Photos 거부에도 "It will retry"·영상 보류 알림 없음(`git show e3ea6e4:docs/review-2026-11-01/EDGE1101.md`).
-- [ ] CINEMACOLOR1123 P3: 처리 포기 원본 게시가 플래그를 먼저 저장해 사진 앱 저장이 실패하면 수동 Retry까지 다시 안 함(`publishOriginalsIfProcessingGaveUp`), 렌더 전 실패(LUT 손상)에는 포기 게시가 안 돎, 읽을 수 없는 은퇴 표식이 무작위 jobID라 바쁜 작업 검사와 안 맞음·영상 은퇴 표식 쓰기 실패 시 중복 가능(RELREVIEW1124 영역2).
+- [ ] CINEMACOLOR1123 P3: 렌더 전 실패(LUT 손상)에는 포기 게시가 안 돎, 읽을 수 없는 은퇴 표식이 무작위 jobID라 바쁜 작업 검사와 안 맞음·영상 은퇴 표식 쓰기 실패 시 중복 가능(RELREVIEW1124 영역2). (`publishOriginalsIfProcessingGaveUp` 저장 실패 롤백은 `STABOPT1214`에서 수정)
 - [ ] 저장 큐(iPhone 14 제보): 멈춤 없는 경우의 재시작(발열 critical, 메모리 critical, 앱 이탈, 프리셋 대체 경로).
 - [ ] REVIEW1111: Horizon·공유 writer 정지에서 파일을 닫은 뒤 throw하는 경로가 임시 폴더에 파일을 남기는지(`HorizonLockRecorder.swift`, 불확실).
 
 ### 3-3. 오디오
-- [ ] REVIEW1111 AirPods(`AirPodsTrackRecorder.swift` 등): 경로 변경 뒤 엔진 재시작 1회 실패 시 끝까지 무음, `openTracks` 잠금 없는 두 스레드 접근·`installTap` ObjC 예외 미처리, 3채널 입력의 "AirPods 양쪽 채널" 변환 미동작(`AudioChannelRemap.swift`), 촬영 중 오디오 형식 변경이 Horizon writer 실패(`HorizonLockRecorder.swift`). 정지·일시정지·재개는 RELREVIEW1123에서 메인 밖으로 옮김(기기 확인은 A7).
-- [ ] CODEREV1107 G8-4: AirPods 탭 콜백이 writeLock을 잡은 채 약 1초마다 저널 JSON 인코딩·원자 교체.
+- [ ] REVIEW1111 AirPods(`AirPodsTrackRecorder.swift` 등): 경로 변경 뒤 엔진 재시작 1회 실패 시 끝까지 무음, `installTap` ObjC 예외 미처리, 3채널 입력의 "AirPods 양쪽 채널" 변환 미동작(`AudioChannelRemap.swift`), 촬영 중 오디오 형식 변경이 Horizon writer 실패(`HorizonLockRecorder.swift`). (`openTracks` 잠금 보호 및 `G8-4` 오디오 탭 저널 비동기 쓰기는 `STABOPT1214`에서 수정, 정지·일시정지·재개는 RELREVIEW1123에서 메인 밖으로 옮김, 기기 확인은 A7).
 
 ### 3-4. 화질·색·LUT
 - [ ] COLORREF1118: 입력 보정이 룩 기준이라 Multi Photo 초광각·망원에도 광각 매트릭스(렌즈별 보정 미구현). REVIEW1116: 손상·누락 기본 LUT 큐브를 `lastSkippedCubes`에만 남기고 앱(`CameraLUTLibrary.swift`)이 진단으로 안 알림. REVIEW1117: SDR P3 sRGB 밖 색 보존(`72532cd`)으로 SDR P3 스냅샷 기대값이 달라질 수 있음.
@@ -138,7 +137,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 ### 3-7. 동시성·상태·안정성
 - [ ] 보류 설정 칸이 하나라 바쁜 동안 바꾼 두 번째 변경이 첫 번째를 덮음(AUDIT1113), 카메라 시작 중 EV 변경 유실, `flipCamera`가 busy 중 조용히 무시, 볼륨 버튼·카메라 컨트롤 셔터가 바쁜 동안 꺼짐, `MultiPhotoCaptureService` 일부 상태를 큐 밖에서 읽고 씀, 녹화 중 보류된 프리뷰 바인딩 미재시도.
 - [ ] REVIEW1117 의심: `recordingStartTask = nil`로 소유권 무효화 시 `clearRecordingStartSnapshots`·`rideTelemetryReducer.cancelRecording` 건너뜀, 일부 Task 핸들이 deinit·`stopCaptureSession`에서 취소 안 됨, BGProcessingTask 패스가 우선 복구 패스와 겹침.
-- [ ] CODEREV1107 G2-16(높음): `configureSessionGraphPreservingRecording`이 주석과 달리 1회 재시도 없이 선택적 프리뷰 브랜치 실패가 녹화 준비 전체를 throw. AUDIT1113 D9: 패키지의 `commitConfiguration()` 약 30곳에 ObjC 예외 방어 없음(`prepareCalibrationRAW` 포함). 알 수 없는 버전 설정 파일이 영구 읽기 전용+손상 사본 누적. G2-27 Horizon 재구성 실패를 `try?`로 삼킴. G4-5 LUT 미리보기 실패 래치가 이후 고장을 안 알림. RELREVIEW1124 영역3 `workAllowsGPUByJobID` 읽는 곳 없음(죽은 상태). 영역8 CaptureEngine v2(`-CaptureEngineV2` 프로브 전용) `stopRecording` 영구 대기.
+- [ ] CODEREV1107: 알 수 없는 버전 설정 파일이 영구 읽기 전용+손상 사본 누적. G2-27 Horizon 재구성 실패를 `try?`로 삼킴. G4-5 LUT 미리보기 실패 래치가 이후 고장을 안 알림. RELREVIEW1124 영역3 `workAllowsGPUByJobID` 읽는 곳 없음(죽은 상태). (`G2-16` 선택적 프리뷰 1회 재시도는 `W4FIN1214`, `D9` 패키지 `commitConfiguration()` ObjC 예외 방어 및 MultiCam HDR 방어는 `STABOPT1214`, `CaptureEngine` V2 은퇴는 `0ee4b83`에서 완료)
 - [ ] `MultiCamCaptureService`가 `startRunning()`을 직접 호출, 메인 세션 읽기 잔존(`git show 1903d9a:docs/verification-history/2026-10-26-hang1026b-main-thread-session-lock.md`).
 
 ### 3-8. Multi Camera·Dual Aspect
@@ -162,11 +161,11 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 
 ### 3-11. 구조 (LITE1103 W1–W4, 패키지)
 목표 구조·통과 기준: `docs/camera-package-architecture.md` "LITE1103 목표 구조". W1 이후 착수는 5절 승인 대기.
-- [ ] W1 S1 필요할 때만 실행(모션 33 Hz·발열 타이머 2초·오디오 미터는 해당 기능이 켜졌을 때만, 프레임마다 도는 로그 문자열·잠금 제거, Release 로그 711곳). S2 선택 LUT만 읽기·Metal 커널 소스 컴파일·서비스 생성을 첫 프레임 뒤로(`.cubebin` [11] 미측정, `CameraLUTPresets`는 Filter 빌드 확인). S3 `GuideEditorView`(속성 약 230개)·`CameraControlsView`(입력 62개)를 작은 뷰로(모양 유지). S4 `CaptureEngine`(V2)을 W3에서 쓸지 지울지 보고.
-- [ ] W2 S5 프레임 경로(위험 가장 큼): Video 소프트웨어 미리보기 프레임마다 전체 복사(약 18 MB), 스코프 전체 복사, 얼굴 마스크 요청 매 프레임 생성(A5), Horizon·실시간 LUT `waitUntilCompleted`→완료 콜백(`LiveLUTMetalGrader` 대기 p50 16.9 ms). S6 `CIContext`·커맨드 큐·픽셀 풀 합치기(`MTLCreateSystemDefaultDevice` 12곳, `CIContext(` 60곳).
-- [ ] W3 세션 소유자 교체(Photo→Video→Dual Aspect→Multi Photo→Multi Camera→Creator, 옛 코드 삭제; 엔진 V2 P3~P5·`engine_v2_unapplied_settings` 포함). W4 녹화기를 `MovieWriter` 하나로(`AVAssetWriter` 12곳), 전체 저장 매트릭스 재검증.
-- [ ] Swift 6 준비(앱 `SWIFT_VERSION = 5.0`): ①`SWIFT_STRICT_CONCURRENCY = complete` Debug로 경고 집계 ②transitive import·중복 모델 정리 ③락 기반 클래스를 `Mutex`/actor로 ④`CameraCaptureService`의 `nonisolated var session` 제거 ⑤`Task.detached` ⑥앱 `@unchecked Sendable`(약 40개) ⑦앱 6.0.
-- [ ] ARCH1101: 앱이 product 없이 직접 import하는 모듈(`CameraMediaProcessing`·`CameraQualityCore`·`CameraQualityRender`·`CameraLUTRender`·`MultiCameraRecordingPolicy`)을 product/파사드로. RELPKG1005: 앱·패키지 중복 타입(`CameraLens`, `CameraLensKind`, `CaptureCapability`, `CaptureResult`, `CinematicFocusCommand`, `CaptureMetadataSnapshot`, `CameraLUTRenderer`, `NormalizedRect`, `CompletionGate`) 통합. 앱에 남은 순수 정책(`VideoCombinationFormatPolicy`·`CameraCaptureColorSpacePolicy`·`CameraQualityPolicy`·`PiPRecordingPolicy`·`CameraFeaturePolicy`·`CameraFeatureModels.swift`)을 패키지로, `CameraCore` 분할·`sources:` 목록 제거. C10 녹화 시작 commit 잔여·리팩토링 3건·경고 3건(`git show e3ea6e4:docs/review-2026-10-27/code-review-refactor-top5.md`).
+- [ ] W1 S1 발열 타이머·센서/저조도 태스크 정지 완료(`STABOPT1214`), 남은 것: 모션 33 Hz·오디오 미터 조건부 실행, 프레임당 로그/Release 로그 정리. S2 선택 LUT만 읽기·Metal 커널 소스 컴파일·서비스 생성을 첫 프레임 뒤로(`.cubebin` [11] 미측정, `CameraLUTPresets`는 Filter 빌드 확인). S3 `GuideEditorView`(속성 약 230개)·`CameraControlsView`(입력 62개)를 작은 뷰로(모양 유지). (`S4` CaptureEngine V2는 `0ee4b83`에서 은퇴 완료)
+- [ ] W2 S5 프레임 경로: `CameraPixelBufferPoolFactory.copyPixelBuffer` 적용 완료(`3135ae6`), 남은 것: Video 소프트웨어 미리보기/스코프 전체 복사 축소, 얼굴 마스크 요청 매 프레임 생성(A5), Horizon·실시간 LUT `waitUntilCompleted`→완료 콜백(`LiveLUTMetalGrader` 대기 p50 16.9 ms). (`S6` 공유 `CameraGPUResources` 통합 14곳 완료 `STABOPT1214`)
+- [ ] W3·W4: W3는 기존 프로덕션 서비스 점진 개선으로 결정(`0ee4b83`). W4 `CameraMovieWriterFactory` 통합 완료(`3135ae6`, `W4FIN1214`), 전체 저장 매트릭스 실기기 재검증 남음.
+- [ ] Swift 6 준비(앱 `SWIFT_VERSION = 5.0`): `CameraCaptureService.session` actor 격리 및 `previewSessionIdentity` 분리 완료(`3135ae6`). 남은 것: ①`SWIFT_STRICT_CONCURRENCY = complete` Debug 경고 집계 ②transitive import·중복 모델 정리 ③락 기반 클래스를 `Mutex`/actor로 ④`Task.detached` ⑤앱 `@unchecked Sendable`(약 40개) ⑥앱 6.0.
+- [ ] ARCH1101·RELPKG1005: `MultiCameraRecordingPolicy` product 노출·`CameraCore` `sources:` 제거·경고 3건·2000줄 초과 파일 분할 완료(`STABOPT1214`, `3135ae6`). 남은 것: 직접 import 모듈(`CameraMediaProcessing`·`CameraQualityCore`·`CameraQualityRender`·`CameraLUTRender`) product/파사드화, 앱·패키지 중복 타입 통합, 순수 정책 6파일 패키지 이동.
 - [ ] PAIDQA1120 리팩토링 후보(동작 변화 없음): ①끝난 영상 파일 지울지·복구할지·저장할지 판정 네 곳 → `CameraCore` 순수 정책 ②`needsReconfiguration`·`modeFormatChanged`를 패키지 순수 함수+표 테스트 ③`saveToPhotos` 뜻 분리 ④`observeSessionNotifications` 판정을 `CameraSessionRuntime`으로 ⑤`suspendForBackground`·`stopCaptureSession` 중복 25줄 ⑥타이머 카운트다운 3벌(취소 가능하게) ⑦픽셀 버퍼 풀 생성 3벌 ⑧큰 파일(`CameraCaptureController+RecordingLifecycle.swift`, `CameraCaptureService+HorizonAndRecordingStart.swift`, `DualCaptureRecordingCoordinator.swift` 각 약 1,800~2,000줄).
 
 ### 3-12. 미구현·계획 (사용자가 시작을 정할 때까지 보류)

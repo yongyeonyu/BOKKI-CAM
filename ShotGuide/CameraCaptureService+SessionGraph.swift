@@ -57,7 +57,8 @@ extension CameraCaptureService {
     func configureSessionGraph(
         for settings: ShotGuideCaptureSettings,
         preparesRecording: Bool = false,
-        horizonSupportResolution preflightedHorizonSupportResolution: HorizonLockSupportResolution? = nil
+        horizonSupportResolution preflightedHorizonSupportResolution: HorizonLockSupportResolution? = nil,
+        excludeOptionalPreviewBranch: Bool = false
     ) throws {
         // MODSW1015A: graph build timing (resolve / pre-begin / build / commit).
         let graphTimingStart = ProcessInfo.processInfo.systemUptime
@@ -137,7 +138,8 @@ extension CameraCaptureService {
         let sharedMovieData = usesSharedHighRateMovieData(for: settings)
         let graph = CaptureGraphDescriptor.forSettings(settings, sharesMovieData: sharedMovieData)
         let horizon = settings.singleCameraMode == .video && settings.horizonLockMode.isEnabled
-        let hasVideoDataConsumer = videoFrameSink != nil || timeLapseRecorder != nil || horizon || sharedMovieData
+        let includeVideoFrameSink = !excludeOptionalPreviewBranch && videoFrameSink != nil
+        let hasVideoDataConsumer = includeVideoFrameSink || timeLapseRecorder != nil || horizon || sharedMovieData
         lifecycle = .configuring
         let graphBeginUptime = ProcessInfo.processInfo.systemUptime
 
@@ -198,7 +200,7 @@ extension CameraCaptureService {
                                                        externalRouteActive: false)
             }
         }
-        let fastPreviewProxy = wantsFastIndependentVideoPreview(for: settings)
+        let fastPreviewProxy = !excludeOptionalPreviewBranch && wantsFastIndependentVideoPreview(for: settings)
         let manualDimensions = horizon || fastPreviewProxy || sharedMovieData
         if manualDimensions || (videoDataOutput.deliversPreviewSizedOutputBuffers && !fastPreviewProxy) {
             // Set the native-size policy while detached; never encode a preview proxy as 4K.
@@ -388,7 +390,7 @@ extension CameraCaptureService {
         }
         configureVideoDataOutputBufferPolicy(
             for: device,
-            previewSized: hasVideoDataConsumer && videoFrameSink != nil
+            previewSized: hasVideoDataConsumer && includeVideoFrameSink
                 && timeLapseRecorder == nil && !horizon && !sharedMovieData,
             horizonLocked: horizon
         )

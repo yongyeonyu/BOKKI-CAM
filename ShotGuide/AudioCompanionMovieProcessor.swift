@@ -1,5 +1,6 @@
 import Accelerate
 @preconcurrency import AVFoundation
+import CameraCore
 import CameraMediaProcessing
 import CameraQualityCore
 import CoreGraphics
@@ -689,23 +690,32 @@ actor AudioCompanionMovieProcessor {
         }
         reader.add(audioOutput)
 
-        try? FileManager.default.removeItem(at: outputURL)
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-        writer.metadata = metadataSnapshot?.quickTimeMetadataItems ?? []
-        let videoInput = AVAssetWriterInput(
-            mediaType: .video,
-            outputSettings: [
-                AVVideoCodecKey: AVVideoCodecType.h264,
-                AVVideoWidthKey: 1_280,
-                AVVideoHeightKey: 720,
-                AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: 450_000,
-                    AVVideoExpectedSourceFrameRateKey: 1,
-                    AVVideoMaxKeyFrameIntervalKey: 1
-                ]
-            ]
+        // W4 (LITE1103): use shared CameraMovieWriterFactory for validated video/audio inputs.
+        let writer = try CameraMovieWriterFactory.makeWriter(
+            outputURL: outputURL,
+            fileType: .mov,
+            metadata: metadataSnapshot?.quickTimeMetadataItems ?? []
         )
-        videoInput.expectsMediaDataInRealTime = false
+        let videoInput: AVAssetWriterInput
+        do {
+            videoInput = try CameraMovieWriterFactory.addValidatedInput(
+                to: writer,
+                mediaType: .video,
+                outputSettings: [
+                    AVVideoCodecKey: AVVideoCodecType.h264,
+                    AVVideoWidthKey: 1_280,
+                    AVVideoHeightKey: 720,
+                    AVVideoCompressionPropertiesKey: [
+                        AVVideoAverageBitRateKey: 450_000,
+                        AVVideoExpectedSourceFrameRateKey: 1,
+                        AVVideoMaxKeyFrameIntervalKey: 1
+                    ]
+                ],
+                expectsMediaDataInRealTime: false
+            )
+        } catch {
+            throw CaptureError.captureFailed("The \(context) writer could not be configured.")
+        }
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: videoInput,
             sourcePixelBufferAttributes: [
@@ -722,16 +732,17 @@ actor AudioCompanionMovieProcessor {
         )?.settings else {
             throw CaptureError.captureFailed("The \(context) audio writer settings are not supported.")
         }
-        let audioInput = AVAssetWriterInput(
-            mediaType: .audio,
-            outputSettings: writerAudioSettings
-        )
-        audioInput.expectsMediaDataInRealTime = false
-        guard writer.canAdd(videoInput), writer.canAdd(audioInput) else {
+        let audioInput: AVAssetWriterInput
+        do {
+            audioInput = try CameraMovieWriterFactory.addValidatedInput(
+                to: writer,
+                mediaType: .audio,
+                outputSettings: writerAudioSettings,
+                expectsMediaDataInRealTime: false
+            )
+        } catch {
             throw CaptureError.captureFailed("The \(context) writer could not be configured.")
         }
-        writer.add(videoInput)
-        writer.add(audioInput)
         guard writer.startWriting() else {
             throw writer.error ?? CaptureError.captureFailed("The \(context) writer could not be started.")
         }

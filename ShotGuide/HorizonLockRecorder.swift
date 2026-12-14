@@ -72,6 +72,9 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
+    /// PAIDQA1120 D4: raster dimensions the active writer was configured with; mismatched frames are dropped.
+    private var expectedVideoDimensions: (width: Int, height: Int)?
+    private var loggedDimensionMismatch = false
     private var originSourceSeconds: Double?
     private var pauseAnchorSourceSeconds: Double?
     private var pauseOffsetSeconds = 0.0
@@ -189,6 +192,24 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         }
         do {
             if writer == nil { try startWriter(format: format, sampleBuffer: sampleBuffer) }
+            if let expected = expectedVideoDimensions,
+               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) {
+                let actualWidth = CVPixelBufferGetWidth(pixelBuffer)
+                let actualHeight = CVPixelBufferGetHeight(pixelBuffer)
+                if actualWidth != expected.width || actualHeight != expected.height {
+                    droppedVideoFrames += 1
+                    if !loggedDimensionMismatch {
+                        loggedDimensionMismatch = true
+                        CameraDiagnostics.shared.record("horizon_writer_frame_dimensions_mismatch", fields: [
+                            "expected_width": String(expected.width),
+                            "expected_height": String(expected.height),
+                            "actual_width": String(actualWidth),
+                            "actual_height": String(actualHeight)
+                        ])
+                    }
+                    return
+                }
+            }
             guard let retimed = retimedSampleBuffer(sampleBuffer, outputSeconds: outputSeconds) else {
                 throw HorizonLockRecorderError.invalidSample
             }
@@ -507,9 +528,12 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         guard outputDimensions.isValid else {
             throw HorizonLockRecorderError.invalidSample
         }
-        try? FileManager.default.removeItem(at: outputURL)
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-        writer.metadata = metadata
+        let writer = try CameraMovieWriterFactory.makeWriter(
+            outputURL: outputURL,
+            fileType: .mov,
+            metadata: metadata,
+            removesExistingFile: true
+        )
         // AUDIT1113: Horizon, live LUT and 4K60/crop shared-movie takes survive a killed process.
         RecordingMovieFragments.apply(to: writer)
         var settings = requestedVideoSettings
@@ -549,21 +573,24 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             settings[AVVideoCompressionPropertiesKey] = compression
         }
         // A set the codec rejects becomes a failed take instead of a crash.
-        guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
-            throw HorizonLockRecorderError.writer("The video settings are not supported by the encoder.")
-        }
-        let videoInput = AVAssetWriterInput(
-            mediaType: .video,
-            outputSettings: settings,
-            sourceFormatHint: format
-        )
-        videoInput.expectsMediaDataInRealTime = true
-        if let videoMediaTimeScale { videoInput.mediaTimeScale = videoMediaTimeScale }   // APICAM1105
         // Bake the capture orientation into the track so a portrait take is
         // stored upright. Horizon Lock delivers a raw (landscape-raster) crop
         // with no rotation metadata, so without this the saved file came out
         // sideways even though the preview was correct.
-        videoInput.transform = trackTransform
+        let videoInput: AVAssetWriterInput
+        do {
+            videoInput = try CameraMovieWriterFactory.addValidatedInput(
+                to: writer,
+                mediaType: .video,
+                outputSettings: settings,
+                sourceFormatHint: format,
+                expectsMediaDataInRealTime: true,
+                transform: trackTransform
+            )
+        } catch {
+            throw HorizonLockRecorderError.writer(error.localizedDescription)
+        }
+        if let videoMediaTimeScale { videoInput.mediaTimeScale = videoMediaTimeScale }   // APICAM1105
         let audioInput: AVAssetWriterInput?
         if includeAudio {
             // AIRCRASH1018A: validated first; invalid AAC settings for the active microphone
@@ -576,9 +603,16 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
                 writer: writer, label: "horizon_lock")
             if let resolvedAudioSettings {
                 audioOutputChannels = resolvedAudioSettings[AVNumberOfChannelsKey] as? Int
-                let input = AVAssetWriterInput(mediaType: .audio, outputSettings: resolvedAudioSettings)
-                input.expectsMediaDataInRealTime = true
-                audioInput = input
+                do {
+                    audioInput = try CameraMovieWriterFactory.addValidatedInput(
+                        to: writer,
+                        mediaType: .audio,
+                        outputSettings: resolvedAudioSettings,
+                        expectsMediaDataInRealTime: true
+                    )
+                } catch {
+                    throw HorizonLockRecorderError.writer(error.localizedDescription)
+                }
             } else {
                 audioWriterUnavailable = true
                 pendingAudio.removeAll()
@@ -587,11 +621,6 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         } else {
             audioInput = nil
         }
-        guard writer.canAdd(videoInput), audioInput.map({ writer.canAdd($0) }) ?? true else {
-            throw HorizonLockRecorderError.writer("Horizon Lock writer inputs could not be added.")
-        }
-        writer.add(videoInput)
-        if let audioInput { writer.add(audioInput) }
         guard writer.startWriting() else {
             throw HorizonLockRecorderError.writer(
                 writer.error?.localizedDescription ?? "Horizon Lock writer could not start."
@@ -601,6 +630,7 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
         self.writer = writer
         self.videoInput = videoInput
         self.audioInput = audioInput
+        expectedVideoDimensions = (width: outputDimensions.width, height: outputDimensions.height)
     }
 
     /// Maps the same upright center-crop decision used by the movie exporter

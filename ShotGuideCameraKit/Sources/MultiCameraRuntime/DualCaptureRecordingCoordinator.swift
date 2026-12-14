@@ -788,8 +788,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         let backSegmentURL = segmentURL(for: .back, index: 0)
         var createdWriters: [AVAssetWriter] = []
         do {
-            let frontWriter = try AVAssetWriter(outputURL: frontSegmentURL, fileType: .mov)
-            let backWriter = try AVAssetWriter(outputURL: backSegmentURL, fileType: .mov)
+            let frontWriter = try CameraMovieWriterFactory.makeWriter(outputURL: frontSegmentURL, fileType: .mov, removesExistingFile: false)
+            let backWriter = try CameraMovieWriterFactory.makeWriter(outputURL: backSegmentURL, fileType: .mov, removesExistingFile: false)
             // AUDIT1113: a killed take keeps both originals up to the last fragment.
             // WAV stems below cannot carry fragments; A1 covers the movie originals only.
             RecordingMovieFragments.apply(to: frontWriter)
@@ -1043,7 +1043,11 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 guard let url = stemURLs[route.routeID],
                       let sample = audioPendingByRoute[route.routeID]?.first,
                       let format = CMSampleBufferGetFormatDescription(sample) else { continue }
-                let writer = try AVAssetWriter(outputURL: url, fileType: .wav)
+                let writer = try CameraMovieWriterFactory.makeWriter(
+                    outputURL: url,
+                    fileType: .wav,
+                    removesExistingFile: false
+                )
                 // AUDIT1113 (B2): a stem the writer cannot take is skipped; the movies keep recording.
                 guard let settings = resolvedAudioSettings(
                     for: format, codec: .linearPCM(bitDepth: 24), writer: writer,
@@ -1052,16 +1056,18 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                     continue
                 }
                 createdWriters.append(writer)
-                let input = AVAssetWriterInput(
-                    mediaType: .audio,
-                    outputSettings: settings,
-                    sourceFormatHint: format
-                )
-                input.expectsMediaDataInRealTime = true
-                guard writer.canAdd(input) else {
+                let input: AVAssetWriterInput
+                do {
+                    input = try CameraMovieWriterFactory.addValidatedInput(
+                        to: writer,
+                        mediaType: .audio,
+                        outputSettings: settings,
+                        sourceFormatHint: format,
+                        expectsMediaDataInRealTime: true
+                    )
+                } catch {
                     throw captureErrorFactory("The microphone WAV input could not be added.")
                 }
-                writer.add(input)
                 stemWriters[route.routeID] = writer
                 stemInputs[route.routeID] = input
             }
@@ -1733,7 +1739,11 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         adaptor: AVAssetWriterInputPixelBufferAdaptor?,
         audioInput: AVAssetWriterInput?
     ) {
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        let writer = try CameraMovieWriterFactory.makeWriter(
+            outputURL: outputURL,
+            fileType: .mov,
+            removesExistingFile: false
+        )
         RecordingMovieFragments.apply(to: writer)   // AUDIT1113
         let sourceDimensions = CMVideoFormatDescriptionGetDimensions(format)
         let needsResize = Int(sourceDimensions.width) != profile.width

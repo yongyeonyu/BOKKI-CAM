@@ -1538,15 +1538,40 @@ extension CameraCaptureService {
         refreshMicrophoneDirection()
     }
 
-    // ACTLAT1006: an optional preview must not trigger the Enhanced-audio
-    // single-input fallback. Retire an invalid graph and retry the same capture
-    // settings and session family once with only that preview branch excluded.
+    // ACTLAT1006 / CODEREV1107 G2-16: an optional preview must not trigger the
+    // Enhanced-audio single-input fallback. Retire an invalid graph and retry
+    // the same capture settings and session family once with only that preview
+    // branch excluded.
     private func configureSessionGraphPreservingRecording(
         for settings: ShotGuideCaptureSettings, preparesRecording: Bool,
         horizonSupportResolution: HorizonLockSupportResolution
     ) throws {
-        try configureSessionGraph(for: settings, preparesRecording: preparesRecording,
-            horizonSupportResolution: horizonSupportResolution)
+        do {
+            try configureSessionGraph(
+                for: settings,
+                preparesRecording: preparesRecording,
+                horizonSupportResolution: horizonSupportResolution
+            )
+        } catch {
+            guard wantsFastIndependentVideoPreview(for: settings) else {
+                throw error
+            }
+            CameraDiagnostics.shared.record(
+                error: error,
+                event: "optional_preview_branch_rejected_retrying",
+                fields: [
+                    "mode": settings.mode.rawValue,
+                    "stabilization": settings.effectiveVideoStabilizationChoice.rawValue
+                ]
+            )
+            requiresGraphReplacement = true
+            try configureSessionGraph(
+                for: settings,
+                preparesRecording: preparesRecording,
+                horizonSupportResolution: horizonSupportResolution,
+                excludeOptionalPreviewBranch: true
+            )
+        }
     }
 
     // CRASH1001A: outputs carry Fig session identity. Never attach an output
