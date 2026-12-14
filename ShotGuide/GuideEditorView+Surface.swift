@@ -789,16 +789,8 @@ extension GuideEditorView {
                             let videoBounds = rideHUDVideoBounds(in: hudProxy.size)
                             CameraOrientedOverlay(bounds: videoBounds,
                                 rotationDegrees: multiCameraLandscapePresentation ? cameraContentRotationDegrees : 0) { hudSize in
-                            RideDashboardHUD(
-                                telemetry: camera.rideTelemetry,
-                                location: camera.rideLocation,
-                                track: camera.rideTrack,
-                                authorization: camera.rideLocationAuthorization,
-                                measurementSystem: .resolved(),
-                                levelMonitor: camera.levelMonitor,
-                                forceMapRadar: camera.resourceHealth.thermalState == "serious"
-                                    || camera.resourceHealth.thermalState == "critical"
-                                    || camera.resourceHealth.memoryPressure == "critical",
+                            RideDashboardHUDContainer(
+                                camera: camera,
                                 opacity: rideHUDOpacity,
                                 isEditing: isRideHUDEditing,
                                 videoBounds: CGRect(origin: .zero, size: hudSize),
@@ -812,11 +804,8 @@ extension GuideEditorView {
                             }
                         } else {
                             let width = rideHUDWidth(in: hudProxy.size)
-                            RideSpeedometerHUD(
-                                telemetry: camera.rideTelemetry,
-                                location: camera.rideLocation,
-                                authorization: camera.rideLocationAuthorization,
-                                measurementSystem: .resolved(),
+                            RideSpeedometerHUDContainer(
+                                camera: camera,
                                 width: width,
                                 opacity: rideHUDOpacity
                             )
@@ -1380,5 +1369,60 @@ extension GuideEditorView {
     func sweepPromptRect(_ rect: CameraOverlayKit.NormalizedRect, in size: CGSize) -> CGRect {
         CGRect(x: CGFloat(rect.x) * size.width, y: CGFloat(rect.y) * size.height,
                width: CGFloat(rect.width) * size.width, height: CGFloat(rect.height) * size.height)
+    }
+}
+
+/// REVIEW1117 / W1 S3: isolate high-frequency GPS telemetry and thermal reads from
+/// `GuideEditorView.cameraSurface` so HUD ticks only re-render the HUD subtree.
+private struct RideDashboardHUDContainer: View {
+    let camera: CameraCaptureController
+    let opacity: Double
+    let isEditing: Bool
+    let videoBounds: CGRect
+    let landscapePresentation: Bool
+    @Binding var layout: RideHUDLayoutSnapshot
+    @Binding var selectedWidget: RideHUDWidgetID?
+    let onBeginEditing: (RideHUDWidgetID) -> Void
+    let onSelectionChanged: (RideHUDWidgetID?) -> Void
+    let onLayoutChanged: () -> Void
+
+    var body: some View {
+        RideDashboardHUD(
+            telemetry: camera.rideTelemetry,
+            location: camera.rideLocation,
+            track: camera.rideTrack,
+            authorization: camera.rideLocationAuthorization,
+            measurementSystem: .resolved(),
+            levelMonitor: camera.levelMonitor,
+            forceMapRadar: camera.resourceHealth.thermalState == "serious"
+                || camera.resourceHealth.thermalState == "critical"
+                || camera.resourceHealth.memoryPressure == "critical",
+            opacity: opacity,
+            isEditing: isEditing,
+            videoBounds: videoBounds,
+            landscapePresentation: landscapePresentation,
+            layout: $layout,
+            selectedWidget: $selectedWidget,
+            onBeginEditing: onBeginEditing,
+            onSelectionChanged: onSelectionChanged,
+            onLayoutChanged: onLayoutChanged
+        )
+    }
+}
+
+private struct RideSpeedometerHUDContainer: View {
+    let camera: CameraCaptureController
+    let width: CGFloat
+    let opacity: Double
+
+    var body: some View {
+        RideSpeedometerHUD(
+            telemetry: camera.rideTelemetry,
+            location: camera.rideLocation,
+            authorization: camera.rideLocationAuthorization,
+            measurementSystem: .resolved(),
+            width: width,
+            opacity: opacity
+        )
     }
 }

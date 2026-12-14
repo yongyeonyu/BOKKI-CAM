@@ -43,12 +43,13 @@ actor CameraDenoisedVideoProcessor {
             try? FileManager.default.removeItem(at: audioURL)
         }
         let renderStartedAt = Date()
-        let renderedFrameCount = try await renderVideoWithRecovery(
+        let rendered = try await renderVideoWithRecovery(
             sourceURL: sourceURL,
             width: width,
             height: height,
             outputURL: silentURL
         )
+        let renderedFrameCount = rendered.frameCount
         CameraDiagnostics.shared.record("video_denoise_render_completed", fields: [
             "duration_ms": String(Int(Date().timeIntervalSince(renderStartedAt) * 1_000)),
             "frame_count": String(renderedFrameCount),
@@ -100,6 +101,7 @@ actor CameraDenoisedVideoProcessor {
         try await mux(
             videoURL: silentURL,
             audioURL: hasAudio ? sourceURL : nil,
+            audioStartOffset: rendered.firstVideoPTS ?? .zero,
             outputURL: outputURL,
             metadataSnapshot: metadataSnapshot
         )
@@ -168,7 +170,7 @@ actor CameraDenoisedVideoProcessor {
         width: Int,
         height: Int,
         outputURL: URL
-    ) async throws -> Int {
+    ) async throws -> (frameCount: Int, firstVideoPTS: CMTime?) {
         var attempt = 1
         while true {
             do {
@@ -216,7 +218,7 @@ actor CameraDenoisedVideoProcessor {
         width: Int,
         height: Int,
         outputURL: URL
-    ) async throws -> Int {
+    ) async throws -> (frameCount: Int, firstVideoPTS: CMTime?) {
         try? FileManager.default.removeItem(at: outputURL)
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(
@@ -349,12 +351,13 @@ actor CameraDenoisedVideoProcessor {
             throw reader.error ?? writer.error
                 ?? CaptureError.captureFailed("Noise reduction video writing did not complete.")
         }
-        return renderedFrameCount
+        return (frameCount: renderedFrameCount, firstVideoPTS: firstPTS)
     }
 
     private func mux(
         videoURL: URL,
         audioURL: URL?,
+        audioStartOffset: CMTime,
         outputURL: URL,
         metadataSnapshot: CaptureMetadataSnapshot?
     ) async throws {
@@ -377,12 +380,20 @@ actor CameraDenoisedVideoProcessor {
                    withMediaType: .audio,
                    preferredTrackID: kCMPersistentTrackID_Invalid
                ) {
-                let audioDuration = min(duration, try await audioAsset.load(.duration))
-                try compositionAudio.insertTimeRange(
-                    CMTimeRange(start: .zero, duration: audioDuration),
-                    of: audio,
-                    at: .zero
-                )
+                // REVIEW1111: denoised video is rebased to .zero from firstVideoPTS; start audio at the same offset.
+                let sourceAudioDuration = try await audioAsset.load(.duration)
+                let start = audioStartOffset.isNumeric && audioStartOffset > .zero && audioStartOffset < sourceAudioDuration
+                    ? audioStartOffset
+                    : .zero
+                let availableAudio = CMTimeSubtract(sourceAudioDuration, start)
+                let audioDuration = min(duration, availableAudio)
+                if audioDuration.isNumeric, audioDuration > .zero {
+                    try compositionAudio.insertTimeRange(
+                        CMTimeRange(start: start, duration: audioDuration),
+                        of: audio,
+                        at: .zero
+                    )
+                }
             }
         }
         try? FileManager.default.removeItem(at: outputURL)

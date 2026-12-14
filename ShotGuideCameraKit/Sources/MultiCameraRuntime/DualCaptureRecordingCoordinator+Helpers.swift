@@ -67,7 +67,17 @@ extension DualCaptureRecordingCoordinator {
         guard status == kCVReturnSuccess, let destination,
               CVPixelBufferGetWidth(destination) == width,
               CVPixelBufferGetHeight(destination) == height else { return nil }
-        segmentRenderContext.render(CIImage(cvPixelBuffer: source), to: destination)
+        // REVIEW1111: scale source image to destination dimensions instead of cropping the bottom-left corner.
+        let sourceImage = CIImage(cvPixelBuffer: source)
+        let sourceExtent = sourceImage.extent
+        guard sourceExtent.width > 0, sourceExtent.height > 0 else { return nil }
+        let scaledImage = sourceImage.transformed(
+            by: CGAffineTransform(
+                scaleX: CGFloat(width) / sourceExtent.width,
+                y: CGFloat(height) / sourceExtent.height
+            )
+        )
+        segmentRenderContext.render(scaledImage, to: destination)
         return destination
     }
 

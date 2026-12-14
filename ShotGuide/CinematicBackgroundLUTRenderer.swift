@@ -96,25 +96,16 @@ enum CinematicBackgroundLUTRenderer {
             throw CaptureError.captureFailed("The background depth mask could not be created.")
         }
 
-        let context = renderContext(usesSoftwareRenderer: usesSoftwareRenderer)
-        guard let outputImage = context.createCGImage(blended, from: blended.extent) else {
-            throw CaptureError.captureFailed("The background LUT photo could not be rendered.")
-        }
-        let output = NSMutableData()
-        let type = codec == .heif ? UTType.heic : UTType.jpeg
-        guard let destination = CGImageDestinationCreateWithData(
-            output,
-            type.identifier as CFString,
-            1,
-            nil
-        ) else { throw CaptureError.captureFailed("The background LUT photo encoder could not be created.") }
-        CGImageDestinationAddImage(destination, outputImage, [
-            kCGImageDestinationLossyCompressionQuality: 1.0  // PHOTOQ1101 (user: no compression, at least Apple's size)
-        ] as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else {
-            throw CaptureError.captureFailed("The background LUT photo could not be saved.")
-        }
-        return (output as Data, resolvedMask.source)
+        // REVIEW1111: use encodedData so EXIF/TIFF/GPS metadata from sourceData is preserved.
+        return (
+            data: try encodedData(
+                blended,
+                codec: codec,
+                sourceData: imageData,
+                usesSoftwareRenderer: usesSoftwareRenderer
+            ),
+            maskSource: resolvedMask.source
+        )
     }
 
     static func orientedSourceImage(from imageData: Data) -> CIImage? {
