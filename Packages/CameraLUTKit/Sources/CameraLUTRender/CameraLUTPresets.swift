@@ -30,11 +30,15 @@ public enum CameraLUTPresets {
         ("santorini_airy", "Santorini"),
         ("copenhagen_blossom", "Copenhagen"),
         ("night_glow", "Bangkok"),
+        ("jeonju_table", "Jeonju"),   // KR10-2114: a formula with no cube file
+        ("gangneung_airy", "Gangneung"),
         // Warm, golden and film
         ("golden_years_film", "Rome"),
         ("pirate_gold", "Paris"),
         ("faded_memories", "Havana"),
         ("marrakech_desert", "Marrakech"),
+        ("geoje_warmth", "Geoje"),
+        ("suncheon_sunset", "Suncheon"),
         // Cinematic: contrast, two-tone grades and deep colour
         ("hero_cinema", "Los Angeles"),
         ("miami_neon", "Miami"),   // FORMULA1102 (user: dramatic neon at night): a formula with no cube file
@@ -47,6 +51,10 @@ public enum CameraLUTPresets {
         ("budapest_bleach", "Budapest"),
         ("bali_infrared", "Bali"),   // user: Cinematic
         ("sydney_print", "Sydney"),   // user: Cinematic. LUTPRINT1101: screen-print poster inks
+        ("mokpo_moonlit", "Mokpo"),
+        ("gyeongju_film", "Gyeongju"),
+        ("yeosu_youth", "Yeosu"),
+        ("gunsan_vintage", "Gunsan"),
         // Cool and blue
         ("maldives_vivid", "Maldives"),
         ("nice_azure", "Nice"),   // CLOUDY1111: a formula with no cube file
@@ -54,6 +62,8 @@ public enum CameraLUTPresets {
         ("helsinki_blue", "Helsinki"),
         ("stockholm_night", "Stockholm"),
         ("tromso_night", "Tromso"),   // NIGHT1111: a formula with no cube file
+        ("chuncheon_calm", "Chuncheon"),
+        ("pohang_dawn", "Pohang"),
         // Grey, selective colour and monochrome
         ("berlin_gray", "Berlin"),
         ("dublin_green", "Dublin"),
@@ -96,16 +106,20 @@ public enum CameraLUTPresets {
         "barcelona_kodachrome": "🇪🇸", "sydney_print": "🇦🇺", "zurich_gold": "🇨🇭",
         "kyoto_film": "🇯🇵", "miami_neon": "🇺🇸", "las_vegas_flip": "🇺🇸", "cape_town_steps": "🇿🇦", "new_york_pop": "🇺🇸", "brussels_comic": "🇧🇪", "rio_animation": "🇧🇷", "florence_sketch": "🇮🇹",
         "nice_azure": "🇫🇷", "tromso_night": "🇳🇴", "naples_print": "🇮🇹", "athens_white": "🇬🇷", "edinburgh_black": "🇬🇧", "london_grey": "🇬🇧", "seville_tiles": "🇪🇸", "marseille_fold": "🇫🇷",
-        "mumbai_watercolor": "🇮🇳", "mexico_city_oil": "🇲🇽", "montreal_game": "🇨🇦", "porto_film": "🇵🇹", "manila_digicam": "🇵🇭"
+        "mumbai_watercolor": "🇮🇳", "mexico_city_oil": "🇲🇽", "montreal_game": "🇨🇦", "porto_film": "🇵🇹", "manila_digicam": "🇵🇭",
+        "jeonju_table": "🇰🇷", "gangneung_airy": "🇰🇷", "geoje_warmth": "🇰🇷", "suncheon_sunset": "🇰🇷",
+        "mokpo_moonlit": "🇰🇷", "gyeongju_film": "🇰🇷", "yeosu_youth": "🇰🇷", "gunsan_vintage": "🇰🇷",
+        "chuncheon_calm": "🇰🇷", "pohang_dawn": "🇰🇷"
     ]
 
     /// LUTGROUP1101: the groups in order, as files; the short names the apps show.
     static let groups: [(name: String, files: [String])] = [
-        ("Clean", ["summer_platform", "jeju_camellia", "sokcho_backlight", "sapporo_cream", "otaru_snow", "santorini_airy", "copenhagen_blossom", "night_glow"]),
-        ("Warm", ["golden_years_film", "pirate_gold", "faded_memories", "marrakech_desert"]),
+        ("Clean", ["summer_platform", "jeju_camellia", "sokcho_backlight", "sapporo_cream", "otaru_snow", "santorini_airy", "copenhagen_blossom", "night_glow", "jeonju_table", "gangneung_airy"]),
+        ("Warm", ["golden_years_film", "pirate_gold", "faded_memories", "marrakech_desert", "geoje_warmth", "suncheon_sunset"]),
         ("Cinematic", ["hero_cinema", "miami_neon", "prague_dusk", "tokyo_street", "hanoi_90s", "kyoto_film", "zurich_gold",
-                       "barcelona_kodachrome", "budapest_bleach", "bali_infrared", "sydney_print"]),
-        ("Cool", ["maldives_vivid", "nice_azure", "oslo_fjord", "helsinki_blue", "stockholm_night", "tromso_night"]),
+                       "barcelona_kodachrome", "budapest_bleach", "bali_infrared", "sydney_print",
+                       "mokpo_moonlit", "gyeongju_film", "yeosu_youth", "gunsan_vintage"]),
+        ("Cool", ["maldives_vivid", "nice_azure", "oslo_fjord", "helsinki_blue", "stockholm_night", "tromso_night", "chuncheon_calm", "pohang_dawn"]),
         ("Mono", ["berlin_gray", "dublin_green", "vienna_duotone", "istanbul_sepia", "reykjavik_mono",
                   "athens_white", "edinburgh_black", "london_grey"]),
         ("Art", ["singapore_neon", "amsterdam_cross", "dubai_cyber", "las_vegas_flip", "seville_tiles", "marseille_fold"]),

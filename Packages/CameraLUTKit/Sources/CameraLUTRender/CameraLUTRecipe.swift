@@ -571,6 +571,111 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
                 Band(hue: 90, full: 10, fade: 26, hueShift: -40, chroma: 1.1)
             ],
             highlightWarmth: 0.012, contrast: 0.12, skinProtection: 0.9, replacesCube: true),
+        // MARK: Korean 10 (KR10-2114, 비야 브리지 20261208-2114)
+        // Clean
+        "shotguide-jeonju_table": CameraLUTRecipe(
+            bands: [
+                Band(hue: 25, full: 18, fade: 34, chromaLow: 0.05, chroma: 1.14, lightness: 0.01, chromaCeiling: 0.24),
+                Band(hue: 45, full: 16, fade: 32, chromaLow: 0.05, chroma: 1.10, chromaCeiling: 0.24),
+                Band(hue: 100, full: 20, fade: 40, hueShift: -4, chroma: 1.06),
+                Band(hue: 62, full: 22, fade: 42, chromaHigh: 0.05, chroma: 1.02),
+                Band(hue: 215, full: 20, fade: 40, chroma: 0.94)
+            ],
+            baseChroma: 1.02, warmth: 0.004, highlightWarmth: 0.008,
+            contrast: 0.06, shadows: 0.03, highlights: -0.02,
+            skinProtection: 0.9, replacesCube: true),
+        "shotguide-gangneung_airy": CameraLUTRecipe(
+            bands: [
+                Band(hue: 62, full: 24, fade: 44, chroma: 1.06, lightness: 0.03),
+                Band(hue: 245, full: 28, fade: 52, chroma: 0.80, lightness: 0.04),
+                Band(hue: 135, full: 24, fade: 46, chroma: 0.90, lightness: 0.02)
+            ],
+            baseChroma: 0.94, warmth: 0.004, shadowWarmth: 0.006, highlightWarmth: -0.014,
+            contrast: -0.04, shadows: 0.10, highlights: 0.05,
+            skinProtection: 0.85, replacesCube: true, exposure: 0.18),
+        // Warm
+        "shotguide-geoje_warmth": CameraLUTRecipe(
+            bands: [
+                Band(hue: 40, full: 20, fade: 40, hueShift: -9, chroma: 1.20),
+                Band(hue: 100, full: 26, fade: 48, hueShift: -28, chroma: 0.96, lightness: 0.02),
+                Band(hue: 62, full: 24, fade: 44, chroma: 1.06, lightness: 0.02),
+                Band(hue: 245, full: 26, fade: 50, chroma: 0.84, lightness: 0.02)
+            ],
+            baseChroma: 1.02, warmth: 0.017, shadowWarmth: 0.011, highlightWarmth: 0.018,
+            contrast: 0.05, shadows: 0.08, highlights: -0.02, highlightTint: 0.009,
+            skinProtection: 0.97, replacesCube: true),
+        "shotguide-suncheon_sunset": CameraLUTRecipe(
+            bands: [
+                Band(hue: 35, full: 22, fade: 42, hueShift: -8, chroma: 1.22),
+                Band(hue: 62, full: 24, fade: 44, chroma: 1.06, lightness: 0.01),
+                Band(hue: 145, full: 28, fade: 50, hueShift: -18, chroma: 0.76, lightness: -0.02),
+                Band(hue: 250, full: 28, fade: 52, chroma: 0.68, lightness: -0.06)
+            ],
+            baseChroma: 1.0, warmth: 0.014, shadowWarmth: 0.006, highlightWarmth: 0.020,
+            contrast: 0.16, shadows: -0.01, highlights: -0.09, highlightTint: 0.012,
+            skinProtection: 0.95, replacesCube: true, exposure: -0.03),
+        // Cinematic
+        "shotguide-mokpo_moonlit": CameraLUTRecipe(
+            bands: [
+                Band(hue: 35, full: 26, fade: 48, chromaLow: 0.05, chroma: 1.22, lightness: 0.02),
+                Band(hue: 62, full: 24, fade: 44, chromaHigh: 0.04, chroma: 1.45, lightness: 0.04),
+                Band(hue: 245, full: 30, fade: 56, chroma: 0.72, lightness: -0.03)
+            ],
+            baseChroma: 0.82, warmth: -0.006, shadowWarmth: -0.018, highlightWarmth: 0.004,
+            contrast: 0.22, shadows: -0.02, highlights: -0.08, shadowTint: 0.016,
+            skinProtection: 0.7, replacesCube: true),
+        "shotguide-gyeongju_film": CameraLUTRecipe(
+            bands: [
+                Band(hue: 60, full: 22, fade: 44, chroma: 1.05, lightness: 0.02),
+                Band(hue: 145, full: 28, fade: 52, hueShift: 12, chroma: 0.82),
+                Band(hue: 250, full: 28, fade: 52, chroma: 0.88, lightness: 0.03),
+                Band(hue: 25, full: 18, fade: 36, hueShift: 8, chroma: 0.88, lightness: 0.03)
+            ],
+            baseChroma: 0.82, warmth: 0.008, shadowWarmth: 0.014, highlightWarmth: 0.008,
+            contrast: -0.18, shadows: 0.16, highlights: -0.08, shadowTint: 0.014, highlightTint: 0.008,
+            skinProtection: 0.88, replacesCube: true),
+        "shotguide-yeosu_youth": CameraLUTRecipe(
+            bands: [
+                Band(hue: 190, full: 30, fade: 58, hueShift: 24, chroma: 1.58, lightness: 0.05),
+                Band(hue: 250, full: 28, fade: 52, chroma: 1.24, lightness: -0.03),
+                Band(hue: 135, full: 28, fade: 50, hueShift: 34, chroma: 0.80),
+                Band(hue: 62, full: 24, fade: 44, chroma: 1.08, lightness: 0.02),
+                Band(hue: 25, full: 16, fade: 32, chroma: 1.06)
+            ],
+            baseChroma: 0.98, shadowWarmth: -0.036, highlightWarmth: 0.010,
+            contrast: 0.18, shadows: 0.06, highlights: -0.06, shadowTint: -0.038,
+            skinProtection: 0.92, replacesCube: true),
+        "shotguide-gunsan_vintage": CameraLUTRecipe(
+            bands: [
+                Band(hue: 35, full: 20, fade: 40, hueShift: 5, chroma: 0.85, lightness: 0.03),
+                Band(hue: 100, full: 24, fade: 46, hueShift: -16, chroma: 0.70),
+                Band(hue: 245, full: 26, fade: 50, chroma: 0.75, lightness: -0.02),
+                Band(hue: 62, full: 22, fade: 42, chroma: 0.90, lightness: 0.02)
+            ],
+            baseChroma: 0.8, warmth: 0.008, shadowWarmth: -0.008, highlightWarmth: 0.016,
+            contrast: -0.02, shadows: 0.10, highlights: -0.10, shadowTint: -0.012, chromaDensity: 0.3,
+            skinProtection: 0.55, replacesCube: true, exposure: -0.04),
+        // Cool
+        "shotguide-chuncheon_calm": CameraLUTRecipe(
+            bands: [
+                Band(hue: 200, full: 26, fade: 52, chroma: 1.08, lightness: -0.01),
+                Band(hue: 250, full: 24, fade: 50, chroma: 0.90, lightness: -0.02),
+                Band(hue: 135, full: 26, fade: 48, hueShift: 6, chroma: 0.82, lightness: 0.01),
+                Band(hue: 55, full: 22, fade: 42, hueShift: 3, chroma: 0.92)
+            ],
+            baseChroma: 0.9, warmth: -0.012, shadowWarmth: -0.010, highlightWarmth: -0.006,
+            contrast: 0.06, shadows: 0.03, highlights: -0.03, shadowTint: -0.008,
+            skinProtection: 0.8, replacesCube: true),
+        "shotguide-pohang_dawn": CameraLUTRecipe(
+            bands: [
+                Band(hue: 240, full: 30, fade: 56, chroma: 1.15, lightness: -0.02),
+                Band(hue: 200, full: 22, fade: 46, chroma: 1.0),
+                Band(hue: 62, full: 22, fade: 42, chroma: 0.95, lightness: 0.02),
+                Band(hue: 135, full: 26, fade: 48, chroma: 0.80)
+            ],
+            baseChroma: 0.82, warmth: -0.014, shadowWarmth: -0.020, highlightWarmth: -0.008,
+            contrast: -0.06, shadows: 0.12, highlights: -0.08, shadowTint: -0.020, highlightTint: -0.008,
+            skinProtection: 0.6, replacesCube: true),
     ]
 
     private static let lock = NSLock()

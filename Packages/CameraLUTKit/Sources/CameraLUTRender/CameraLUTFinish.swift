@@ -116,6 +116,17 @@ public struct CameraLUTFinish: Equatable, Sendable, Codable {
         "shotguide-new_york_pop": CameraLUTFinish(stylize: .pop),                             // New York
         // Cinematic
         "shotguide-kyoto_film": CameraLUTFinish(halation: 0.35),                              // Kyoto
+        // Korean 10 (비야 브리지 20261208-2114): 위치에 따라 달라지는 부분만. 그레인은 넣지 않는다(영상에서 얼룩으로 읽힘).
+        "shotguide-mokpo_moonlit": CameraLUTFinish(vignette: 0.28, bloom: 0.18),              // Mokpo — 밤, 가로등 번짐
+        "shotguide-chuncheon_calm": CameraLUTFinish(bloom: 0.08),                             // Chuncheon — 맑은 공기
+        "shotguide-gyeongju_film": CameraLUTFinish(vignette: 0.06, bloom: 0.10, halation: 0.40), // Gyeongju — 필름
+        "shotguide-jeonju_table": CameraLUTFinish(bloom: 0.05),                               // Jeonju — 접시 광택만
+        "shotguide-gangneung_airy": CameraLUTFinish(bloom: 0.12),                             // Gangneung — 화사함
+        "shotguide-geoje_warmth": CameraLUTFinish(bloom: 0.10),                               // Geoje — 여행 낮
+        "shotguide-yeosu_youth": CameraLUTFinish(bloom: 0.08, halation: 0.25),                // Yeosu — 청춘영화
+        "shotguide-suncheon_sunset": CameraLUTFinish(bloom: 0.15, halation: 0.15),            // Suncheon — 낮은 해
+        "shotguide-pohang_dawn": CameraLUTFinish(vignette: 0.10, bloom: 0.12),                // Pohang — 안개
+        "shotguide-gunsan_vintage": CameraLUTFinish(vignette: 0.30, halation: 0.15),          // Gunsan — 오래된 골목
     ]
 
     /// Applies the finish scaled by the look's intensity. `canvas` is the picture's frame; an
