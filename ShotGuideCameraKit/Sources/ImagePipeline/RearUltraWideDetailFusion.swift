@@ -555,7 +555,7 @@ public final class RearUltraWideDetailFusionCore: @unchecked Sendable {
     private let measurementColorSpace: CGColorSpace
 
     public init(context: CIContext? = nil) {
-        self.context = context ?? CIContext(options: [.cacheIntermediates: false])
+        self.context = context ?? CameraGPUResources.context(.realtime)
         self.colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
             ?? CGColorSpace(name: CGColorSpace.sRGB)!
         self.measurementColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!

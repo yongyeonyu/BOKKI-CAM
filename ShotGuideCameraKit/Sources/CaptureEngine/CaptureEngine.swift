@@ -1,5 +1,6 @@
 #if os(iOS)
 @preconcurrency import AVFoundation
+import CameraCore
 import CameraModesKit
 import Foundation
 import StillModes
@@ -155,7 +156,7 @@ public actor CaptureEngine {
         var committed = false
         defer {
             if !committed {
-                session.commitConfiguration()
+                _ = try? runCatchingObjCException { session.commitConfiguration() }
                 currentGraph = nil   // the next apply rebuilds from scratch
             }
         }
@@ -199,7 +200,13 @@ public actor CaptureEngine {
             throw CaptureEngineError.commitFailed("injected")
         }
         #endif
-        session.commitConfiguration()
+        do {
+            try runCatchingObjCException { session.commitConfiguration() }
+        } catch {
+            committed = true
+            currentGraph = nil
+            throw CaptureEngineError.commitFailed(error.localizedDescription)
+        }
         committed = true
         reattachPreviews()
         observePressure(device)

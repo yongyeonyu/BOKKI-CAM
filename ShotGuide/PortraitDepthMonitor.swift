@@ -1,3 +1,4 @@
+import CameraQualityRender
 import CameraUI
 import Combine
 import CoreImage
@@ -55,7 +56,8 @@ final class DepthMonitorStore: @unchecked Sendable {
 }
 
 enum DepthMonitorRenderer {
-    private static let context = CIContext(options: [.cacheIntermediates: false])
+    // STABOPT1214 (W2 S6): reuse shared realtime CIContext.
+    private static var context: CIContext { CameraGPUResources.context(.realtime) }
     private static let thumbnailWidth: CGFloat = 96
 
     /// Heat-map thumbnail of the normalized (0…255, near = bright) depth map.

@@ -593,7 +593,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 }
                 self.session.outputs.forEach(self.session.removeOutput)
                 self.session.inputs.forEach(self.session.removeInput)
-                self.session.commitConfiguration()
+                _ = try? runCatchingObjCException { self.session.commitConfiguration() }
                 self.configuredOutputs.removeAll(keepingCapacity: false)
                 self.configuredPreviewInputs.removeAll(keepingCapacity: false)
                 self.previewConnections.removeAll(keepingCapacity: false)
@@ -1057,7 +1057,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             previewConnections.removeAll { candidate in
                 connections.contains { $0 === candidate }
             }
-            session.commitConfiguration()
+            _ = try? runCatchingObjCException { session.commitConfiguration() }
         }
         previewLayers = previewLayers.filter { _, reference in
             guard let registered = reference.layer else { return false }
@@ -1248,8 +1248,8 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 )
             }
             try connectRegisteredPreviewLayers()
-            session.commitConfiguration()
             configurationOpen = false
+            try runCatchingObjCException { session.commitConfiguration() }
             if session.hardwareCost > 1 {
                 try reducePreviewHardwareCost()
             }
@@ -1264,7 +1264,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 "video_outputs": String(previewDataOutputs.count)
             ])
         } catch {
-            if configurationOpen { session.commitConfiguration() }
+            if configurationOpen { _ = try? runCatchingObjCException { session.commitConfiguration() } }
             configuredPreviewInputs.removeAll(keepingCapacity: false)
             throw error
         }
@@ -1499,9 +1499,9 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
                 )
             }
             let commitStartedUptime = DispatchTime.now().uptimeNanoseconds
-            session.commitConfiguration()
-            let commitCompletedUptime = DispatchTime.now().uptimeNanoseconds
             configurationOpen = false
+            try runCatchingObjCException { session.commitConfiguration() }
+            let commitCompletedUptime = DispatchTime.now().uptimeNanoseconds
             if session.hardwareCost > 1 {
                 try reducePreviewHardwareCost()
             }
@@ -1538,7 +1538,7 @@ public final class MultiPhotoCaptureService: NSObject, @unchecked Sendable {
             ])
             return result
         } catch {
-            if configurationOpen { session.commitConfiguration() }
+            if configurationOpen { _ = try? runCatchingObjCException { session.commitConfiguration() } }
             throw error
         }
     }

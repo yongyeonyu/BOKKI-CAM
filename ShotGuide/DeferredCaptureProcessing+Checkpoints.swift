@@ -1096,6 +1096,13 @@ extension DeferredCaptureProcessing {
             fields["originals_saved"] = String(try await saveOriginals(jobID: jobID).count)
         } catch {
             fields["original_save_error"] = String(describing: error)
+            // STABOPT1214 (CINEMACOLOR1123 P3): roll back publishOriginalToPhotos if Photos save
+            // failed so the next recovery pass retries publishing originals instead of giving up.
+            if var rolledBack = loadNewJob(withID: jobID),
+               rolledBack.originalVideoURLs.contains(where: { rolledBack.photoIdentifiers[$0.path] == nil }) {
+                rolledBack.publishOriginalToPhotos = false
+                try? writeJournal(rolledBack)
+            }
         }
         CameraDiagnostics.shared.record("RELFIX1123_failed_job_original_published", fields: fields)
     }

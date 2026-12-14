@@ -14,6 +14,7 @@ import struct CameraCore.OverlayVectorPath
 import enum CameraCore.OverlayVectorPathKind
 import enum MultiPhotoModeRuntime.MultiPhotoProductionResultPolicy
 import CameraMediaProcessing
+import CameraQualityRender
 import CameraUI
 import CoreImage
 import CoreLocation
@@ -454,7 +455,8 @@ private actor CameraLUTReferenceThumbnailRenderer {
         let recipe: CameraLUTRecipe?
     }
 
-    private let context = CIContext(options: [.cacheIntermediates: false])
+    // STABOPT1214 (W2 S6): reuse shared realtime CIContext.
+    private var context: CIContext { CameraGPUResources.context(.realtime) }
     // LUTTHUMB1031: the bundled cubes are authored and verified as Rec.709/sRGB in → out, the same
     // primaries the SDR camera path grades in. Applying them in Display P3 made the menu previews read
     // more saturated than the camera, so the thumbnails grade (and encode) in sRGB.

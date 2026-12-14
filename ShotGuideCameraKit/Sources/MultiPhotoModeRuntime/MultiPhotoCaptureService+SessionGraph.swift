@@ -151,8 +151,8 @@ extension MultiPhotoCaptureService {
                         self.configuredOutputs.append(configuredOutput)
                         self.preparePhotoSettings(for: configuredOutput, preallocatesPhotoResources: phase.roles.count == 1)
                     }
-                    self.session.commitConfiguration()
                     configurationOpen = false
+                    try runCatchingObjCException { self.session.commitConfiguration() }
                     let hardwareCost = self.session.hardwareCost
                     self.emit("capture_graph_configured", [
                         "operation_id": operationID.uuidString,
@@ -183,7 +183,7 @@ extension MultiPhotoCaptureService {
                     }
                     continuation.resume()
                 } catch {
-                    if configurationOpen { self.session.commitConfiguration() }
+                    if configurationOpen { _ = try? runCatchingObjCException { self.session.commitConfiguration() } }
                     self.configuredOutputs.removeAll(keepingCapacity: false)
                     continuation.resume(throwing: error)
                 }

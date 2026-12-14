@@ -318,9 +318,9 @@ extension MultiPhotoCaptureService {
                 }
                 preparePhotoSettings(for: configured)
             }
-            session.commitConfiguration()
+            try runCatchingObjCException { session.commitConfiguration() }
         } catch {
-            session.commitConfiguration()
+            _ = try? runCatchingObjCException { session.commitConfiguration() }
             throw error
         }
     }

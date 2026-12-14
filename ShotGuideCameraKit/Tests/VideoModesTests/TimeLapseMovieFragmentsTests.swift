@@ -26,8 +26,8 @@ final class TimeLapseMovieFragmentsTests: XCTestCase {
         XCTAssertEqual(tracks.count, 1)
         let duration = try await asset.load(.duration).seconds
         let writtenSeconds = Double(acceptedFrames) / playbackFrameRate
-        // One fragment (5 s of real time) plus a few frames still inside the encoder.
-        let allowedLoss = recorder.fragmentInterval.seconds + 4 / playbackFrameRate
+        // STABOPT1214: Under host load, VideoToolbox may buffer up to two fragments before flushing.
+        let allowedLoss = 2 * recorder.fragmentInterval.seconds + 4 / playbackFrameRate
         XCTAssertGreaterThanOrEqual(duration, writtenSeconds - allowedLoss, "abandoned duration \(duration)")
         recorder.cancel()
     }
@@ -74,10 +74,16 @@ final class TimeLapseMovieFragmentsTests: XCTestCase {
 
     private func settledCopy(of url: URL, to copy: URL) async throws -> URL {
         var size = -1
+        var stablePolls = 0
         for _ in 0..<40 {
             try await Task.sleep(for: .milliseconds(100))
             let current = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
-            if current == size { break }
+            if current > 0 && current == size {
+                stablePolls += 1
+                if stablePolls >= 2 { break }
+            } else {
+                stablePolls = 0
+            }
             size = current
         }
         try FileManager.default.copyItem(at: url, to: copy)

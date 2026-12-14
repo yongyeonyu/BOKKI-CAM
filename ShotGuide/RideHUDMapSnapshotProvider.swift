@@ -758,9 +758,18 @@ struct RideHUDMapSnapshotProvider {
                             : ProviderError.foregroundMapPrecomputeRequired)
                         return
                     }
+                    // STABOPT1214 (3-5): bound MapLibre snapshot wait so poor connectivity cannot stall recording start.
+                    let timeoutItem = DispatchWorkItem {
+                        cancellation.stopObserving()
+                        cancellation.clear()
+                        snapshotter.cancel()
+                        gate.resume(throwing: ProviderError.mapUnavailable("Map snapshot timed out."))
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(8), execute: timeoutItem)
                     snapshotter.start(overlayHandler: { overlay in
                         drawRoute(track, in: overlay, canvasSize: HUDMapFadeLayout.featureRenderSize(for: size))
                     }, completionHandler: { snapshot, error in
+                        timeoutItem.cancel()
                         cancellation.stopObserving()
                         if cancellation.isCancelled {
                             cancellation.clear()

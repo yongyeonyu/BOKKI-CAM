@@ -311,7 +311,11 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
             }
         }
 
-        let roles = openTracks.keys.sorted { $0.rawValue < $1.rawValue }
+        let roles: [Role] = {
+            writeLock.lock()
+            defer { writeLock.unlock() }
+            return openTracks.keys.sorted { $0.rawValue < $1.rawValue }
+        }()
         let status = StartStatus(
             mode: mode,
             roles: roles,
@@ -457,7 +461,7 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
             throw RecorderError.unsupportedRoute("The active input did not retain the requested channel map")
         }
 
-        openTracks.removeAll()
+        var builtTracks: [Role: OpenTrack] = [:]
         var monoFormats: [Role: AVAudioFormat] = [:]
         for channel in channels {
             guard let format = AVAudioFormat(standardFormatWithSampleRate: hardwareFormat.sampleRate, channels: 1) else {
@@ -469,11 +473,15 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
             let fileURL = directory.appendingPathComponent("\(channel.role.rawValue.lowercased())-\(String(format: "%04d", number)).caf")
             do {
                 let file = try AVAudioFile(forWriting: fileURL, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-                openTracks[channel.role] = OpenTrack(role: channel.role, uid: channel.uid, url: fileURL, file: file, format: format, discontinuity: discontinuity)
+                builtTracks[channel.role] = OpenTrack(role: channel.role, uid: channel.uid, url: fileURL, file: file, format: format, discontinuity: discontinuity)
             } catch {
                 throw RecorderError.file(error.localizedDescription)
             }
         }
+        // STABOPT1214 (REVIEW1111): mutate openTracks under writeLock to prevent data races with the audio tap.
+        writeLock.lock()
+        openTracks = builtTracks
+        writeLock.unlock()
 
         guard let tapFormat = AVAudioFormat(standardFormatWithSampleRate: hardwareFormat.sampleRate, channels: AVAudioChannelCount(channels.count)) else {
             throw RecorderError.unsupportedRoute("Could not create mapped tap format")
@@ -499,7 +507,18 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
     }
 
     private func write(buffer: AVAudioPCMBuffer, time: AVAudioTime, roles: [Role]) {
-        writeLock.lock(); defer { writeLock.unlock() }
+        var shouldPersistJournal = false
+        var shouldStopAfterFailure = false
+        writeLock.lock()
+        defer {
+            writeLock.unlock()
+            // STABOPT1214 (G8-4): run journal JSON encoding & atomic disk write off the audio tap and writeLock.
+            if shouldStopAfterFailure {
+                lifecycleQueue.async { [weak self] in self?.stopAfterWriteFailure() }
+            } else if shouldPersistJournal {
+                lifecycleQueue.async { [weak self] in self?.persistJournal(allowEmpty: true) }
+            }
+        }
         guard take?.failure == nil, !writeFailurePending, !pausedStorage else { return }
         guard let source = buffer.floatChannelData, let hostTime = Self.seconds(from: time) else { return }
         if hostTime - lastLevelHostSeconds >= 0.1, let handler = levelHandler, buffer.frameLength > 0 {
@@ -528,14 +547,13 @@ final class AirPodsTrackRecorder: @unchecked Sendable {
                 if track.hostStartSeconds == nil { track.hostStartSeconds = hostTime }
                 track.frameCount += Int64(buffer.frameLength)
                 upsertSegment(for: track)
-                if track.frameCount % Int64(sampleRate) < Int64(buffer.frameLength) { persistJournal(allowEmpty: true) }
+                if track.frameCount % Int64(sampleRate) < Int64(buffer.frameLength) { shouldPersistJournal = true }
             } catch {
                 let failure = RecorderError.file(error.localizedDescription).localizedDescription
                 mutateTake { $0.failure = failure }
                 writeFailurePending = true
                 updateStatus("AirPods audio file write error: \(error.localizedDescription)")
-                persistJournal(allowEmpty: true)
-                lifecycleQueue.async { [weak self] in self?.stopAfterWriteFailure() }
+                shouldStopAfterFailure = true
                 return
             }
         }

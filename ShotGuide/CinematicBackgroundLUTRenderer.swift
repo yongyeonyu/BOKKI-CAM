@@ -1,4 +1,5 @@
 import CameraMediaProcessing
+import CameraQualityRender
 import CoreImage
 import Foundation
 import ImageIO
@@ -8,14 +9,9 @@ import Vision
 
 // RFTOP1013A: rendering responsibility extracted without changing the pipeline.
 enum CinematicBackgroundLUTRenderer {
-    private static let hardwareRenderContext = CIContext(options: [.cacheIntermediates: false])
-    private static let softwareRenderContext = CIContext(options: [
-        .cacheIntermediates: false,
-        .useSoftwareRenderer: true
-    ])
-
+    // STABOPT1214 (W2 S6): reuse shared GPU/CPU CIContexts instead of per-renderer allocations.
     private static func renderContext(usesSoftwareRenderer: Bool) -> CIContext {
-        usesSoftwareRenderer ? softwareRenderContext : hardwareRenderContext
+        CameraGPUResources.context(usesSoftwareRenderer ? .software : .realtime)
     }
     static func apply(
         _ item: CameraLUTItem,

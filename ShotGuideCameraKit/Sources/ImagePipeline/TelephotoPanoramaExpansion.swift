@@ -616,7 +616,7 @@ public final class TelephotoPanoramaExpansionCore: @unchecked Sendable {
     private let context: CIContext
 
     public init(context: CIContext? = nil) {
-        self.context = context ?? CIContext(options: [.cacheIntermediates: false])
+        self.context = context ?? CameraGPUResources.context(.realtime)
     }
 
     /// Builds a request and measures auxiliary images by real image registration.

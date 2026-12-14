@@ -1,0 +1,4 @@
+module CameraObjCExceptionBridge {
+    header "CameraObjCExceptionBridge.h"
+    export *
+}

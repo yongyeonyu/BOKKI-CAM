@@ -174,17 +174,20 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         // full 64^3 cube: hashing ~786k floats on every call is a per-frame
         // hotspot in the video LUT bake. Only recompute the fingerprint when no
         // prepared cube was passed (still-image / cold paths).
-        let prepared: CameraPreparedLUTCube
-        if let preparedCube {
-            prepared = preparedCube
-        } else {
-            prepared = try prepare(lut)
+        // STABOPT1214 (3-5): lazily prepare the 3D cube so formula-only looks (`replacesCube`)
+        // do not hash, convert, or evict LRU slots unless face-color or sensor adaptation needs it.
+        var cachedPrepared: CameraPreparedLUTCube? = preparedCube
+        func resolvePrepared() throws -> CameraPreparedLUTCube {
+            if let cachedPrepared { return cachedPrepared }
+            let created = try prepare(lut)
+            cachedPrepared = created
+            return created
         }
         var cubed: CIImage
         if replacesCube {
             cubed = source
         } else {
-            cubed = try Self.cubeStage(source, cube: prepared)
+            cubed = try Self.cubeStage(source, cube: try resolvePrepared())
         }
         // LUTSOKCHO1130: a two-table look gives what is behind the subject its second table. The division needs the
         // whole picture, so it goes with the finish: the live grade's lattice holds the look's own table alone.
@@ -219,7 +222,12 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         if !faces.isEmpty, !frame.isInfinite,
            let strength = CameraLUTFaceGuard.strength(forIdentifier: lut.descriptor.identifier),
            let faceMask = CameraLUTFaceGuard.mask(faces: faces, canvas: frame) {
-            let weight = faceColors.map { CameraLUTFaceGuard.weight(colors: $0, cube: prepared, amount: amount) } ?? 1
+            let weight: Double
+            if let faceColors {
+                weight = CameraLUTFaceGuard.weight(colors: faceColors, cube: try resolvePrepared(), amount: amount)
+            } else {
+                weight = 1
+            }
             let region = CameraLUTFaceGuard.region(faces: faces, canvas: frame)
             if weight > 0.01, !region.isEmpty {
                 // LUTFACE1103 (user: slow on iPhone 11): the second blend renders only around the faces,
@@ -245,7 +253,7 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         }
         // SENSLUT1101: corrections from the sensor's gain and white balance for this picture.
         if let sensor, !frame.isInfinite {
-            output = CameraLUTSensorAdaptation.apply(to: output, cube: prepared, context: sensor,
+            output = CameraLUTSensorAdaptation.apply(to: output, cube: try resolvePrepared(), context: sensor,
                                                      amount: amount, canvas: frame)
         }
         // LUTFORM1101: the look's position-dependent part (vignette, bloom, halation, paper).

@@ -3,13 +3,13 @@ enum MultiCameraConfigurationTransaction {
         beginConfiguration: () -> Void,
         apply: () throws -> Value,
         rollback: () throws -> Void,
-        commitConfiguration: () -> Void,
+        commitConfiguration: () throws -> Void,
         rollbackFailed: (Error) -> Void
     ) throws -> Value {
         beginConfiguration()
         do {
             let value = try apply()
-            commitConfiguration()
+            try commitConfiguration()
             return value
         } catch {
             let applyError = error
@@ -18,7 +18,11 @@ enum MultiCameraConfigurationTransaction {
             } catch {
                 rollbackFailed(error)
             }
-            commitConfiguration()
+            do {
+                try commitConfiguration()
+            } catch {
+                rollbackFailed(error)
+            }
             throw applyError
         }
     }

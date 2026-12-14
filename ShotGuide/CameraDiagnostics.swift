@@ -1,6 +1,7 @@
 import Foundation
 import OSLog
 import AVFoundation
+import CameraQualityRender
 import DeviceHealthKit
 import Metal
 import UIKit
@@ -305,7 +306,8 @@ private enum RuntimeResourceProbe {
 
     /// Off the main thread only: GPU identity and a 1 MB synchronised write to the diagnostics volume.
     static func measureDeferredHardware(volumeURL: URL, fileManager: FileManager) -> DeferredHardwareProbe {
-        let gpu = MTLCreateSystemDefaultDevice()
+        // STABOPT1214 (W2 S6): reuse shared Metal device instead of creating a new one.
+        let gpu = CameraGPUResources.shared?.device
         return DeferredHardwareProbe(
             gpuName: gpu?.name ?? "unavailable",
             gpuRecommendedWorkingSetBytes: gpu?.recommendedMaxWorkingSetSize ?? 0,

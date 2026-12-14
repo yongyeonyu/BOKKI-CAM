@@ -393,6 +393,9 @@ actor CameraCaptureService {
         movieStopTimeoutTask?.cancel()
         movieContinuation?.resume(throwing: CaptureError.cancelled)
         movieContinuation = nil
+        // STABOPT1214 (REVIEW1117 / W1 S1): ensure background polling tasks are cancelled on deinit.
+        sensorStateTask?.cancel()
+        horizonLowLightTask?.cancel()
         timeLapseRecorder?.cancel()
         horizonLockRecorder?.cancel()
         horizonLockProcessor?.stop()

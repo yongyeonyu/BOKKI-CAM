@@ -783,7 +783,7 @@ public actor DualAspectCaptureRuntime {
         for route in audioRoutes where session.outputs.contains(where: { $0 === route.output }) {
             session.removeOutput(route.output)
         }
-        session.commitConfiguration()
+        _ = try? runCatchingObjCException { session.commitConfiguration() }
         verticalInput = nil
         horizontalInput = nil
         audioInput = nil
@@ -902,7 +902,7 @@ public actor DualAspectCaptureRuntime {
                 audioRoutes.removeAll()
                 audioRoutingPlan = DualAspectAudioRoutingPlan(routes: [])
             }
-            session.commitConfiguration()
+            _ = try? runCatchingObjCException { session.commitConfiguration() }
         }
         guard session.canAddInput(verticalInput), session.canAddInput(horizontalInput),
               session.canAddOutput(verticalOutput), session.canAddOutput(horizontalOutput) else {
@@ -1105,7 +1105,7 @@ public actor DualAspectCaptureRuntime {
            session.inputs.contains(where: { $0 === audioInput }) {
             session.removeInput(audioInput)
         }
-        session.commitConfiguration()
+        _ = try? runCatchingObjCException { session.commitConfiguration() }
         audioInput = nil
         audioRoutes.removeAll()
         audioRoutingPlan = DualAspectAudioRoutingPlan(routes: [])

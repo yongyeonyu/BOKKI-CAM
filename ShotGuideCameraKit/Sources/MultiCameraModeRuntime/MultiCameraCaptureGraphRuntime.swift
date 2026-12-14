@@ -115,7 +115,9 @@ public final class MultiCameraCaptureGraphRuntime {
                 backInput.videoMinFrameDurationOverride = previousBackMinimumFrameDurationOverride
                 if let restoreFailure { throw restoreFailure }
             },
-            commitConfiguration: { session.commitConfiguration() },
+            commitConfiguration: {
+                try runCatchingObjCException { session.commitConfiguration() }
+            },
             rollbackFailed: { error in
                 recordDiagnostic("multicam_independent_format_rollback_failed", [
                     "reason": error.localizedDescription
@@ -163,7 +165,9 @@ public final class MultiCameraCaptureGraphRuntime {
                 input.videoMinFrameDurationOverride = previousMinimumFrameDurationOverride
                 if let restoreFailure { throw restoreFailure }
             },
-            commitConfiguration: { session.commitConfiguration() },
+            commitConfiguration: {
+                try runCatchingObjCException { session.commitConfiguration() }
+            },
             rollbackFailed: { error in
                 recordDiagnostic("multicam_shared_format_rollback_failed", [
                     "reason": error.localizedDescription
@@ -192,14 +196,19 @@ public final class MultiCameraCaptureGraphRuntime {
         defer { device.unlockForConfiguration() }
         device.activeFormat = snapshot.activeFormat
         UltraWideGeometricCorrection.applyWhileLocked(device)
-        device.automaticallyAdjustsVideoHDREnabled = false
-        if snapshot.activeFormat.isVideoHDRSupported,
-           device.isVideoHDREnabled != snapshot.videoHDREnabled {
-            device.isVideoHDREnabled = snapshot.videoHDREnabled
+        // STABOPT1214 (RELQA1121): guard immutable HDR state ObjC exceptions during MultiCam restore.
+        try? runCatchingObjCException {
+            device.automaticallyAdjustsVideoHDREnabled = false
+            if snapshot.activeFormat.isVideoHDRSupported,
+               device.isVideoHDREnabled != snapshot.videoHDREnabled {
+                device.isVideoHDREnabled = snapshot.videoHDREnabled
+            }
         }
         device.activeVideoMinFrameDuration = snapshot.minimumFrameDuration
         device.activeVideoMaxFrameDuration = snapshot.maximumFrameDuration
-        device.automaticallyAdjustsVideoHDREnabled = snapshot.automaticallyAdjustsVideoHDREnabled
+        try? runCatchingObjCException {
+            device.automaticallyAdjustsVideoHDREnabled = snapshot.automaticallyAdjustsVideoHDREnabled
+        }
     }
 
     private func restoreDeviceConfigurations(
@@ -242,9 +251,18 @@ public final class MultiCameraCaptureGraphRuntime {
         // be toggled during that probe because some MultiCam formats expose an
         // immutable HDR state and AVFoundation raises an Objective-C exception.
         if let hdrEnabled, format.isVideoHDRSupported {
-            device.automaticallyAdjustsVideoHDREnabled = false
-            if device.isVideoHDREnabled != hdrEnabled {
-                device.isVideoHDREnabled = hdrEnabled
+            // STABOPT1214 (RELQA1121): MultiCam formats can raise an uncatchable NSException when toggling HDR.
+            do {
+                try runCatchingObjCException {
+                    device.automaticallyAdjustsVideoHDREnabled = false
+                    if device.isVideoHDREnabled != hdrEnabled {
+                        device.isVideoHDREnabled = hdrEnabled
+                    }
+                }
+            } catch {
+                throw MultiCameraModeRuntimeError.configurationFailed(
+                    "MultiCam HDR toggle failed on \(device.localizedName): \(error.localizedDescription)"
+                )
             }
         }
         let duration = Self.frameDuration(for: frameRate)
@@ -281,7 +299,7 @@ public final class MultiCameraCaptureGraphRuntime {
         guard isConfigured, session.isRunning else { return [] }
         var addedConnections: [AVCaptureConnection] = []
         session.beginConfiguration()
-        defer { session.commitConfiguration() }
+        defer { _ = try? runCatchingObjCException { session.commitConfiguration() } }
         for (layer, input) in [(frontLayer, frontInput), (backLayer, backInput)] {
             if let connection = layer.connection,
                session.connections.contains(where: { $0 === connection }) {
@@ -308,7 +326,7 @@ public final class MultiCameraCaptureGraphRuntime {
 
     public func detachPreviewConnections(_ connections: [AVCaptureConnection]) {
         session.beginConfiguration()
-        defer { session.commitConfiguration() }
+        defer { _ = try? runCatchingObjCException { session.commitConfiguration() } }
         for connection in connections {
             let layer = connection.videoPreviewLayer
             let stillOwnsLayerConnection = layer?.connection === connection
@@ -452,8 +470,8 @@ public final class MultiCameraCaptureGraphRuntime {
             },
             commitConfiguration: {
                 if configurationOpen {
-                    session.commitConfiguration()
                     configurationOpen = false
+                    try runCatchingObjCException { session.commitConfiguration() }
                 }
             },
             rollbackFailed: { error in
@@ -478,7 +496,7 @@ public final class MultiCameraCaptureGraphRuntime {
         }
         session.outputs.forEach(session.removeOutput)
         session.inputs.forEach(session.removeInput)
-        session.commitConfiguration()
+        _ = try? runCatchingObjCException { session.commitConfiguration() }
         frontInput = nil
         backInput = nil
         audioInput = nil

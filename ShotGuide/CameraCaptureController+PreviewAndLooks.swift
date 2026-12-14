@@ -517,20 +517,17 @@ extension CameraCaptureController {
     }
 
     /// ACTMODE1024: map device heat onto the stabilization rung. The notification
-    /// gives an immediate reaction; the 2 s cadence is what lets the three-sample
-    /// debounce and the 10 s restore window actually be reached.
+    /// gives an immediate reaction; the 2 s cadence runs only while the observed
+    /// thermal state differs from the debounced band (W1 S1: no idle 2 s polling).
     func startStabilizationThermalMonitoring() {
+        if !stabilizationThermalWatch.isObserving {
+            stabilizationThermalWatch.keepObserver(NotificationCenter.default.addObserver(
+                forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.refreshStabilizationThermalBand() }
+            })
+        }
         refreshStabilizationThermalBand()
-        guard !stabilizationThermalWatch.isObserving else { return }
-        stabilizationThermalWatch.keepObserver(NotificationCenter.default.addObserver(
-            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.refreshStabilizationThermalBand() }
-        })
-        stabilizationThermalWatch.invalidateTimer()
-        stabilizationThermalWatch.keepTimer(Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.refreshStabilizationThermalBand() }
-        })
     }
 
     private func refreshStabilizationThermalBand() {
@@ -539,9 +536,20 @@ extension CameraCaptureController {
             case .serious, .critical: .hot
             default: .nominal
             }
-        guard stabilizationThermalWatch.observe(
+        let changed = stabilizationThermalWatch.observe(
             observed, at: ProcessInfo.processInfo.systemUptime
-        ) else { return }
+        )
+        // STABOPT1214 (W1 S1): run the 2 s debounce timer only while transitioning between bands.
+        if observed != stabilizationThermalWatch.band {
+            if !stabilizationThermalWatch.isTimerRunning {
+                stabilizationThermalWatch.keepTimer(Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.refreshStabilizationThermalBand() }
+                })
+            }
+        } else {
+            stabilizationThermalWatch.invalidateTimer()
+        }
+        guard changed else { return }
         // The capture service is its own actor; hop instead of blocking the UI.
         let band = stabilizationThermalWatch.band
         Task { await self.captureService.setStabilizationThermalBand(band) }

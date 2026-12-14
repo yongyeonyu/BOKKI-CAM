@@ -14,6 +14,7 @@ let package = Package(
         .library(name: "VideoModes", targets: ["VideoModes", "VideoModeRuntime"]),
         .library(name: "StillModes", targets: ["StillModes"]),
         .library(name: "MultiCameraModes", targets: ["MultiCameraModes"]),
+        .library(name: "MultiCameraRecordingPolicy", targets: ["MultiCameraRecordingPolicy"]),
         .library(name: "MultiCameraRuntime", targets: ["MultiCameraRuntime"]),
         .library(name: "MultiCameraModeRuntime", targets: ["MultiCameraModeRuntime"]),
         .library(name: "DualAspectModeRuntime", targets: ["DualAspectModeRuntime"]),
@@ -43,10 +44,20 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "CameraObjCExceptionBridge",
+            path: "Sources/CameraObjCExceptionBridge",
+            publicHeadersPath: "include",
+            linkerSettings: [.linkedFramework("Foundation")]
+        ),
+        .target(
             name: "CameraCore",
-            dependencies: [.product(name: "CameraContracts", package: "CameraContracts")],
+            dependencies: [
+                "CameraObjCExceptionBridge",
+                .product(name: "CameraContracts", package: "CameraContracts")
+            ],
             sources: [
-                "CameraCore.swift", "UncheckedSendableBox.swift", "HorizonLeveling.swift", "AuxiliaryImageGeometry.swift", "HorizonLockContracts.swift", "MediaTimelineSelection.swift",
+                "CameraCore.swift", "ObjCExceptionBridge.swift", "CameraPixelBufferPoolFactory.swift",
+                "UncheckedSendableBox.swift", "HorizonLeveling.swift", "AuxiliaryImageGeometry.swift", "HorizonLockContracts.swift", "MediaTimelineSelection.swift",
                 "RealtimeVideoPairingPolicy.swift", "ScreenPiPQualityPolicy.swift", "MediaWallClock.swift",
                 "RecordingElapsedClock.swift",
                 "HorizonLockGeometry.swift", "HorizonLockAlgorithm.swift",
@@ -188,6 +199,7 @@ let package = Package(
         .target(
             name: "CaptureEngine",
             dependencies: [
+                "CameraCore",
                 "CameraModesKit",
                 "StillModes",  // ENGV2 (S1): direct use, not only through CameraModesKit
                 .product(name: "CameraQualityRender", package: "CameraQualityKit")
@@ -199,7 +211,7 @@ let package = Package(
         ),
         .target(
             name: "SingleCameraModeRuntime",
-            dependencies: ["VideoModes", "VideoModeRuntime"]
+            dependencies: ["CameraCore", "VideoModes", "VideoModeRuntime"]
         ),
         .target(
             name: "DualCameraEngine",
@@ -323,7 +335,7 @@ let package = Package(
                 .product(name: "CameraContracts", package: "CameraContracts")
             ]
         ),
-        .testTarget(name: "CameraUITests", dependencies: ["CameraUI"]),
+        .testTarget(name: "CameraUITests", dependencies: ["CameraUI", "CameraCore"]),
         .testTarget(name: "SensorEngineTests", dependencies: ["SensorEngine", "CameraCore"]),
         .testTarget(
             name: "CameraHardwareKitTests",

@@ -2,6 +2,7 @@
 import CameraCore
 import CameraMediaProcessing
 import CameraQualityCore
+import CameraQualityRender
 import CoreImage
 import CoreVideo
 import Foundation
@@ -768,7 +769,7 @@ final class CameraBurstMerger {
     private let context: CIContext
     private let colorSpace = CGColorSpaceCreateDeviceRGB()
 
-    init(context: CIContext = CIContext(options: [.cacheIntermediates: false])) {
+    init(context: CIContext = CameraGPUResources.context(.realtime)) {
         self.context = context
     }
 
@@ -969,7 +970,7 @@ protocol FrameProcessor: AnyObject {
 final class DepthBokehRenderer {
     private let context: CIContext
 
-    init(context: CIContext = CIContext(options: [.cacheIntermediates: false])) {
+    init(context: CIContext = CameraGPUResources.context(.realtime)) {
         self.context = context
     }
 
@@ -1088,7 +1089,7 @@ final class CameraFrameProcessor: FrameProcessor {
     private let qualityRenderer: CameraQualityRenderer
 
     init(
-        context: CIContext = CIContext(options: [.cacheIntermediates: false]),
+        context: CIContext = CameraGPUResources.context(.realtime),
         qualityRenderer: CameraQualityRenderer = .shared
     ) {
         self.context = context

@@ -57,7 +57,9 @@ final class CameraLUTHighBitOutputTests: XCTestCase {
     }
 
     func testSourceGainMapIsAttachedToHEIFAndTenBitHEIFAndJPEG() throws {
-        let gainMap = try XCTUnwrap(CameraLUTAuxiliaryImage.gainMap(inImageData: try hdrSource()))
+        // STABOPT1214: Evaluate hdrSource() outside XCTUnwrap so XCTSkip propagates as a skip, not a failure.
+        let sourceData = try hdrSource()
+        let gainMap = try XCTUnwrap(CameraLUTAuxiliaryImage.gainMap(inImageData: sourceData))
         let renderer = CameraLUTRenderer()
         let outputs: [(String, Data)] = [
             ("heif", try renderer.heifRepresentation(of: gradient(), auxiliaryImages: [gainMap])),

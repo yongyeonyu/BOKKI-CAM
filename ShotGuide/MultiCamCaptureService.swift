@@ -3,6 +3,7 @@ import CameraCore
 import CameraMediaProcessing
 import CameraModesKit
 import CameraPreviewKit
+import CameraQualityRender
 import CameraHardwareKit
 import CoreMedia
 import CoreImage
@@ -515,7 +516,7 @@ actor MultiCamCaptureService {
             throw CaptureError.unsupported("This device does not support multi-camera.")
         }
         guard configuration.processingMode == .hardwareOnly
-            || MTLCreateSystemDefaultDevice() != nil else {
+            || CameraGPUResources.shared != nil else {
             let error = CaptureError.unsupported(
                 "SW + HW multi-camera display is not available on this device. Choose HW only."
             )

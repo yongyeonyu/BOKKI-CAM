@@ -3,6 +3,7 @@
 import CoreMedia
 import CameraCore
 import CameraHardwareKit
+import CameraQualityRender
 import Foundation
 import MultiCameraModes
 import MultiCameraModeRuntime
@@ -186,11 +187,12 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
         maximumQueuedCallbacks = 2 * maximumPendingFramesPerSide + 8
         // RTPIPH1006: require a real Metal device and query the actual VT encoder.
         // There is no fixed megapixel cap and no silent raster/FPS/bitrate reduction.
-        guard let device = MTLCreateSystemDefaultDevice() else {
+        // STABOPT1214 (W2 S6): reuse shared Metal device and realtime CIContext.
+        guard let gpu = CameraGPUResources.shared else {
             throw CaptureError.unsupported("realtime_pip_gpu_unavailable")
         }
-        renderDeviceName = device.name
-        renderContext = CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
+        renderDeviceName = gpu.device.name
+        renderContext = gpu.ciContext(.realtime)
         let sourceSize = mainSide == .front ? frontSize : backSize
         let rotation = mainSide == .front ? frontRotationDegrees : backRotationDegrees
         let canvas = Self.rotatedSize(sourceSize, by: rotation)

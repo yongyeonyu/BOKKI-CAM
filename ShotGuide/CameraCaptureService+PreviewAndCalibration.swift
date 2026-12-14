@@ -249,10 +249,18 @@ extension CameraCaptureService {
         sensorStateTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                CameraLUTSensorState.shared.update(await self.currentSensorContext())
+                // STABOPT1214 (W1 S1): skip sensor context polling while session is inactive.
+                if await self.session.isRunning {
+                    CameraLUTSensorState.shared.update(await self.currentSensorContext())
+                }
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
+    }
+
+    func stopSensorStateUpdates() {
+        sensorStateTask?.cancel()
+        sensorStateTask = nil
     }
 
     /// LUTLIVE1101: the controller passes the take's LUT only when nothing else in the take needs
@@ -736,6 +744,7 @@ extension CameraCaptureService {
             ])
             throw CaptureError.sessionStartTimedOut
         }
+        startSensorStateUpdates()
     }
 
     // SENSINIT1021: a session that is interrupted the moment it starts (the app is not yet
@@ -906,6 +915,7 @@ extension CameraCaptureService {
         zoomOperationGeneration &+= 1
         horizonLowLightTask?.cancel()
         horizonLowLightTask = nil
+        stopSensorStateUpdates()
         cancelNightSceneMonitor()
         sessionRuntime.stopRunning()
         releaseHorizonAudioSession()
@@ -922,6 +932,7 @@ extension CameraCaptureService {
         zoomOperationGeneration &+= 1
         horizonLowLightTask?.cancel()
         horizonLowLightTask = nil
+        stopSensorStateUpdates()
         cancelNightSceneMonitor()
         if movieContinuation != nil {
             CameraDiagnostics.shared.record("recording_stop_cancelled_for_graph_reset")

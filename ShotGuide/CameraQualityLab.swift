@@ -1,3 +1,4 @@
+import CameraQualityRender
 import CoreImage
 import CoreVideo
 import Foundation
@@ -33,7 +34,7 @@ final class CameraQualityLab {
     init(
         rootURL: URL? = nil,
         fileManager: FileManager = .default,
-        context: CIContext = CIContext(options: [.cacheIntermediates: false])
+        context: CIContext = CameraGPUResources.context(.realtime)
     ) {
         self.fileManager = fileManager
         self.context = context

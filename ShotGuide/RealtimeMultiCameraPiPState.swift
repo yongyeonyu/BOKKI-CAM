@@ -2,6 +2,7 @@
 import CoreMedia
 import Foundation
 import CameraCore
+import CameraQualityRender
 
 /// PIPBG1003A: The capture callbacks read one immutable snapshot and never
 /// touch SwiftUI state. Updates are timestamped on the host clock so a frame
@@ -29,7 +30,8 @@ final class RealtimeMultiCameraPiPState: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let mapContext = CIContext(options: [.cacheIntermediates: false])
+    // STABOPT1214 (W2 S6): reuse shared realtime CIContext.
+    private var mapContext: CIContext { CameraGPUResources.context(.realtime) }
     private var snapshots: [Snapshot]
     private let maximumSnapshots = 240
     private var historyWasPruned = false

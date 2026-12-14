@@ -7,6 +7,7 @@ import Foundation
 import ImageIO
 import CameraCore
 import CameraHardwareKit
+import CameraQualityRender
 import MultiCameraModes
 import ScreenCaptureKit
 import Metal
@@ -174,9 +175,8 @@ final class PiPScreenCaptureFallback: NSObject, RealtimePiPRecordingSink, @unche
         self.captureHeight = captureHeight
         captureContentRect = contentRect
         captureScale = scale
-        let device = MTLCreateSystemDefaultDevice()
-        renderContext = device.map { CIContext(mtlDevice: $0, options: [.cacheIntermediates: false]) }
-            ?? CIContext(options: [.cacheIntermediates: false])
+        // STABOPT1214 (W2 S6): reuse shared realtime CIContext.
+        renderContext = CameraGPUResources.context(.realtime)
         colorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
         super.init()
     }

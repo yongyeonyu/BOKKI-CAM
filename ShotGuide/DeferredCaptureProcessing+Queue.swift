@@ -512,7 +512,15 @@ extension DeferredCaptureProcessing {
     func hasPendingJobs() -> Bool {
         let journals = journalURLs(named: "deferred-processing.json")
         if journals.contains(where: { url in
-            guard let job = try? loadJob(at: url) else { return true }
+            // STABOPT1214 (G7-7): a permanently corrupt journal must not trigger endless re-scheduling
+            // on every app activation; loadJob failure means no runnable work can be read from it.
+            guard let job = try? loadJob(at: url) else {
+                CameraDiagnostics.shared.record(
+                    "corrupt_deferred_journal_ignored",
+                    fields: ["take": url.deletingLastPathComponent().lastPathComponent]
+                )
+                return false
+            }
             return job.blockedReason == nil && job.backgroundCompositionEnabled && !job.awaitsFinishApproval
         }) {
             return true

@@ -19,18 +19,11 @@ import UIKit
 
 actor DeferredPhotoProcessing {
     static let shared: DeferredPhotoProcessing = {
-        let context = CIContext(options: [
-            .cacheIntermediates: false,
-            .useSoftwareRenderer: false,
-            .priorityRequestLow: true
-        ])
+        // STABOPT1214 (W2 S6): reuse shared process-wide GPU/CPU CIContexts.
+        let context = CameraGPUResources.context(.background)
         let lutRenderer = CameraLUTRender.CameraLUTRenderer(context: context)
         let qualityRenderer = CameraQualityRenderer(lutRenderer: lutRenderer)
-        let backgroundContext = CIContext(options: [
-            .cacheIntermediates: false,
-            .useSoftwareRenderer: true,
-            .priorityRequestLow: true
-        ])
+        let backgroundContext = CameraGPUResources.context(.software)
         let backgroundLUTRenderer = CameraLUTRender.CameraLUTRenderer(context: backgroundContext)
         let backgroundQualityRenderer = CameraQualityRenderer(lutRenderer: backgroundLUTRenderer)
         return DeferredPhotoProcessing(
@@ -99,11 +92,8 @@ actor DeferredPhotoProcessing {
         // NEXT1128: process-wide, as `stills` is; every cinema still this app draws takes the same size.
         CameraCinemaProcessor.stills.spatialLongEdge = MultiPhotoProductionResultPolicy.cinemaStillLayerLongEdge(
             physicalMemory: ProcessInfo.processInfo.physicalMemory)
-        let foregroundContext = processingContext ?? CIContext(options: [.cacheIntermediates: false])
-        let softwareContext = backgroundProcessingContext ?? CIContext(options: [
-            .cacheIntermediates: false,
-            .useSoftwareRenderer: true
-        ])
+        let foregroundContext = processingContext ?? CameraGPUResources.context(.realtime)
+        let softwareContext = backgroundProcessingContext ?? CameraGPUResources.context(.software)
         self.renderer = PhotoRenderer(
             imageProcessor: imageProcessor,
             backgroundImageProcessor: backgroundImageProcessor ?? Self.makeImageProcessor(context: softwareContext),

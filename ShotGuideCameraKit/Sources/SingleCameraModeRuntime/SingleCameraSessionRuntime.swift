@@ -1,5 +1,6 @@
 #if os(iOS)
 @preconcurrency import AVFoundation
+import CameraCore
 import os
 
 /// Owns session identity, session-family replacement, and canonical teardown.
@@ -273,7 +274,7 @@ public final class SingleCameraSessionRuntime: @unchecked Sendable {
         for connection in session.connections { session.removeConnection(connection) }
         session.outputs.forEach(session.removeOutput)
         session.inputs.forEach(session.removeInput)
-        session.commitConfiguration()
+        _ = try? runCatchingObjCException { session.commitConfiguration() }
     }
 }
 #endif

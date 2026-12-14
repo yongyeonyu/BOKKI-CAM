@@ -3,6 +3,7 @@ import CameraContracts
 import CameraCore
 import CameraMediaProcessing
 import CameraQualityCore
+import CameraQualityRender
 import DeviceHealthKit
 import Darwin
 import Metal
@@ -998,7 +999,7 @@ extension DeferredCaptureProcessing {
         let plan = MediaProcessingResourcePlan.resolve(snapshot: snapshot,
             inputCount: composition ? 1 : targets.count, estimatedMemoryPerExport: memoryPerExport,
             isForeground: runtime.0, isRecording: CameraProcessingActivity.shared.isCaptureActive,
-            hasGPU: MTLCreateSystemDefaultDevice() != nil)
+            hasGPU: CameraGPUResources.shared != nil)
         CameraDiagnostics.shared.record("video_processing_resource_plan", fields: [
             "active_processor_count": String(info.activeProcessorCount), "available_memory_bytes": String(memory),
             "estimated_memory_per_export": String(memoryPerExport), "thermal_state": thermal.rawValue,

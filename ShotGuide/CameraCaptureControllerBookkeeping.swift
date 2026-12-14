@@ -91,6 +91,7 @@ struct StabilizationThermalWatch {
     private var timer: Timer?
 
     var isObserving: Bool { observer != nil }
+    var isTimerRunning: Bool { timer != nil }
     var band: VideoStabilizationThermalBand { thermalGuard.band }
 
     mutating func keepObserver(_ observer: NSObjectProtocol) {
@@ -99,6 +100,7 @@ struct StabilizationThermalWatch {
 
     mutating func invalidateTimer() {
         timer?.invalidate()
+        timer = nil
     }
 
     mutating func keepTimer(_ timer: Timer) {
