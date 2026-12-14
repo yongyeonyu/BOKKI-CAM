@@ -740,8 +740,20 @@ extension CameraCaptureService {
             return facts.deviceOrder
         })
         let narrowToLog = wantsLog && !logOrders.isEmpty
+        // REL104HDR (user decision 11/29): when HDR video is requested (and Apple Log is not),
+        // narrow candidate formats to those that actually support HLG_BT2020 so an 8-bit sRGB
+        // format with `isVideoHDRSupported == true` cannot silently win and record SDR Rec.709.
+        let hlgOrders: Set<Int> = (settings.hdrEnabled && !narrowToLog) ? Set(formatFacts.compactMap { facts -> Int? in
+            guard nativeFormats.indices.contains(facts.deviceOrder),
+                  facts.supportsHDR,
+                  nativeFormats[facts.deviceOrder].supportedColorSpaces.contains(.HLG_BT2020) else { return nil }
+            if settings.videoCodec != .proRes422, Self.isProResOnlyChroma(nativeFormats[facts.deviceOrder]) { return nil }
+            return facts.deviceOrder
+        }) : []
+        let narrowToHLG = !hlgOrders.isEmpty
         let compatibleFacts = formatFacts.filter { facts in
             if narrowToLog, !logOrders.contains(facts.deviceOrder) { return false }
+            if narrowToHLG, !hlgOrders.contains(facts.deviceOrder) { return false }
             guard nativeFormats.indices.contains(facts.deviceOrder) else { return false }
             // ACTCRASH1107 (iPhone 18, 4K Action fell back to a 1920x1440 4:2:2 10-bit format):
             // a 4:2:2 format only offers ProRes on the data output, so an HEVC take could not start.

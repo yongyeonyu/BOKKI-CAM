@@ -187,7 +187,8 @@ extension GuideEditorView {
             onRecentCapture: openPhotoLibrary,
             onPauseRecording: camera.toggleRecordingPause,
             onPhotoDuringRecording: camera.capturePhotoDuringRecording,
-            onQuickTake: camera.startQuickTake,
+            // REL104A15 (user decision 11/28): Photo mode shutter long-press triggers burst instead of Quick Take.
+            onQuickTake: { camera.captureBurst() },
             onCalibrate: {
                 controlsExpanded = false
                 closeSettingsPanels()

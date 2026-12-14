@@ -502,24 +502,18 @@ extension CameraControlsView {
             LongPressGesture(minimumDuration: 0.35)
                 .sequenced(before: DragGesture(minimumDistance: 0))
                 .onChanged { value in
-                    guard !isCaptureDisabled, mode.isPhotoMode, capability.supportsQuickTake else { return }
+                    // REL104A15: Photo mode shutter long-press starts burst (not Quick Take); disabled during photo interval.
+                    guard !isCaptureDisabled, mode == .photo, !isPhotoIntervalRunning else { return }
                     if case .second(true, _) = value, !quickTakeGestureStarted {
                         quickTakeGestureStarted = true
                         onQuickTake()
                     }
                 }
-                .onEnded { value in
-                    if quickTakeGestureStarted {
-                        quickTakeGestureStarted = false
-                        guard !isCaptureDisabled else { return }
-                        onCapture()
-                    } else if case .second(true, _) = value {
-                        quickTakeGestureStarted = false
-                    }
+                .onEnded { _ in
+                    // Burst completes on its own; releasing the shutter must not trigger an extra single shot.
+                    quickTakeGestureStarted = false
                 },
-            including: RecordingCaptureActionPolicy.enablesQuickTakeGesture(
-                isPhotoMode: mode.isPhotoMode, supported: capability.supportsQuickTake,
-                phase: recordingControlPhase, gestureAlreadyActive: quickTakeGestureStarted) ? .all : .none
+            including: (mode == .photo && !isPhotoIntervalRunning && !isRecording) ? .all : .none
         )
         .simultaneousGesture(bottomButtonModeDragGesture, including: .all)
         .accessibilityLabel(
