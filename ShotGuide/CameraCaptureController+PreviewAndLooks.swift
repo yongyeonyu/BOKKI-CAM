@@ -241,7 +241,7 @@ extension CameraCaptureController {
     func updateSinglePreviewBinding(
         _ reference: CameraNativePreviewLayerReference
     ) async -> SingleCameraNativePreviewBinding.Outcome {
-        if let outcome = await captureEngineV2BindPreview(reference) { return outcome }  // ENGV2HOOK01
+        // CaptureEngine V2 retired (W3)
         let outcome = await captureService.updatePreviewBinding(reference)
         // TORCHDA1109: attaching the preview layer is the moment iOS drops the torch (iPhone 11 probe: lit 0.49 s,
         // bind requested 0.64 s, LED off 0.79 s, bind applied 0.93 s). Relight right after the attach instead of
@@ -1321,7 +1321,7 @@ extension CameraCaptureController {
     }
 
     func suspendForBackground() {
-        captureEngineV2Stop()  // ENGV2HOOK01
+        // CaptureEngine V2 retired (W3)
         isSessionInterrupted = false   // REMAIN1120 B3: the camera restarts from scratch on return
         stopPhotoInterval(reason: "background")
         // OMNMX1015A: iCloud itself owns the transfer; optional progress polling
@@ -1407,7 +1407,7 @@ extension CameraCaptureController {
     }
 
     func stop() {
-        captureEngineV2Stop()  // ENGV2HOOK01
+        // CaptureEngine V2 retired (W3)
         persistModeProfile()
         performanceTask?.cancel()
         let shutdownBackgroundGeneration = UIApplication.shared.applicationState == .active

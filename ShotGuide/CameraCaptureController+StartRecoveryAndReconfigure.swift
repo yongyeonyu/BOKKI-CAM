@@ -176,24 +176,6 @@ extension CameraCaptureController {
         ])
     }
 
-    /// Clears the banner and the retry budget. Called once a start actually succeeds.
-    // ENGV2HOOK01: CaptureEngine (-CaptureEngineV2) finished a start or mode change.
-    func captureEngineV2PublishReady(mode: CameraMode, fields: [String: String]) {
-        singlePreviewGeneration &+= 1
-        activeCaptureGraph = .single
-        hasActiveCaptureSession = true
-        isModeTransitioning = false
-        hasCompletedInitialCameraCheck = true
-        accessState = .ready
-        clearStartStatus()
-        var ready = fields
-        ready["graph"] = ActiveCaptureGraph.single.rawValue
-        ready["mode"] = mode.rawValue
-        ready["engine"] = "v2"
-        reassertTorchAfterSessionChange()
-        CameraDiagnostics.shared.record("camera_start_ready", fields: ready)
-    }
-
     func clearStartStatus() {
         guard startStatus != .idle || startAttemptClock.failureBeganAt != nil else { return }
         startStatus = .idle
@@ -292,7 +274,7 @@ extension CameraCaptureController {
             ])
             return
         }
-        if captureEngineV2ClaimsSettings(updated, requiresReconfiguration: requiresReconfiguration) { settings = updated; return }  // ENGV2HOOK01
+        // CaptureEngine V2 retired (W3)
         if requiresReconfiguration { clearLUTPreviewFailure() }
         let previousSettings = settings
         let modeFormatChanged = previousSettings.mode != updated.mode

@@ -90,7 +90,7 @@ extension CameraCaptureController {
         }
         let generation = lifecycleGeneration
         let captureGeneration = CaptureGeneration(rawValue: UInt64(max(0, generation)))
-        if captureEngineV2ClaimsStart(publishCapability: { [weak self] in self?.capability = $0 }) { return }  // ENGV2HOOK01
+        // CaptureEngine V2 retired (W3)
         CameraLaunchJournal.markActive()
         if !isModeTransitioning { activeCaptureGraph = .none }
         // UXSTA1024K: only the first request of a failure window starts the clock. Retries reuse

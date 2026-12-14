@@ -862,7 +862,7 @@ extension CameraCaptureController {
             if session === multiPhotoCaptureService.session { return "multi_photo" }
             if session === dualPreviewSession { return "multicam" }
             if session === previewSession { return "single" }
-            if CaptureEngineV2Host.shared.engine.owns(session) { return "engine_v2" }  // ENGV2HOOK01
+            // CaptureEngine V2 retired (W3)
             // GRIDNIGHT1112: Dual Aspect's session can start running before its graph is marked active; it is
             // never stray (stopping it left the preview black, about 1 launch in 9 on iPhone 18).
             if dualAspectLensService.owns(session) { return "dual_aspect" }
