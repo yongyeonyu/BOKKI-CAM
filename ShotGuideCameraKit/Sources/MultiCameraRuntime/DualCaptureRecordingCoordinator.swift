@@ -62,8 +62,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private let diagnosticErrorRecorder: (Error, String, [String: String]) -> Void
     let captureErrorFactory: (String) -> Error
     let durationToleranceSeconds = 0.35
-    private var frontWriter: AVAssetWriter?
-    private var backWriter: AVAssetWriter?
+    var frontWriter: AVAssetWriter?
+    var backWriter: AVAssetWriter?
     private var stemWriters: [String: AVAssetWriter] = [:]
     /// AUDIT1113 (B2): routes whose WAV stem had no valid writer setting (no file is claimed for them).
     private var unwritableStemRouteIDs: Set<String> = []
@@ -77,15 +77,15 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var frontFirst: CMTime?
     private var backFirst: CMTime?
     private var audioFirstByRoute: [String: CMTime] = [:]
-    private var frontWrittenFirst: CMTime?
-    private var backWrittenFirst: CMTime?
+    var frontWrittenFirst: CMTime?
+    var backWrittenFirst: CMTime?
     private var audioWrittenFirstByRoute: [String: CMTime] = [:]
     private var commonStart: CMTime?
     private var frontPending: [CMSampleBuffer] = []
     private var backPending: [CMSampleBuffer] = []
     private var audioPendingByRoute: [String: [CMSampleBuffer]] = [:]
-    private var frontCount = 0
-    private var backCount = 0
+    var frontCount = 0
+    var backCount = 0
     private var audioCounts: [String: Int] = [:]
     private var audioInputEndByRoute: [String: Double] = [:]
     private var audioInputGapSecondsByRoute: [String: Double] = [:]
@@ -123,8 +123,10 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var baseBackSegmentProfile: DualCaptureSegmentProfile?
     private var frontSegmentProfile: DualCaptureSegmentProfile?
     private var backSegmentProfile: DualCaptureSegmentProfile?
-    private var frontSegmentStart: CMTime?
-    private var backSegmentStart: CMTime?
+    var frontSegmentStart: CMTime?
+    var backSegmentStart: CMTime?
+    var frontSessionStarted = false
+    var backSessionStarted = false
     private var frontSegmentIndex = 0
     private var backSegmentIndex = 0
     private var frontSegmentURLs: [URL] = []
@@ -1101,11 +1103,13 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
                 "delivery_and_initialization_seconds": String((writerReadyTime - firstSampleEpoch).seconds),
                 "epoch_policy": "source_pts"
             ])
-            frontWriter.startSession(atSourceTime: epoch)
-            backWriter.startSession(atSourceTime: epoch)
+            // Defer video writer startSession until the first ready video frame so initial
+            // input_not_ready drops do not leave a ~100 ms black stretch at the start of the take.
             stemWriters.values.forEach { $0.startSession(atSourceTime: epoch) }
             self.frontWriter = frontWriter
             self.backWriter = backWriter
+            self.frontSessionStarted = false
+            self.backSessionStarted = false
             self.stemWriters = stemWriters
             self.frontInput = frontInput
             self.backInput = backInput
@@ -1178,11 +1182,11 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     ) -> DualCaptureAudioAppendResult {
         var targetCount = 0
         var acceptedCount = 0
-        if routeID == frontAudioRouteID, let frontAudioInput {
+        if routeID == frontAudioRouteID, frontSessionStarted, let frontAudioInput {
             targetCount += 1
             if appendLocked(sampleBuffer, to: frontAudioInput) { acceptedCount += 1 }
         }
-        if routeID == backAudioRouteID, let backAudioInput {
+        if routeID == backAudioRouteID, backSessionStarted, let backAudioInput {
             targetCount += 1
             if appendLocked(sampleBuffer, to: backAudioInput) { acceptedCount += 1 }
         }
@@ -1217,8 +1221,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         // does not grow an audio tail past its last frame.
         let (frontStart, backStart, audioStart, frontAudioInput, backAudioInput, stemInputs) = lock.withLock {
             (frontSegmentStart, backSegmentStart, commonStart,
-             sideFailures[.front] == nil ? self.frontAudioInput : nil,
-             sideFailures[.back] == nil ? self.backAudioInput : nil, self.stemInputs)
+             sideFailures[.front] == nil && self.frontSessionStarted ? self.frontAudioInput : nil,
+             sideFailures[.back] == nil && self.backSessionStarted ? self.backAudioInput : nil, self.stemInputs)
         }
         if routeID == frontAudioRouteID, let frontAudioInput {
             targetCount += 1
@@ -1268,7 +1272,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         return true
     }
 
-    private func appendVideoLocked(
+    func appendVideoLocked(
         _ sampleBuffer: CMSampleBuffer,
         to input: AVAssetWriterInput?,
         adaptor: AVAssetWriterInputPixelBufferAdaptor? = nil,
@@ -1333,6 +1337,8 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         let currentProfile: DualCaptureSegmentProfile?
         let lastOutputPTS: CMTime?
         let segmentStart: CMTime?
+        let currentWriter: AVAssetWriter?
+        let needsSessionStart: Bool
         switch side {
         case .front:
             currentInput = frontInput
@@ -1340,12 +1346,16 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             currentProfile = frontSegmentProfile
             lastOutputPTS = frontLastOutputPTS
             segmentStart = frontSegmentStart
+            currentWriter = frontWriter
+            needsSessionStart = !frontSessionStarted
         case .back:
             currentInput = backInput
             currentAdaptor = backPixelBufferAdaptor
             currentProfile = backSegmentProfile
             lastOutputPTS = backLastOutputPTS
             segmentStart = backSegmentStart
+            currentWriter = backWriter
+            needsSessionStart = !backSessionStarted
         }
         let canAppendAfterRotation = !didFinish && startupError == nil && sideFailures[side] == nil
         if canAppendAfterRotation,
@@ -1400,6 +1410,10 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             ])
             recordStoragePressureTransition(pressureTransition)
             return false
+        }
+        if needsSessionStart, let timestamp, currentInput?.isReadyForMoreMediaData == true {
+            currentWriter?.startSession(atSourceTime: timestamp)
+            lock.withLock { markVideoSessionStartedLocked(side: side, at: timestamp) }
         }
         let result = appendVideoSample(
             sampleBuffer,
@@ -1964,34 +1978,5 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         if !accepted { audioBackPressureDrops += 1 }
         lock.unlock()
         return accepted
-    }
-
-    private func appendVideoIfAtOrAfterEpoch(
-        _ sampleBuffer: CMSampleBuffer,
-        to input: AVAssetWriterInput?,
-        adaptor: AVAssetWriterInputPixelBufferAdaptor?,
-        profile: DualCaptureSegmentProfile?,
-        epoch: CMTime,
-        side: DualCaptureCameraSide
-    ) {
-        guard let timestamp = sampleTimestamp(sampleBuffer), timestamp >= epoch else { return }
-        guard appendVideoLocked(
-            sampleBuffer,
-            to: input,
-            adaptor: adaptor,
-            profile: profile
-        ) else { return }
-        recordAcceptedVideoLocked(side: side, timestamp: timestamp)
-    }
-
-    private func recordAcceptedVideoLocked(side: DualCaptureCameraSide, timestamp: CMTime) {
-        switch side {
-        case .front:
-            if frontWrittenFirst == nil { frontWrittenFirst = timestamp }
-            frontCount += 1
-        case .back:
-            if backWrittenFirst == nil { backWrittenFirst = timestamp }
-            backCount += 1
-        }
     }
 }

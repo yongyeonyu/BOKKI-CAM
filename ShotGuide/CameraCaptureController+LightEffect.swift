@@ -92,7 +92,14 @@ extension CameraCaptureController {
     /// LIGHTVID1114: the effect a Video take started now draws on its frames; nil when off or not eligible.
     func activeVideoLightEffect(_ settings: ShotGuideCaptureSettings) -> CameraLightEffect? {
         // CINEMA1122: the cinema techniques ride the same eligibility (plain Video up to the device's frame rate limit, no ProRes, no Horizon Lock).
-        videoLightEligible(settings) ? photoLightAndCinemaEffect : nil
+        guard videoLightEligible(settings) else { return nil }
+        // NEXT1126 (user decision 2026-12-14): cap live Cinema video at 1080p on A13 devices so 30 fps holds its frame budget.
+        if let maxShortSide = LiveLUTPolicy.cinemaVideoMaxShortSide,
+           !settings.videoResolution.isAutomatic,
+           min(settings.videoResolution.width, settings.videoResolution.height) > maxShortSide {
+            return photoLightEffect.activeEffect
+        }
+        return photoLightAndCinemaEffect
     }
 
     /// The effect a still taken now carries; nil when off, in a video mode, or for RAW.

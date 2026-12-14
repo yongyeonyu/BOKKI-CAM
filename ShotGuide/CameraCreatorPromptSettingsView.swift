@@ -9,7 +9,7 @@ struct CreatorTeleprompterSettingsView: View {
     @Binding var secondsPerCharacter: Double
     @Binding var followsVoice: Bool
     @Binding var opacity: Double
-    @Binding var presentation: CreatorPromptPresentation
+    let presentation: CreatorPromptPresentation
     @Binding var dimming: Double
     let isRecording: Bool
     let onDone: () -> Void
@@ -35,13 +35,7 @@ struct CreatorTeleprompterSettingsView: View {
         NavigationStack {
             Form {
                 Section(cameraUIString("camera.creator.display")) {
-                    Picker(cameraUIString("camera.creator.presentation"), selection: $presentation) {
-                        ForEach(CreatorPromptPresentation.allCases) { value in
-                            Text(value.localizedTitle).tag(value)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("shotguide.creator.prompt.presentation.picker")
+                    // UIMIN1017A: Presentation (Overlay/Separated) is owned solely by the Prompter quick menu.
                     Text(cameraUIString(presentation.permitsDimming
                         ? "camera.creator.dimming.overlayHelp" : "camera.creator.dimming.independentHelp"))
                         .font(.caption).foregroundStyle(.secondary)

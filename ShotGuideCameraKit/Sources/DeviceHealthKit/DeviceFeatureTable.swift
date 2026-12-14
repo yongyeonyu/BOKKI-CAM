@@ -45,6 +45,10 @@ public struct DeviceFeatures: Equatable, Sendable {
     /// (`DeviceFeatureTable.videoEffect60Models`).
     public var videoEffectMaxFrameRate: Double = 30
 
+    /// NEXT1126 (user decision 2026-12-14): on A13 devices (iPhone 11 class), 4K30 Cinema exceeded
+    /// the 33 ms frame budget (~60.8 ms/frame), so live Cinema video is capped at 1080p short side.
+    public var cinemaVideoMaxShortSide: Int?
+
     public func allowsLiveLUT(frameRate: Double, hasGlow: Bool = false) -> Bool {
         let limit = hasGlow ? liveLUTMaxFrameRateWithGlow ?? liveLUTMaxFrameRate : liveLUTMaxFrameRate
         if limit == .infinity { return true }
@@ -71,7 +75,8 @@ public enum DeviceFeatureTable {
     /// of about 3,660 at 4K60; every look without them lost 13 or fewer.
     private static let a13Live = DeviceFeatures(liveLUTMaxFrameRate: 60, composesPiPInRealtime: false, evidence: .measured,
                                                 allowsMultiCamHorizon: false, composesMultiPhoto: false,
-                                                liveLUTMaxFrameRateWithGlow: 30, liveHUDMaxFrameRate: 30)
+                                                liveLUTMaxFrameRateWithGlow: 30, cinemaVideoMaxShortSide: 1_080,
+                                                liveHUDMaxFrameRate: 30)
     private static let upTo30 = DeviceFeatures(liveLUTMaxFrameRate: 30, composesPiPInRealtime: false, evidence: .newerThanMeasured)
     /// LIVECOMP1107 (user, 2026-11-07): Multi Camera composes while recording on iPhone 15 Pro and later. Only
     /// iPhone 18 Pro Max was measured; heat and lost frames on these are still to be checked.
@@ -85,10 +90,11 @@ public enum DeviceFeatureTable {
         (["iPhone12,3"], a13Live),
         (["iPhone12,1", "iPhone12,5"], DeviceFeatures(liveLUTMaxFrameRate: 60, composesPiPInRealtime: false, evidence: .sameHardware,
                                                       allowsMultiCamHorizon: false, composesMultiPhoto: false,
-                                                      liveLUTMaxFrameRateWithGlow: 30)),
+                                                      liveLUTMaxFrameRateWithGlow: 30, cinemaVideoMaxShortSide: 1_080)),
         // iPhone SE (2nd): the same chip with 3 GB, not measured.
         (["iPhone12,8"], DeviceFeatures(liveLUTMaxFrameRate: 0, composesPiPInRealtime: false, evidence: .unmeasured,
-                                        allowsMultiCamHorizon: false, composesMultiPhoto: false)),
+                                        allowsMultiCamHorizon: false, composesMultiPhoto: false,
+                                        cinemaVideoMaxShortSide: 1_080)),
         // iPhone 12 to 15, SE (3rd).
         (["iPhone13,1", "iPhone13,2", "iPhone13,3", "iPhone13,4",
           "iPhone14,2", "iPhone14,3", "iPhone14,4", "iPhone14,5", "iPhone14,6", "iPhone14,7", "iPhone14,8",

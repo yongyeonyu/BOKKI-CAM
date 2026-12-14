@@ -1180,13 +1180,6 @@ extension CameraCaptureController {
         }
     }
 
-    func setOrientationLock(_ lock: CameraOrientationLock) {
-        guard !isRecording, recordingStartTask == nil, recordingFinalizeTask == nil, orientationLock != lock else {
-            return
-        }
-        orientationLock = lock
-    }
-
     func sensorRotation(for role: MultiCameraRole) -> CameraSensorRotation {
         // FIX26-1028 (#12, #18): Multi Photo and Creator have no rotation menu; a value saved
         // earlier in another mode must not keep steering them.

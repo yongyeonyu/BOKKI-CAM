@@ -225,20 +225,6 @@ extension CameraCaptureController {
         multiPhotoPreviewLayout = [.grid2x2, .heroPlusThree].contains(layout) ? .rearThree : layout
     }
 
-    func setMultiPhotoCompositionFOV(_ fov: MultiPhotoCompositionFOV) {
-        guard !isBusy else { return }
-        multiPhotoCompositionFOV = fov
-        if settings.multiCamProcessingMode == .softwareAndHardware {
-            resetMultiPhotoCompositionPreview(
-                state: "waiting_for_three_live_frames",
-                reason: "fov_changed"
-            )
-        }
-        CameraDiagnostics.shared.record("multi_photo_composition_fov_changed", fields: [
-            "target_fov": fov.rawValue
-        ])
-    }
-
     func resetMultiPhotoCompositionPreview(state: String, reason: String) {
         multiPhotoCompositionPreviewTask?.cancel()
         multiPhotoCompositionPreviewTask = nil

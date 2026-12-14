@@ -1015,7 +1015,7 @@ extension GuideEditorView {
                             secondsPerCharacter: $creatorSecondsPerCharacter,
                             followsVoice: $creatorFollowsVoice,
                             opacity: $creatorOpacity,
-                            presentation: Binding(get: { creatorPromptPresentation }, set: setCreatorPromptPresentation),
+                            presentation: creatorPromptPresentation,
                             dimming: creatorPromptDimmingBinding,
                             isRecording: camera.isRecording || camera.countdown != nil,
                             onDone: closeSettingsPanels

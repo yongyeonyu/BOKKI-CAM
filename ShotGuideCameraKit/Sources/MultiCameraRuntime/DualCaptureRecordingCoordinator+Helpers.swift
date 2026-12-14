@@ -5,6 +5,7 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import MultiCameraRecordingPolicy
 
 /// W4 (LITE1103): extracted helper methods from `DualCaptureRecordingCoordinator`
 /// so no single source file exceeds 2,000 lines.
@@ -90,5 +91,61 @@ extension DualCaptureRecordingCoordinator {
     func sampleTimestamp(_ sampleBuffer: CMSampleBuffer) -> CMTime? {
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         return timestamp.isNumeric ? timestamp : nil
+    }
+
+    func markVideoSessionStartedLocked(side: DualCaptureCameraSide, at timestamp: CMTime) {
+        switch side {
+        case .front:
+            frontSessionStarted = true
+            frontSegmentStart = timestamp
+        case .back:
+            backSessionStarted = true
+            backSegmentStart = timestamp
+        }
+    }
+
+    func ensureVideoSessionStartedLocked(side: DualCaptureCameraSide, at timestamp: CMTime) {
+        switch side {
+        case .front:
+            guard !frontSessionStarted else { return }
+            frontWriter?.startSession(atSourceTime: timestamp)
+            markVideoSessionStartedLocked(side: .front, at: timestamp)
+        case .back:
+            guard !backSessionStarted else { return }
+            backWriter?.startSession(atSourceTime: timestamp)
+            markVideoSessionStartedLocked(side: .back, at: timestamp)
+        }
+    }
+
+    func appendVideoIfAtOrAfterEpoch(
+        _ sampleBuffer: CMSampleBuffer,
+        to input: AVAssetWriterInput?,
+        adaptor: AVAssetWriterInputPixelBufferAdaptor?,
+        profile: DualCaptureSegmentProfile?,
+        epoch: CMTime,
+        side: DualCaptureCameraSide
+    ) {
+        guard let timestamp = sampleTimestamp(sampleBuffer), timestamp >= epoch else { return }
+        if input?.isReadyForMoreMediaData == true {
+            ensureVideoSessionStartedLocked(side: side, at: timestamp)
+        }
+        guard appendVideoLocked(
+            sampleBuffer,
+            to: input,
+            adaptor: adaptor,
+            profile: profile
+        ) else { return }
+        recordAcceptedVideoLocked(side: side, timestamp: timestamp)
+    }
+
+    func recordAcceptedVideoLocked(side: DualCaptureCameraSide, timestamp: CMTime) {
+        switch side {
+        case .front:
+            if frontWrittenFirst == nil { frontWrittenFirst = timestamp }
+            frontCount += 1
+        case .back:
+            if backWrittenFirst == nil { backWrittenFirst = timestamp }
+            backCount += 1
+        }
     }
 }

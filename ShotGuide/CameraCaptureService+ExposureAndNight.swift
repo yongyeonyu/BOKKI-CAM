@@ -1484,6 +1484,13 @@ extension CameraCaptureService {
             "busy": busy.joined(separator: ","), "refused": String(refusal != nil),
             "exception": caught?.localizedDescription ?? "none"
         ])
+        // PROVIDSTOR1124 (user decision 2026-12-14): inform the user via the status pill when ProRes falls back to HEVC.
+        if settings.videoCodec == .proRes422, !writesProRes, refusal == nil {
+            NotificationCenter.default.post(
+                name: .cameraUserNotice,
+                object: "ProRes is unavailable for this format. Recording in HEVC."
+            )
+        }
         return refusal
     }
 }
