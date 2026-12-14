@@ -1,4 +1,4 @@
-# 남은 작업·실기기 테스트 (2026-12-09 기준)
+# 남은 작업·실기기 테스트 (2026-12-14 기준)
 
 남은 작업, 실기기 검증, 결정 대기, 테스트 현황은 이 파일 한 곳에만 둡니다(DOCTEST1118). 끝나고 검증된 항목은 지우고 이력은 git으로 봅니다(`git log -- test.md`, 11/30 정리 전 전체 판은 `git show bab3e79:test.md`).
 
@@ -9,17 +9,17 @@
 - 줄임말: `dv`=`docs/development-validation.md`, `ver/`=`docs/verification/`. 실기기 실행은 `/tmp/bokki-device-<UDID>.lock`(mkdir) 잠금, 임시 파일은 `/Volumes/BOKKICamWork/tmp/<요청ID>/`(이미지 `/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/BOKKICamWork.sparseimage`). 저장소의 `build`는 외장 `/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/build`를 가리키는 링크라 외장 디스크가 없으면 검증 결과를 읽거나 쓸 수 없습니다.
 - 기기 공통: 실행은 `xcrun devicectl device process launch`(DEVCTL1030), 결과는 `devicectl device copy from`, 긴 로그는 `-ShotGuideUITestLogTail`, 화면은 `devicectl device capture screenshot`. 코드·단위 테스트까지만 끝난 실패 경로는 실패를 일부러 만들어야 확인됩니다.
 
-## 1. 현재 상태·테스트 현황 (2026-12-09)
+## 1. 현재 상태·테스트 현황 (2026-12-14)
 
-- **main = origin/main `f187c39`**(12/9 push 완료, 앱 빌드 번호 160은 12/5 `f91f763`). 12/9에 들어간 것:
-  - **FIRSTGAP1209 `04b7c04`**(12/8 코드 리뷰 `1b94e04..34bc980` 2~8번 수정): 셔터 때 그래프 재구성·LUT 전환 뒤 첫 장 대기(`awaitsFirstStillAfterStart`), 버스트 뒤 첫 장 표시 해제, 대기 취소 시 `.capturingPhoto` 남던 것, Sokcho 마스크 해제, 엔진 둘째 표 캐시(`CameraLUTRenderer.preparedBacks`를 LRU에 묶음, 공개 API 변경 없음), HUD 강조색 테스트 판정(`accentBluePixelCount`), Mac 전용 두 곳(BGTask 등록 생략, 미리보기 각도). 리뷰 1번 iPad 지원(`TARGETED_DEVICE_FAMILY "1,2"`)은 유지(12/9 결정). [11] 확인 끝, **[18] 확인 남음**(A0).
-  - **PHG1208A01 `27f0cb8`**(브리지 `20261208-0950`, `pickle-bridge/done/`로 이동 `f187c39`): PostHog 익명 사용 Events `app_open`·`screen_view`·`feature_used`·`perf`(`ShotGuide/ProductUsage.swift`, 이벤트·속성 목록과 금지 필드는 `docs/shotguide-session-protocol.md`). 오류·Logs 경로는 그대로, `setBeforeSend`가 목록 밖 이벤트를 버림. `PrivacyInfo.xcprivacy`(진단에 Analytics 목적, Product Interaction 추가)·About 문구·`docs/app-support-privacy.md`(시행일 2026-12-09) 갱신. **서버 도착·ASC 라벨·사이트 방침 남음**(A17, 4-8).
-- 157 뒤에 들어간 것(TestFlight 160 이후 미반영 포함): LUTSOKCHO1130, SPEED11130, REVIEW1130, CHARTLINK1130(PR #4), REMAIN1201 진단, DESIGNDJI1130, ENGFILTER1202, IPADMAC1206(`a42b035`), FIRSTGAP1209, PHG1208A01. 남은 worktree `/Volumes/BOKKICamWork/tmp/LUTBUSAN1130/wt`에 다른 세션의 미커밋 12파일(건드리지 않음, 쓸지 확인 필요).
+- **main = origin/main** (`271c617` 뒤 빌드 161 기록 커밋). 12/14에 들어간 것: `STABOPT1214`(ObjC 예외 브리지·공유 `CameraGPUResources`·발열/센서 타이머 정리·`P3`/`G7-7`/`G8-4`), `KR102114`(한국 감성 10종 룩), `SCENETAGS1214`(64종 장면 태그 API + BOKKI Filter 빌드 확인), `REL104FEAT`(1.0.4 셔터 길게 누르기 연사·HDR HLG_BT2020), `W3CLEAN1214`(CaptureEngine V2 은퇴), `W2W4ARCH1214`·`W4FIN1214`(`CameraMovieWriterFactory` 통합·`session` actor 격리·`D4`·`G2-16`), `STAB231214`(`G2-27`·`G4-5`·`G5-18`·`G8-8`·3채널 `AudioChannelRemap`·풀/텍스처 캐시 정리), `STABOPT2-1214`(배경 LUT EXIF·디노이즈 오디오 오프셋·DualCapture 축소 스케일·RideHUD 리렌더 격리), `GRILLDEC1214`(Presentation 중복 제거·죽은 코드 3종 삭제·A13 시네마 1080p 상한·ProRes 폴백 안내·dualCapture 선두 검정 방지).
+  - **FIRSTGAP1209 `04b7c04`**(12/8 코드 리뷰 2~8번 수정): [11] 확인 끝, **[18] 확인 남음**(A0).
+  - **PHG1208A01 `27f0cb8`**: PostHog 익명 사용 Events. **서버 도착·ASC 라벨·사이트 방침 남음**(A17, 4-8).
+- TestFlight 최신 **빌드 161**(`271c617`, 12/14, build id `3e8d7442-a61b-44e2-b673-76828307db27`, Delivery UUID `3e8d7442-a61b-44e2-b673-76828307db27`, `VALID`, BOKKI CAM Internal 포함, 영수증 `build/validation/TF161/verification.json`; iPad 지원·PostHog Events·12/14 안정성/한국 10종/1.0.4 코드 포함). TestFlight 161 설치·테스터 화면 노출은 [손] 미확인.
 - CHARTLINK1130(BOKKI Chart 연동): 규격 `33da5ad`, QR 토큰·버전 확인·초대 재시도·새 QR 안내 PR #4 병합(`378a337`). 호스트 CameraQualityKit 171/0, 실기기(iPhone+Chart iPad) 미확인(A14).
 - IPADMAC1206: iPad 세로 전체 화면(조작 막대 480pt 가운데), Duo는 검은 띠 유지(`docs/device-feature-table.md`). Mac Catalyst 코드는 두되 Mac 앱은 출시·실행 확인 안 함(12/8 결정). 12/8 실제 iPad Pro 12.9"(6세대, `00008112-000964980E45401E`): 화면 정상, Video·Photo 3장·Multi Camera 저장 completed(`IP11NIGHT1101/IPADREAL1208-ipad`), 단위 993개 948 통과·45 건너뜀·실패 0(`build/validation/IPADREAL1208/unit.log`).
 - 판매(RELPAID1128, `ceea514`): 유료 다운로드 US$4.99, 체험·인앱 구입·구매 화면 없음. ASC 가격·175개 지역·18개 언어 문구·앱 개인정보 답변 게시(PHG1208A01 반영 전 답변).
 - 심사: 1.0.3 **빌드 156** 11/29 13:33 KST 제출(submission `240773d6-ba1e-44f4-a9a7-e0a2a5345681`, 버전 `1b13ffbd-7e29-4a09-a338-6057e63c680b`), 12/9 확인 `WAITING_FOR_REVIEW`, 승인되면 자동 출시. 1.0.4 버전은 1.0.3 심사 중이라 만들 수 없음(409). 확인 명령은 `docs/testflight-automation.md` "심사 제출".
-- TestFlight 최신 **빌드 160**(`ee898a8`, 12/5, build id `f78578db-5fe4-4cda-990a-7904f3736ad0`, `VALID`, BOKKI CAM Internal 포함, 영수증 `build/validation/TF160/verification.json`, `IN_BETA_TESTING` 만료 2027-03-04). 두 기기 설치본은 개발용(`builtByDeveloper`), TestFlight 160 설치·테스터 화면은 [손] 미확인. 다음 빌드업부터 iPad 포함·PostHog 사용 Events 포함.
+- TestFlight 이전 빌드 160(`ee898a8`, 12/5)은 161로 대체됨.
 
 ### 1-1. 테스트 기준값 (기기·호스트 최신만, 이전 기록은 `git show f187c39:test.md` 1절)
 
