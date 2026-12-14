@@ -107,3 +107,7 @@ The chart readings (Apple's processing and the iPad screen: greys too bright, wh
 ## Speed
 
 `-ShotGuideUITestRecipeBench` writes `Documents/LUTRECIPE1102/bench.json`. Results: `docs/verification/IP11NIGHT1101.md`.
+
+## Scene tags
+
+장면 태그 표(`CameraLUTPresets.sceneTags` / `CameraLUTPresets.sceneTags(for:)`) = 엔진 정본, 룩 추가 시 태그 3개 필수(`CameraLUTSceneTagsTests`).
