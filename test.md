@@ -64,7 +64,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 |---|---|---|---|
 | A0 | FIRSTGAP1209(`04b7c04`, push됨, [11] 통과): [18] 자동 잠금 끄고 연결 안정 상태로 전체 단위 테스트(기준 12/6 실패 0)와 배치 `FIRSTGAP1209-ip18`(24 MP 첫 장 5712·48 MP 8064 기대, 스탬프 끔·Light Off의 `photo_dimensions_mismatch`는 기존 proxy 항목). LUT 전환 직후 24 MP 첫 장은 잴 프로브가 없음(손 확인). Mac 전용 수정은 빌드만 | [18][손] | 1-1, 4-R |
 | A17 | PHG1208A01(`27f0cb8`): PostHog Events 서버 도착 확인, 녹화·사진·LUT·설정·보관함 이벤트 실제 내용, 토큰 없는 빌드·Release `build_channel`. [손] ASC 개인정보 라벨(진단 2항목에 분석 목적, 제품 상호작용 추가)·사이트 `/privacy/cam/` 갱신 — 새 빌드 제출 전 | [11][18][손] | 4-8 |
-| A18 | 브리지 pending 3건: 2041 UI 레퍼런스(문서), 2114 한국 감성 10종 룩, 2128 장면 태그 표 | 엔진·[11][18] | 3-13 |
+| A18 | ~~브리지 pending 3건~~ 완료 (2026-12-14: 2041·2114·2128 모두 done 이동). 남은 것은 한국 감성 10종 실기기 측정(12MP 저장·4K 30초·스크롤 FPS·메모리) | [11][18] | 4-6 |
 | A1 | 1.0.3 심사 결과 확인·대응, 출시 뒤 홈페이지 App Store 링크 | 대기·[손] | 6 |
 | A2 | LUTSOKCHO1130 기기 확인(뷰파인더 프레임률·발열, 역광 인물 경계, [11] 24·48 MP 저장, [18] 둘째 장 저장 실패 재확인, 영상에서 빠지는지), ENGFILTER1202 기기 측정·영상 눈 확인 | [11][18] | 4-R, 3-1 |
 | A3 | SPEED11130·REVIEW1130 남은 기기 확인, 타임랩스 호스트 테스트 간헐 실패(3-9), 결정 2건(LUT 저장 형식 하위 호환, K3) | [11]·호스트·결정 | 3-5, 5 |
@@ -75,7 +75,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 | A8 | Multi Camera: 늦은 시작 복구(멈춤 재현 방법 필요), Speaker·Split 프롬프터 후 레이아웃 유지, 4초 시작 제한 | [11][18] | 4-R |
 | A9 | Multi Photo+Cinema 실제 12 MP 촬영본 눈 확인, 저장 실패 경로(writer 실패 부분 저장, 처리 포기 원본 게시, 은퇴 표식), Apple Feedback 제출 | [11][손] | 4-R |
 | A10 | [18] 시네마 4K 테이크·24·48 MP 시네마 사진 눈 확인, 음성 따라가기 실제 목소리 | [18][손] | 4-R |
-| A11 | 1.0.4: 사진 셔터 길게 누르기를 연사로, 영상 HDR 실제 저장 | 코드 | 3-0 |
+| A11 | 1.0.4: 사진 셔터 길게 누르기 연사(A15)·영상 HDR HLG_BT2020 포맷 선택 코드 구현 완료(`9f779d2`), 실기기 확인 남음 | [11][18] | 3-0 |
 | A12 | BOKKI Filter 채팅에 넘길 것 | Filter 채팅 | 3-1 |
 | A13 | 5절 결정 대기 | 사용자 결정 | 5 |
 | A16 | IPADMAC1206 남은 확인: [11] 회귀 단위 테스트, iPad [손] 확인(가로로 든 상태의 라벨 회전·Multi Camera 합성본·사진 앱에서 결과 보기), iPad Release archive. Duo 전체 화면 회전은 실기기 생긴 뒤. Mac은 확인 안 함(12/8 결정). iPad 지원 유지(12/9 결정) → 스토어 iPad 스크린샷 | [11]·iPad·[손] | 4-8, 6 |
@@ -83,9 +83,9 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 
 ## 3. 해야 할 일 — 코드
 
-### 3-0. 1.0.4 (출시 뒤, 결정됨)
-- [ ] A15 사진 모드 셔터 길게 누르기를 연사로(11/28 결정): `captureBurst(count:)` 호출자 없음, 지금 길게 누르기는 Quick Take(`CameraControlsView+ModePickerAndPanels.swift`). 사진 모드 Quick Take 제거.
-- [ ] [18] 영상 HDR 실제 저장(11/29 결정): HDR 녹화 파일이 Rec.709(11/28 `NEXT1128B-ip18`, 4K30 4:3 HEVC·ProRes). 로그는 `hdr_requested true`·`hdr_active true`인데 고른 포맷 색공간이 sRGB(0)뿐. `isVideoHDRSupported` 포맷을 고를 때 HLG 지원을 안 보는 것으로 추정(미확인, 4K30 4:3만 확인). ProRes+HDR 파일의 실제 HDR 메타데이터 유지 여부(RELFIX1122)도 함께.
+### 3-0. 1.0.4 (출시 뒤, 코드 구현 완료 `9f779d2` · 실기기 확인 남음)
+- [ ] A15 사진 모드 셔터 길게 누르기→연사(`9f779d2`): `GuideEditorView+Handlers`·`CameraControlsView+ModePickerAndPanels` 연결 완료(인터벌 중 비활성·release 시 추가 촬영 없음). 실기기 손 확인 남음.
+- [ ] [18] 영상 HDR 실제 저장(`9f779d2`): HDR 요청 시 `.HLG_BT2020` 지원 포맷으로 좁히도록 수정 완료. [18] 실기기 4K30 4:3 HEVC·ProRes 저장 파일 HDR 메타데이터 readback 남음.
 
 ### 3-1. BOKKI Filter 연동 (Filter 채팅에서 처리, 이 채팅은 엔진 쪽만)
 - [ ] Filter에 알릴 것: `BOKKIFilterTests/VideoPreviewTests.swift`가 옛 LUT id `shotguide-hong_kong_street`를 찾음(새 id `shotguide-tokyo_street`, CAM은 `CameraLUTPresets.currentIdentifier`의 `renamed`로 이어 줌). `RawDevelopRecipe` 읽기·쓰기, `RawDevelopHandover.kind`로 DNG와 결과 구분, `stackBayerBurst` 연결은 Filter에 아직 없음(11/30 Filter 코드 검색). `RawDevelopEngine`·`toneCurve`·`CameraLightStreak`·`CameraStarlight`는 Filter가 이미 씀.
@@ -173,12 +173,9 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 - [ ] 기능 후보: Filter가 촬영 설정(LUT·PiP·HUD)을 읽기(`ride-hud.json`은 앱 안에만), H9 Horizon on/off 전환 세션 stop/start를 출력 교체로(기기 A/B), Seoul 얼굴 뽀샤시 Metal 실시간화(VIDLIVE1112부터 영상 불가), 녹화 후 재인코딩 축소(LUT+HUD·DualAspect·진단 이벤트), 스탬프가 촬영을 막지 않게·압축 저널, 얼굴 보정 미연결 경로·Portrait·Cinematic finish 생략, ACTFMT1027 3번(초광각+잘라 쓰는 Action: `isVideoStabilizationModeSupported` 표 덤프 → 2배 디지털 확대 화질 A/B → 결정), 후면 깊이(듀얼 광각), 오프라인 안정화·자이로+광학흐름 융합, 오디오 후보(AUAudioMix·RNNoise, DeepFilterNet은 라이선스 미확인), LUT 레시피 전 도시 확대·조건부 적용(ISO·색온도), 골든 스파이럴 그리드 개선, 판화·스탬프 필터 검토, CLOUDY1111 보정본 잔여(HDR 팝·거친 그레인 로파이), 시네마가 33 ms를 못 맞출 때 단계적 감소.
 - [ ] 11/5 결정 새 기능(코드에 없음): Center Stage, 전면 비율 전환, 렌즈 얼룩 알림(LITE1103 E6), 시네마틱 조건 경고, 공간 촬영 경고, 카메라 컨트롤에 LUT·렌즈(`docs/apple-camera-apis.md`). Apple Log는 LOGFILM1122로 들어감(Log 2는 확인 필요). 11/7 결정: [18] 전용 16:9·손떨림 보정 즉시 전환 구현 여부 확인.
 
-### 3-13. 브리지 지시서 pending (`pickle-bridge/inbox/`, 파일 이름 순서로 처리)
+### 3-13. 브리지 지시서 pending (`pickle-bridge/inbox/`)
 
-처리 규칙: `pickle-bridge/README.md`. 끝나면 문서 아래 `## 클로드 코드 회신`을 쓰고 `status: done`·`finished_at`·`commit`을 채워 `git mv`로 `done/`에 옮긴다. 커밋·push는 대표님이 말할 때만(브리지 README의 커밋·푸시 문구가 이 규칙을 넘지 않음). BOKKI Filter 저장소 파일은 건드리지 않는다(SEP0926A01).
-- [ ] **2041 `20261208-2041-ui-ux-reference-sites`**(코드 변경 없음): 새 화면·UI 개편 때 볼 레퍼런스 5곳(Mobbin, Page Flows, Refero, Collect UI, Muzli)과 각 사이트의 강점·한계·가격 정리. 할 일: 내용을 읽고 이 저장소에 둘 곳을 정한다(`docs/design-system.md` 끝에 "참고 사이트" 몇 줄로 링크만 두는 안이 가장 작음, 새 문서를 만들면 `docs/README.md` 표에도 추가). 회신 적고 done 이동.
-- [ ] **2114 `20261208-2114-korean-cinematic-10-looks`**(엔진, ENGSHARE1102): 한국 도시 10종을 큐브 없는 수식 레시피(`replacesCube: true`)로 추가. 도시·식별자·그룹: Mokpo `mokpo_moonlit`·Gyeongju `gyeongju_film`·Yeosu `yeosu_youth`·Gunsan `gunsan_vintage`(Cinematic), Chuncheon `chuncheon_calm`·Pohang `pohang_dawn`(Cool), Jeonju `jeonju_table`·Gangneung `gangneung_airy`(Clean), Geoje `geoje_warmth`·Suncheon `suncheon_sunset`(Warm). 레시피 값은 지시서 3절(`CameraLUTRecipe.table`), 마감은 4절(`CameraLUTFinish.table`), 목록·깃발 🇰🇷·그룹 배열은 5절(`CameraLUTPresets.swift`, 각 그룹 블록 끝, `photoOnly`에 넣지 않음). 측정(6절, 숫자로 회신): 기존 테스트 수, 10종 `isIdentity == false`·bands ≤ 6·인코드 왕복, 같은 그룹 기존 룩과 평균 OKLab 거리×100 ≥ 3.0(특히 Jeonju 대 Seoul, 미달이면 값 다듬거나 병합 후보 보고), 얼굴 hue 이동 ≤ 8°·채도 ≤ 1.15배, 미리보기=저장 픽셀·12 MP 저장 시간 증가 ≤ 10 %, 4K 30초 영상 10종 저장·오디오, [11][18] 룩 줄 스크롤 프레임·메모리 증가 ≤ 50 MB, 룩 목록 제자리·썸네일. 하지 말 것: 타사 LUT 파일·수치 열람·복제, 타사 무드 이름, 새 그룹("Korea")·새 컨트롤, 엔진 공개 API 변경. 이름은 대표 확인 대기(바꾸면 `CameraLUTPresets.renamed`). 엔진을 바꾸므로 BOKKI Filter Debug 빌드 확인 필요. 실기기 측정은 기기 위치를 먼저 묻는다.
-- [ ] **2128 `20261208-2128-korean-looks-scene-tags-a-confirmed`**(대표 승인 A안, 2114 다음에): 엔진에 룩 id → 장면 태그 정확히 3개 표(`CameraLUTPresets.sceneTags` 또는 `CameraLUTSceneTags.swift`)와 공개 읽기 함수 1개(`sceneTags(for:) -> [String]`, 기존 API 시그니처 변경 없음, 새 항목만 추가). 값: 새 10종은 2114 지시서 5절 표의 영어 문구 그대로, 기존 53종은 2128 3절 규칙(찍는 장면 3개, 짧은 영어 1~3단어·18자 이내·첫 글자만 대문자, 그룹·색 이름 금지, 룩 설명에 없는 성격 지어내지 않음). 단위 테스트: `cities`·`groups` 전수로 63개 모두 3개·빈 문자열 0·18자 초과 0. 화면은 바뀌지 않음(앱 표시는 Filter 몫). 회신: 커밋·파일·API 이름·태그 표 전체·테스트 수. 끝나면 `docs/lut-recipe.md`에 "장면 태그 표 = 엔진 정본, 룩 추가 시 태그 3개 필수" 한 줄. 공개 API 추가이므로 BOKKI Filter 빌드 확인.
+현재 `pickle-bridge/inbox/`에 pending 지시서 없음 (2026-12-14: `2041`·`2114`·`2128` 모두 처리 후 `pickle-bridge/done/` 이동 완료).
 
 ## 4. 해야 할 검증 — 실기기
 
@@ -330,7 +327,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 
 정해진 결정은 `docs/shotguide-session-protocol.md`. 물을 때는 질문 도구로 객관식.
 
-- [ ] SPEED11130·REVIEW1130: (a) 새 LUT 저장 형식(`packedValues`)을 빌드 ≤157이 못 읽음 — 한 버전 동안 옛 `values`도 함께 쓸지(3-5 (7)). (b) K3 Multi Camera 프레임 드롭 허용오차를 바꿀지(실기기 프레임 수 비교 뒤). (c) 렌더 단계 checkpoint·AirPods 루프에 남은 옛 스냅샷 전체 쓰기를 고칠지.
+- [ ] SPEED11130·REVIEW1130: (a) `packedValues` 단독 유지 확정(2026-12-14 결정, 옛 `values` 중복 기록 안 함). (b) K3 Multi Camera 프레임 드롭 허용오차를 바꿀지(실기기 프레임 수 비교 뒤). (c) 렌더 단계 checkpoint·AirPods 루프에 남은 옛 스냅샷 전체 쓰기를 고칠지(AirPods 오디오 탭 동기 쓰기는 `STABOPT1214`에서 비동기 분리 완료).
 - [ ] NEXT1126 [11] 4K30 시네마(neoNoir)가 프레임 예산의 두 배(60.8 ms): 그대로 / iPhone 11급은 4K에서 시네마를 막거나 30 fps 상한을 1080p로 / 번짐 레이어를 더 낮춤. 11/26 사용자 선택: 눈 확인 먼저(4-R RELFIX1123), 그 뒤 정함.
 - [ ] LITE1103: 최적안 후보(`idea.md`: 1순위 Dual Aspect 실시간 LUT, 2순위 Video+LUT 설정을 Filter로) 구현 여부. W1 이후 착수 승인(3-11). 11/5 저장·성능 결정 A10(표시 크기 상한)·D9(합성본만 저장)·D11(작은 창 카메라 낮은 해상도)·A5(얼굴 마스크)의 구현 여부(확인 필요). 번들 ID 출시 뒤 재결정(지금 `com.taption.shotguide`).
 - [ ] 화면·동작: UXOPT04 사유 불일치(모드 전환 편집 해제 사유가 [18] `waveform_unsupported`·[11] `waveform_disabled`; `supportsAudioWaveform`에 멀티캠 조건을 넣으면 dualCapture 웨이브폼 UI가 사라짐). 포맷 메뉴 고정값 표시, `timeLapse.interval` 복원 의도, `audio_group_drag_ended` 유지. Portrait에서 조리개 버튼 숨김(`apertureControlSupported`의 `mode == .portrait`, APRPOR1017B)은 항상 거짓 — 숨기면 Portrait를 끌 토글이 없어져 그대로 둠, 맞는지. Presentation이 Prompter 메뉴(`CameraDualPreviewLayoutBar.swift`)와 Display settings(`CameraCreatorPromptSettingsView.swift`) 두 곳(UIMIN1017A 중복, 어느 쪽을 남길지). 호출자 없는 `setOrientationLock`·`setMultiPhotoCompositionFOV`·`DualAspectLensPickerBar`를 지울지. Portrait 연속 촬영 때 매 장 조절 화면이 뜨고 카메라가 멈췄다 켜지는 흐름이 맞는지(NIGHT1123, A7 손 확인 뒤).
