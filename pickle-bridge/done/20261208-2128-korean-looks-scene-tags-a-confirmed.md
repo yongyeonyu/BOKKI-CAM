@@ -1,7 +1,9 @@
 ---
 id: 20261208-2128-korean-looks-scene-tags-a-confirmed
 created_at: 2026-12-08T21:28+09:00
-status: pending
+status: done
+finished_at: 2026-12-14T09:42+09:00
+commit: 99ea3aa
 title: 장면 태그 A안 확정(대표 승인) — 엔진 sceneTags 표 신설 / 한국 감성 10종 + 기존 53종
 from: 비야
 basis: 대표 직접 승인 (2026-12-08 밤, 미결 안건 객관식 카드 응답) — `20261208-2114-korean-cinematic-10-looks` 7절 A안
@@ -60,3 +62,20 @@ basis: 대표 직접 승인 (2026-12-08 밤, 미결 안건 객관식 카드 응�
 - `AGENTS.md`, `test.md`, `Packages/CameraLUTKit/Sources/CameraLUTRender/CameraLUTPresets.swift`(도시·그룹·국기), `CameraLUTRecipe.swift`
 - 선행 지시서: `pickle-bridge/inbox/20261208-2114-korean-cinematic-10-looks.md`(5절 태그 표·엔진 코드)
 - 형제 지시서: BOKKI Filter 저장소 `pickle-bridge/inbox/20261208-2128-korean-looks-scene-tags-a-confirmed.md`(앱 표시). 엔진 표가 `main`에 들어간 커밋 해시를 회신에 적으면 Filter 세션이 그걸 받아 표시를 붙인다.
+
+## 클로드 코드 회신
+
+- 처리: 완료
+- 시작·끝: 2026-12-14 09:38 ~ 09:42 (KST)
+- 커밋: `99ea3aa` 작업, 문서 이동 커밋 별도
+- 바꾼 파일:
+  - `Packages/CameraLUTKit/Sources/CameraLUTRender/CameraLUTSceneTags.swift` (신설)
+  - `Packages/CameraLUTKit/Tests/CameraLUTRenderTests/CameraLUTSceneTagsTests.swift` (신설)
+  - `docs/lut-recipe.md` (Scene tags 정본 규칙 추가)
+- 공개 API: `CameraLUTPresets.sceneTags: [String: [String]]`, `CameraLUTPresets.sceneTags(for identifier: String) -> [String]` (기존 공개 API 시그니처 변경 없음, `currentIdentifier`로 renamed/merged 룩 자동 해석)
+- 검증:
+  - `swift test --package-path Packages/CameraLUTKit --filter CameraLUTSceneTagsTests`: 통과 1 · 실패 0 (Sokcho 포함 기존 54종 + 신규 10종 = 총 **64종** 전수 3개, 빈 문자열 0, 18자 초과 0, 금지 그룹/무드 단어 0, 고아 키 0).
+  - 샘플 조회 출력: `seoul -> City · Street · Everyday`, `mokpo -> Night · Night walk · Streetlights`, `jeonju -> Food · Cafe · Everyday`.
+  - BOKKI Filter Debug iOS 빌드(`xcodebuild -project BOKKIFilter.xcodeproj -scheme BOKKIFilter -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`): `** BUILD SUCCEEDED **` (Filter 저장소 파일 수정 없음).
+  - BOKKI CAM 화면 변경 없음(`UIMIN1017A` 준수).
+- 남은 것·확인 필요: 실기기 화면 확인은 돌리지 않았다. Filter 저장소 세션에서 `99ea3aa`를 받아 앱 표시를 연결하면 된다.
