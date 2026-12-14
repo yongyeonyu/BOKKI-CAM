@@ -12,7 +12,6 @@ enum BackgroundCompositionCoordinator {
     private static var workByJobID: [UUID: Task<Void, Never>] = [:]
     private static var pendingJobIDs: Set<UUID> = []
     private static var preflightTasks: [UUID: Task<Void, Never>] = [:]
-    private static var workAllowsGPUByJobID: [UUID: Bool] = [:]
     private static var foregroundOnlyJobIDs: Set<UUID> = []
     private static var registeredJobIDs: Set<UUID> = []
     private static var restorationTask: Task<Void, Never>?
@@ -386,7 +385,6 @@ enum BackgroundCompositionCoordinator {
                 ]
             )
             workByJobID[jobID] = nil
-            workAllowsGPUByJobID[jobID] = nil
             clearPersistedPendingJobID(jobID)
             clearGPUSelection(for: jobID)
             if succeeded { foregroundOnlyJobIDs.remove(jobID) }
@@ -395,7 +393,6 @@ enum BackgroundCompositionCoordinator {
             }
         }
         workByJobID[jobID] = worker
-        workAllowsGPUByJobID[jobID] = allowsGPU
         // The worker's durable journal remains authoritative if the OS expires this task.
         task.expirationHandler = { worker.cancel() }
     }

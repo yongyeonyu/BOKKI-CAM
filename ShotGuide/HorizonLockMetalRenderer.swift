@@ -96,6 +96,10 @@ final class HorizonLockMetalRenderer: @unchecked Sendable {
         self.colorPipeline = colorPipeline
     }
 
+    deinit {
+        CVMetalTextureCacheFlush(textureCache, 0)
+    }
+
     /// Renders the corrected frame into `destination`.
     ///
     /// Returns `false` without touching the destination when anything is

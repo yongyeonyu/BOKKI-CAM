@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CameraContracts
+import CameraCore
 import CameraLUTRender
 import CameraPreviewKit
 import CameraQualityCore
@@ -239,6 +240,10 @@ final class LiveLUTMetalGrader: @unchecked Sendable {
         placeholder2D = placeholder
         formula = Self.formula(item: item, amount: amount, sensor: sensor, prepared: prepared, faceStrength: faceStrength,
                                finish: finish, perPixel: perPixel ?? LiveLUTPolicy.gradesFormulaPerPixel)
+    }
+
+    deinit {
+        CVMetalTextureCacheFlush(textureCache, 0)
     }
 
     /// A look that is its formula alone, with no drawing style, on a phone that runs it per pixel.
@@ -1123,19 +1128,22 @@ final class LiveLUTFrameGrader: @unchecked Sendable {
         let signature = "\(width)x\(height):\(pixelFormat)"
         if poolSignature != signature {
             pool = nil
-            var created: CVPixelBufferPool?
             // D5: a pool that cannot be made is retried a few times, not on every frame.
             if poolFailureGate.isBlocked(signature) { return nil }
-            guard CVPixelBufferPoolCreate(
-                kCFAllocatorDefault, [kCVPixelBufferPoolMinimumBufferCountKey as String: hud == nil ? 4 : 6] as CFDictionary,
-                [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat, kCVPixelBufferWidthKey as String: width,
-                 kCVPixelBufferHeightKey as String: height, kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary,
-                &created) == kCVReturnSuccess else {
+            let (created, poolStatus) = CameraPixelBufferPoolFactory.makePool(
+                width: width,
+                height: height,
+                pixelFormat: pixelFormat,
+                minimumBufferCount: hud == nil ? 4 : 6,
+                metalCompatible: false
+            )
+            guard poolStatus == kCVReturnSuccess, let created else {
                 if poolFailureGate.recordFailure(signature) {
                     CameraDiagnostics.shared.record("live_lut_pool_creation_gave_up", fields: ["signature": signature])
                 }
                 return nil
             }
+            CameraGPUResources.shared?.flushTextureCache()
             poolFailureGate.recordSuccess()
             pool = created
             poolSignature = signature

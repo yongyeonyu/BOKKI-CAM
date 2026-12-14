@@ -469,6 +469,10 @@ extension DeferredPhotoProcessing {
             guard let data = try? Data(contentsOf: journalURL),
                   let legacy = try? decoder.decode(StoredMultiPhotoStagingManifest.self, from: data),
                   let takeID = try? validatedTakeID(legacy.take.takeID) else {
+                // CODEREV1107 G8-8: record unreadable legacy staging manifests instead of silently skipping.
+                CameraDiagnostics.shared.record("legacy_multi_photo_staging_unreadable", fields: [
+                    "directory": legacyDirectory.lastPathComponent
+                ])
                 succeeded = false
                 continue
             }

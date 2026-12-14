@@ -1547,6 +1547,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                                                    endToEndMs: lastInputToCompletionDurationMs)
             consecutiveRenderFailures = 0
             firstRenderFailureUptime = nil
+            // CODEREV1107 G4-5: a healthy frame clears the fallback latch so a later fault still reports.
+            rendererFailureReported = false
         } else if commandBuffer != nil {
             commandBufferErrorCount += 1
         }

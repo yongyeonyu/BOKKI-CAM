@@ -142,7 +142,7 @@ fi
 
 # 3. signing key — must exist, must NOT live inside the repository
 KEY_PATH=""
-for candidate in "${TF_KEY_DIR:-}" "$REPO_ROOT/private_keys" "$HOME/private_keys" \
+for candidate in "${TF_KEY_DIR:-}" "$HOME/private_keys" \
                  "$HOME/.appstoreconnect/private_keys"; do
     [ -n "$candidate" ] || continue
     if [ -f "$candidate/AuthKey_${TF_KEY_ID}.p8" ]; then
@@ -164,7 +164,7 @@ if [ -n "$KEY_PATH" ]; then
         note "warning: API key permissions are $key_mode (expected 600)"
     fi
 else
-    failc "AuthKey_${TF_KEY_ID}.p8 not found in ./private_keys, ~/private_keys, ~/.appstoreconnect/private_keys"
+    failc "AuthKey_${TF_KEY_ID}.p8 not found in ~/private_keys, ~/.appstoreconnect/private_keys (or TF_KEY_DIR)"
 fi
 
 # 4. credentials actually work (this is the Issuer ID check)

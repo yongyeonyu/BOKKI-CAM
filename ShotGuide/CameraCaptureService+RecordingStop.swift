@@ -123,7 +123,15 @@ extension CameraCaptureService {
                     if currentSettings.singleCameraMode == .video,
                        currentSettings.horizonLockMode.isEnabled,
                        isConfigured {
-                        try? configureHorizonLockProcessor(for: currentSettings)
+                        do {
+                            try configureHorizonLockProcessor(for: currentSettings)
+                        } catch {
+                            CameraDiagnostics.shared.record(
+                                error: error,
+                                event: "horizon_lock_reconfigure_after_stop_failed",
+                                fields: ["mode": currentSettings.horizonLockMode.rawValue]
+                            )
+                        }
                         updateVideoDataDelegate()
                     }
                     configureAudioWaveformDelegate()

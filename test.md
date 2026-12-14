@@ -99,14 +99,14 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 - [ ] PAIDQA1120 A3 후속: 30초 시간 초과 뒤 도착한 사진은 저장되나 룩·크롭·스탬프·위치 없음. 처리 중 사진이 앱 이탈·그래프 교체(`reset()`)로 끊기면 룩 없는 사진만 남거나 유실 가능(`CameraCaptureService+Completion.swift`, `+PreviewAndCalibration.swift`).
 - [ ] PAIDQA1120 D4: `HorizonLockRecorder`에서 writer 시작 크기(`expectedVideoDimensions`)와 다른 프레임 드롭+진단(`horizon_writer_frame_dimensions_mismatch`) 추가 완료(`W4FIN1214`), 실기기 회전/크기 전환 녹화 확인 남음.
 - [ ] AUDIT1113: "Processed" 저장 설정이면 원본이 처리 성공 전까지 보관함에 안 감(`DeferredCaptureProcessing+Stages.swift`). 저장 공간 정리가 실행마다 27개를 "삭제 대상"으로 판정하고 0바이트를 지우는 이유 미확인.
-- [ ] CODEREV1107: G5-16 미디어 없는 잠금 촬영 세션이 매 실행 다시 들어옴 / G5-18 nominalFrameRate 0 소스가 1 fps 파생본 / G8-8 읽을 수 없는 레거시 `staging.json`이 대기열에서 빠짐 / Dual Aspect 두 소스 내보내기 실패 시 부분 출력 폴더 잔존. (`G7-7` 손상 `deferred-processing.json` 무한 재예약은 `STABOPT1214`에서 수정)
+- [ ] CODEREV1107: G5-16 미디어 없는 잠금 촬영 세션이 매 실행 다시 들어옴. (`G7-7`은 `STABOPT1214`, `G5-18` nominalFrameRate 0→30fps·`G8-8` 손상 레거시 `staging.json` 진단·Dual Aspect 내보내기 실패 폴더 정리 완료)
 - [ ] EDGE1101: 사진 stage 실패 시 소실·pending 저널 누락 영구 잔존, Photos 거부에도 "It will retry"·영상 보류 알림 없음(`git show e3ea6e4:docs/review-2026-11-01/EDGE1101.md`).
 - [ ] CINEMACOLOR1123 P3: 렌더 전 실패(LUT 손상)에는 포기 게시가 안 돎, 읽을 수 없는 은퇴 표식이 무작위 jobID라 바쁜 작업 검사와 안 맞음·영상 은퇴 표식 쓰기 실패 시 중복 가능(RELREVIEW1124 영역2). (`publishOriginalsIfProcessingGaveUp` 저장 실패 롤백은 `STABOPT1214`에서 수정)
 - [ ] 저장 큐(iPhone 14 제보): 멈춤 없는 경우의 재시작(발열 critical, 메모리 critical, 앱 이탈, 프리셋 대체 경로).
 - [ ] REVIEW1111: Horizon·공유 writer 정지에서 파일을 닫은 뒤 throw하는 경로가 임시 폴더에 파일을 남기는지(`HorizonLockRecorder.swift`, 불확실).
 
 ### 3-3. 오디오
-- [ ] REVIEW1111 AirPods(`AirPodsTrackRecorder.swift` 등): 경로 변경 뒤 엔진 재시작 1회 실패 시 끝까지 무음, `installTap` ObjC 예외 미처리, 3채널 입력의 "AirPods 양쪽 채널" 변환 미동작(`AudioChannelRemap.swift`), 촬영 중 오디오 형식 변경이 Horizon writer 실패(`HorizonLockRecorder.swift`). (`openTracks` 잠금 보호 및 `G8-4` 오디오 탭 저널 비동기 쓰기는 `STABOPT1214`에서 수정, 정지·일시정지·재개는 RELREVIEW1123에서 메인 밖으로 옮김, 기기 확인은 A7).
+- [ ] REVIEW1111 AirPods(`AirPodsTrackRecorder.swift` 등): 경로 변경 뒤 엔진 재시작 1회 실패 시 끝까지 무음, `installTap` ObjC 예외 미처리, 촬영 중 오디오 형식 변경이 Horizon writer 실패(`HorizonLockRecorder.swift`). (`openTracks` 잠금 보호·`G8-4` 오디오 탭 저널 비동기 쓰기·3채널 `AudioChannelRemap` 수정 완료, 정지·일시정지·재개는 RELREVIEW1123에서 메인 밖으로 옮김, 기기 확인은 A7).
 
 ### 3-4. 화질·색·LUT
 - [ ] COLORREF1118: 입력 보정이 룩 기준이라 Multi Photo 초광각·망원에도 광각 매트릭스(렌즈별 보정 미구현). REVIEW1116: 손상·누락 기본 LUT 큐브를 `lastSkippedCubes`에만 남기고 앱(`CameraLUTLibrary.swift`)이 진단으로 안 알림. REVIEW1117: SDR P3 sRGB 밖 색 보존(`72532cd`)으로 SDR P3 스냅샷 기대값이 달라질 수 있음.
@@ -137,7 +137,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 ### 3-7. 동시성·상태·안정성
 - [ ] 보류 설정 칸이 하나라 바쁜 동안 바꾼 두 번째 변경이 첫 번째를 덮음(AUDIT1113), 카메라 시작 중 EV 변경 유실, `flipCamera`가 busy 중 조용히 무시, 볼륨 버튼·카메라 컨트롤 셔터가 바쁜 동안 꺼짐, `MultiPhotoCaptureService` 일부 상태를 큐 밖에서 읽고 씀, 녹화 중 보류된 프리뷰 바인딩 미재시도.
 - [ ] REVIEW1117 의심: `recordingStartTask = nil`로 소유권 무효화 시 `clearRecordingStartSnapshots`·`rideTelemetryReducer.cancelRecording` 건너뜀, 일부 Task 핸들이 deinit·`stopCaptureSession`에서 취소 안 됨, BGProcessingTask 패스가 우선 복구 패스와 겹침.
-- [ ] CODEREV1107: 알 수 없는 버전 설정 파일이 영구 읽기 전용+손상 사본 누적. G2-27 Horizon 재구성 실패를 `try?`로 삼킴. G4-5 LUT 미리보기 실패 래치가 이후 고장을 안 알림. RELREVIEW1124 영역3 `workAllowsGPUByJobID` 읽는 곳 없음(죽은 상태). (`G2-16` 선택적 프리뷰 1회 재시도는 `W4FIN1214`, `D9` 패키지 `commitConfiguration()` ObjC 예외 방어 및 MultiCam HDR 방어는 `STABOPT1214`, `CaptureEngine` V2 은퇴는 `0ee4b83`에서 완료)
+- [ ] CODEREV1107: 알 수 없는 버전 설정 파일이 영구 읽기 전용+손상 사본 누적. (`G2-16` 선택적 프리뷰 1회 재시도, `G2-27` Horizon 재구성 실패 진단 기록, `G4-5` LUT 미리보기 성공 프레임 시 실패 래치 해제, `workAllowsGPUByJobID` 죽은 상태 제거, `D9` 패키지 `commitConfiguration()` ObjC 예외 방어·MultiCam HDR 방어, `CaptureEngine` V2 은퇴 완료)
 - [ ] `MultiCamCaptureService`가 `startRunning()`을 직접 호출, 메인 세션 읽기 잔존(`git show 1903d9a:docs/verification-history/2026-10-26-hang1026b-main-thread-session-lock.md`).
 
 ### 3-8. Multi Camera·Dual Aspect
@@ -156,7 +156,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 - [ ] `Scripts/compare_shotguide_performance.py` 회귀 비교: IP11OPT001 측정 묶음(기준·후보 `measurements.json`)이 체크아웃에 없어 못 돌림.
 
 ### 3-10. 보안·개인정보·정리
-- [ ] REVIEW1111: 화면의 보정 QR이 확인 없이 보정을 시작(대표님 11/30: 확인 창 넣지 않음), QR 토큰을 초대에 실어 보내는 수정은 PR #4(CHARTLINK1130) 실기기 확인 대기, 패치 수 상한 없음(`CameraCalibrationLink.swift`). TestFlight 빌드가 `-disable-sandbox`, `/Volumes/BOKKICamWork`가 없으면 `/private/tmp` 고정 경로(`Scripts/testflight_release.sh` `DEFAULT_DERIVED`), `testflight_release.sh`·`asc.py`가 저장소 안 `./private_keys`를 키 후보로 봄(TFCFG1024A는 저장소 밖만 허용). AUDIT1113: OpenCV를 제3자 재패키징 저장소에서 받음(내용·라이선스 미검증). 블루투스 UID 평문 저장·확장 타깃 개인정보 매니페스트 미감사. RELREVIEW1124 영역9: `NSScreenCaptureUsageDescription`·`NSSpeechRecognitionUsageDescription`(RELREVIEW1123 3차에서 기기 내 인식이라 불필요로 판단)·3B52.1 필요 여부.
+- [ ] REVIEW1111: 화면의 보정 QR이 확인 없이 보정을 시작(대표님 11/30: 확인 창 넣지 않음), QR 토큰을 초대에 실어 보내는 수정은 PR #4(CHARTLINK1130) 실기기 확인 대기, 패치 수 상한 없음(`CameraCalibrationLink.swift`). TestFlight 빌드가 `-disable-sandbox`, `/Volumes/BOKKICamWork`가 없으면 `/private/tmp` 고정 경로(`Scripts/testflight_release.sh` `DEFAULT_DERIVED`). (`testflight_release.sh`·`asc.py`의 저장소 안 `./private_keys` 후보는 제거 완료) AUDIT1113: OpenCV를 제3자 재패키징 저장소에서 받음(내용·라이선스 미검증). 블루투스 UID 평문 저장·확장 타깃 개인정보 매니페스트 미감사. RELREVIEW1124 영역9: `NSScreenCaptureUsageDescription`·`NSSpeechRecognitionUsageDescription`(RELREVIEW1123 3차에서 기기 내 인식이라 불필요로 판단)·3B52.1 필요 여부.
 - [ ] 죽은 코드: `retimedVideoResult` `1/15` 분기(G2-17), `cameraStatusView` `onOpenSettings` 분기(G3-8), `meetsMinimumVideoResolution`(G5-8), `CameraControlsView` 미사용 `@State` 2개. AUDIT1113 D7: 개발용 문구("The MultiCam graph must be stopped…", `Output Pending · Capture orientation readback`, `MultiPhotoPreview`·`GuideEditorView+Previews`), 쓰지 않는 설정(Watch 연결, 권한 문구 키 둘). 스탬프 카메라 줄이 `IPHONE12,3`으로 찍힘. PKGTEST1112 의심(`PreviewNormalizedRect` 디코딩 범위 무제한, `SensorEngine.swift` 줌 범위 뒤집힘, `ResourceFeatureGate` 규칙이 CRITFL1005와 어긋나나 앱에서 안 읽음). RELPAID1128로 지운 구매·체험 코드의 잔재(`ShotGuideCameraContextPublisher`의 구매 게시 등)가 남았는지(확인 필요).
 
 ### 3-11. 구조 (LITE1103 W1–W4, 패키지)
@@ -165,7 +165,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 - [ ] W2 S5 프레임 경로: `CameraPixelBufferPoolFactory.copyPixelBuffer` 적용 완료(`3135ae6`), 남은 것: Video 소프트웨어 미리보기/스코프 전체 복사 축소, 얼굴 마스크 요청 매 프레임 생성(A5), Horizon·실시간 LUT `waitUntilCompleted`→완료 콜백(`LiveLUTMetalGrader` 대기 p50 16.9 ms). (`S6` 공유 `CameraGPUResources` 통합 14곳 완료 `STABOPT1214`)
 - [ ] W3·W4: W3는 기존 프로덕션 서비스 점진 개선으로 결정(`0ee4b83`). W4 `CameraMovieWriterFactory` 통합 완료(`3135ae6`, `W4FIN1214`), 전체 저장 매트릭스 실기기 재검증 남음.
 - [ ] Swift 6 준비(앱 `SWIFT_VERSION = 5.0`): `CameraCaptureService.session` actor 격리 및 `previewSessionIdentity` 분리 완료(`3135ae6`). 남은 것: ①`SWIFT_STRICT_CONCURRENCY = complete` Debug 경고 집계 ②transitive import·중복 모델 정리 ③락 기반 클래스를 `Mutex`/actor로 ④`Task.detached` ⑤앱 `@unchecked Sendable`(약 40개) ⑥앱 6.0.
-- [ ] ARCH1101·RELPKG1005: `MultiCameraRecordingPolicy` product 노출·`CameraCore` `sources:` 제거·경고 3건·2000줄 초과 파일 분할 완료(`STABOPT1214`, `3135ae6`). 남은 것: 직접 import 모듈(`CameraMediaProcessing`·`CameraQualityCore`·`CameraQualityRender`·`CameraLUTRender`) product/파사드화, 앱·패키지 중복 타입 통합, 순수 정책 6파일 패키지 이동.
+- [ ] ARCH1101·RELPKG1005: `MultiCameraRecordingPolicy`·`CameraQualityKit`·`CameraLUTKit` product 노출, `CameraCore` `sources:` 제거, 경고 3건, 2000줄 초과 파일 분할, 픽셀 버퍼 풀 생성 3벌 통일(`CameraPixelBufferPoolFactory`) 및 Metal 렌더러 `CVMetalTextureCacheFlush` 정리 완료. 남은 것: 앱·패키지 중복 타입 통합, 순수 정책 6파일 패키지 이동.
 - [ ] PAIDQA1120 리팩토링 후보(동작 변화 없음): ①끝난 영상 파일 지울지·복구할지·저장할지 판정 네 곳 → `CameraCore` 순수 정책 ②`needsReconfiguration`·`modeFormatChanged`를 패키지 순수 함수+표 테스트 ③`saveToPhotos` 뜻 분리 ④`observeSessionNotifications` 판정을 `CameraSessionRuntime`으로 ⑤`suspendForBackground`·`stopCaptureSession` 중복 25줄 ⑥타이머 카운트다운 3벌(취소 가능하게) ⑦픽셀 버퍼 풀 생성 3벌 ⑧큰 파일(`CameraCaptureController+RecordingLifecycle.swift`, `CameraCaptureService+HorizonAndRecordingStart.swift`, `DualCaptureRecordingCoordinator.swift` 각 약 1,800~2,000줄).
 
 ### 3-12. 미구현·계획 (사용자가 시작을 정할 때까지 보류)

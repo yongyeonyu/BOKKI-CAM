@@ -1197,17 +1197,12 @@ final class HorizonLockFrameProcessor: @unchecked Sendable {
             // Four buffers keep the capture queue fed while the previous frame
             // is still in flight through Core Image and the writer.
             let minimumCount = 4
-            var pool: CVPixelBufferPool?
-            let status = CVPixelBufferPoolCreate(
-                kCFAllocatorDefault,
-                [kCVPixelBufferPoolMinimumBufferCountKey as String: minimumCount] as CFDictionary,
-                [
-                    kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
-                    kCVPixelBufferWidthKey as String: width,
-                    kCVPixelBufferHeightKey as String: height,
-                    kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-                ] as CFDictionary,
-                &pool
+            let (pool, status) = CameraPixelBufferPoolFactory.makePool(
+                width: width,
+                height: height,
+                pixelFormat: pixelFormat,
+                minimumBufferCount: minimumCount,
+                metalCompatible: false
             )
             if status != kCVReturnSuccess || pool == nil {
                 if poolFailureGate.recordFailure(signature) {

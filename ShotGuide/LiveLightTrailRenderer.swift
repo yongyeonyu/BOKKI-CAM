@@ -134,6 +134,10 @@ final class LiveLightTrailRenderer: @unchecked Sendable {
         self.pipelines = pipelines
     }
 
+    deinit {
+        CVMetalTextureCacheFlush(textureCache, 0)
+    }
+
     /// The picture is the raster turned clockwise by the display rotation, so a direction seen at `a` lies at
     /// `a + rotation` in the raster.
     static func rasterAngles(_ seen: [Double], displayRotationDegrees: Double) -> [Double] {

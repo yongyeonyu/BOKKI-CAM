@@ -81,7 +81,6 @@ def key_path() -> str:
     if os.environ.get("TF_KEY_DIR"):
         candidates.append(os.environ["TF_KEY_DIR"])
     candidates += [
-        os.path.join(os.getcwd(), "private_keys"),
         os.path.expanduser("~/private_keys"),
         os.path.expanduser("~/.appstoreconnect/private_keys"),
     ]

@@ -7,27 +7,31 @@ import CoreMedia
 /// The movie's audio is the AirPods microphone copied to both channels; the separate iPhone and
 /// AirPods tracks are still recorded by the AirPods track recorder.
 enum AudioChannelRemap {
-    /// Returns a copy of `sampleBuffer` whose both channels carry `sourceChannel`, or nil when the
-    /// buffer is not interleaved two-channel linear PCM (the caller then uses the original).
+    /// Returns a copy of `sampleBuffer` whose channels all carry `sourceChannel`, or nil when the
+    /// buffer is not interleaved multi-channel linear PCM (the caller then uses the original).
     static func duplicating(channel sourceChannel: Int, in sampleBuffer: CMSampleBuffer) -> CMSampleBuffer? {
-        guard sourceChannel == 0 || sourceChannel == 1,
-              let format = CMSampleBufferGetFormatDescription(sampleBuffer),
+        guard let format = CMSampleBufferGetFormatDescription(sampleBuffer),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
-              asbd.mFormatID == kAudioFormatLinearPCM, asbd.mChannelsPerFrame == 2,
+              asbd.mFormatID == kAudioFormatLinearPCM,
+              asbd.mChannelsPerFrame >= 2,
+              sourceChannel >= 0, sourceChannel < Int(asbd.mChannelsPerFrame),
               asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
               asbd.mBitsPerChannel >= 8,
               let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return nil }
+        let channelCount = Int(asbd.mChannelsPerFrame)
         let length = CMBlockBufferGetDataLength(block)
         let bytesPerSample = Int(asbd.mBitsPerChannel / 8)
-        let frameSize = bytesPerSample * 2
+        let frameSize = bytesPerSample * channelCount
         guard length > 0, length % frameSize == 0 else { return nil }
         var bytes = [UInt8](repeating: 0, count: length)
         guard CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: &bytes) == kCMBlockBufferNoErr else { return nil }
         for frame in 0..<(length / frameSize) {
             let base = frame * frameSize
             let source = base + sourceChannel * bytesPerSample
-            let target = base + (1 - sourceChannel) * bytesPerSample
-            for byte in 0..<bytesPerSample { bytes[target + byte] = bytes[source + byte] }
+            for channel in 0..<channelCount where channel != sourceChannel {
+                let target = base + channel * bytesPerSample
+                for byte in 0..<bytesPerSample { bytes[target + byte] = bytes[source + byte] }
+            }
         }
         var newBlock: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(

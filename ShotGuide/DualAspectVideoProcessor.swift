@@ -170,6 +170,12 @@ actor DualAspectVideoProcessor {
     ) async throws -> (vertical: DualAspectDerivative, horizontal: DualAspectDerivative) {
         let captureID = UUID().uuidString
         let directory = try makeDirectory(captureID: captureID)
+        var didSucceed = false
+        defer {
+            if !didSucceed {
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
         let verticalURL = directory.appendingPathComponent("vertical-9x16.mov")
         let horizontalURL = directory.appendingPathComponent("horizontal-16x9.mov")
         let verticalOutput = Self.outputDescriptor(
@@ -223,6 +229,7 @@ actor DualAspectVideoProcessor {
         if horizontalSourceURL != verticalSourceURL {
             try? FileManager.default.removeItem(at: horizontalSourceURL)
         }
+        didSucceed = true
         return derivatives
     }
 
@@ -331,7 +338,8 @@ actor DualAspectVideoProcessor {
             maximum: maximumOutput,
             preserveRequestedSize: sourceFraming == .fullView
         )
-        let sourceFPS = max(1, Double(nominalFrameRate))
+        // CODEREV1107 G5-18: unknown nominalFrameRate (0) must fall back to 30 fps, not 1 fps.
+        let sourceFPS = nominalFrameRate > 0 ? max(1, Double(nominalFrameRate)) : 30.0
         let exportFPS = outputFrameRate > 0 ? min(outputFrameRate, sourceFPS) : sourceFPS
         let colorProfile = CameraVideoColorProfile.read(
             from: try await videoTrack.load(.formatDescriptions).first
