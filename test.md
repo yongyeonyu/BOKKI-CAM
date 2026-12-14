@@ -99,7 +99,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 - [ ] PAIDQA1120 A3 후속: 30초 시간 초과 뒤 도착한 사진은 저장되나 룩·크롭·스탬프·위치 없음. 처리 중 사진이 앱 이탈·그래프 교체(`reset()`)로 끊기면 룩 없는 사진만 남거나 유실 가능(`CameraCaptureService+Completion.swift`, `+PreviewAndCalibration.swift`).
 - [ ] PAIDQA1120 D4: `HorizonLockRecorder`에서 writer 시작 크기(`expectedVideoDimensions`)와 다른 프레임 드롭+진단(`horizon_writer_frame_dimensions_mismatch`) 추가 완료(`W4FIN1214`), 실기기 회전/크기 전환 녹화 확인 남음.
 - [ ] AUDIT1113: "Processed" 저장 설정이면 원본이 처리 성공 전까지 보관함에 안 감(`DeferredCaptureProcessing+Stages.swift`). 저장 공간 정리가 실행마다 27개를 "삭제 대상"으로 판정하고 0바이트를 지우는 이유 미확인.
-- [ ] CODEREV1107: G5-16 미디어 없는 잠금 촬영 세션이 매 실행 다시 들어옴. (`G7-7`은 `STABOPT1214`, `G5-18` nominalFrameRate 0→30fps·`G8-8` 손상 레거시 `staging.json` 진단·Dual Aspect 내보내기 실패 폴더 정리 완료)
+- [ ] CODEREV1107: (`G5-16` 빈 잠금 세션 해제, `G7-7`, `G5-18`, `G8-8`, Dual Aspect 실패 폴더 정리 모두 완료)
 - [ ] EDGE1101: 사진 stage 실패 시 소실·pending 저널 누락 영구 잔존, Photos 거부에도 "It will retry"·영상 보류 알림 없음(`git show e3ea6e4:docs/review-2026-11-01/EDGE1101.md`).
 - [ ] CINEMACOLOR1123 P3: 렌더 전 실패(LUT 손상)에는 포기 게시가 안 돎, 읽을 수 없는 은퇴 표식이 무작위 jobID라 바쁜 작업 검사와 안 맞음·영상 은퇴 표식 쓰기 실패 시 중복 가능(RELREVIEW1124 영역2). (`publishOriginalsIfProcessingGaveUp` 저장 실패 롤백은 `STABOPT1214`에서 수정)
 - [ ] 저장 큐(iPhone 14 제보): 멈춤 없는 경우의 재시작(발열 critical, 메모리 critical, 앱 이탈, 프리셋 대체 경로).
@@ -111,7 +111,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 ### 3-4. 화질·색·LUT
 - [ ] COLORREF1118: 입력 보정이 룩 기준이라 Multi Photo 초광각·망원에도 광각 매트릭스(렌즈별 보정 미구현). REVIEW1116: 손상·누락 기본 LUT 큐브를 `lastSkippedCubes`에만 남기고 앱(`CameraLUTLibrary.swift`)이 진단으로 안 알림. REVIEW1117: SDR P3 sRGB 밖 색 보존(`72532cd`)으로 SDR P3 스냅샷 기대값이 달라질 수 있음.
 - [ ] REVIEW1111(`CameraLUTPreview.swift` 등): Custom·가져온 LUT 편집 시 뷰파인더가 이전 bake를 그림(저장본 정상) / 히스토그램·파형·벡터스코프가 10비트를 8비트로 읽음(`CameraAnalysisPreview.swift`) / 재인코딩 경로가 Display P3를 sRGB로 자르고 Multi Photo 축소 저장이 HDR gain map·P3를 버림 / 세로 Multi Photo 합성이 가로 캔버스 / 간격 촬영 풀 복사가 attachment를 안 옮김. (`CinematicBackgroundLUTRenderer` EXIF 보존, `CameraDenoisedVideoProcessor` 오디오 시작 오프셋 동기화, `DualCaptureRecordingCoordinator` critical 해상도 축소 스케일 변환 수정 완료)
-- [ ] CODEREV1107: G2-23 Portrait 1:1·16:9가 깊이·매트를 4:3 기하로 늘려 경계가 어긋남 / G5-5 고정 조리개 포맷에서 이전 custom 노출이 auto로 안 돌아감 / G8-6 LUT 없이 소프트웨어 조리개만 켜고 1:1·수평 보정이면 크롭·레벨링 전 원본에 블러.
+- [ ] CODEREV1107: G5-5 고정 조리개 포맷에서 이전 custom 노출이 auto로 안 돌아감. (`G2-23` Portrait 1:1·16:9 보조 맵 비율 검사 및 `G8-6` `processingInput` 기준 블러는 수정 완료)
 - [ ] CHARTLINK1130 영상 색 측정(11/30 결정: 영상 프레임 추출, A14 ③): 녹화 중 링크로 단색·격자를 차례로 띄우고 `shown`~`captured` 구간 가운데 프레임을 `AVAssetImageGenerator`(허용 오차 0)로 뽑아 `CameraCalibrationAnalysis`로 측정, 결과 `video_p3`(룩·코덱·HDR/Log별). 위험: 10비트·HLG·Log·색공간, 프레임 시각. 한 타깃 15초 미만이면 Chart 경고 없음(Chart 대기 45초). 같은 줄의 남은 것: 10비트 사후 처리 비트레이트가 원본의 71%(8.7→6.2 Mbps) 원인 미상. LUT가 저장본에서 센서 직후가 아님·스코프 pre-LUT·HDR 값 클램프(`git show 1903d9a:test.md`, 확인 필요).
 
 ### 3-5. 성능 (iPhone 11 측정과 함께)

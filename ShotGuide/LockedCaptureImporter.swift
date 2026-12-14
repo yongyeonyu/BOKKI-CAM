@@ -105,7 +105,14 @@ actor LockedCaptureImporter {
     private func importSession(at sourceURL: URL) async {
         do {
             let root = try rootProvider()
-            guard let copied = try Self.copySessionMediaCount(from: sourceURL, to: root) else { return }
+            guard let copied = try Self.copySessionMediaCount(from: sourceURL, to: root) else {
+                // CODEREV1107 G5-16: release empty locked capture sessions so iOS does not re-deliver them every launch.
+                #if !targetEnvironment(macCatalyst)
+                try await LockedCameraCaptureManager.shared.invalidateSessionContent(at: sourceURL)
+                #endif
+                CameraDiagnostics.shared.record("locked_capture_empty_session_released")
+                return
+            }
             CameraDiagnostics.shared.record("locked_capture_imported", fields: ["file_count": String(copied)])
             // Every file is durably copied (or already saved), so the system copy can go.
 #if !targetEnvironment(macCatalyst)

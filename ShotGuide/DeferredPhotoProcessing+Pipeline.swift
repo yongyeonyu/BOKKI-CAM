@@ -826,9 +826,12 @@ extension DeferredPhotoProcessing {
                 kCVPixelFormatType_DisparityFloat32
             ]
             let depthIsDisparity = depthPixelFormat.map(disparityFormats.contains) ?? false
-            // PORTRA1003: both mask-based LUT and Portrait effects need maps
-            // matching the transformed image, otherwise segment that image again.
+            // PORTRA1003 / CODEREV1107 G2-23: both mask-based LUT and Portrait effects need maps
+            // matching the transformed image (neither horizon-leveled nor aspect-cropped to 1:1/16:9),
+            // otherwise re-segment the transformed image instead of stretching a 4:3 map.
             let auxiliaryGeometryMatches = job.nativeMetadata["shotguideHorizonLevelledDegrees"] == nil
+                && (job.auxiliaryFiles["nativeInput"] == nil
+                    || Self.imageAspectRatioMatches(processingInput, original))
             // STAMPBG1101: the date-back stamp recorded at the shutter is drawn here, off the shutter
             // path, over the look (STAMPWHITE1101). It keeps the pixel grid, so the depth and matte
             // below still line up.
@@ -1502,5 +1505,22 @@ extension DeferredPhotoProcessing {
             "originals_saved": String(!job.originalKeys.isEmpty
                 && job.originalKeys.allSatisfy { job.originalPhotoLibraryIdentifiers[$0] != nil })
         ])
+    }
+
+    /// CODEREV1107 G2-23: header-only aspect check so 4:3 depth/matte maps are not stretched
+    /// onto aspect-cropped (1:1, 16:9) portrait/aperture photos.
+    nonisolated static func imageAspectRatioMatches(_ first: Data, _ second: Data) -> Bool {
+        func aspectRatio(of data: Data) -> Double? {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+                  let height = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+                  width > 0, height > 0 else { return nil }
+            let longEdge = max(width, height)
+            let shortEdge = min(width, height)
+            return longEdge / shortEdge
+        }
+        guard let a = aspectRatio(of: first), let b = aspectRatio(of: second) else { return true }
+        return abs(a - b) <= 0.03
     }
 }
