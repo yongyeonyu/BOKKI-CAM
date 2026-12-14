@@ -83,7 +83,7 @@ final class CameraCaptureController {
 
     /// The session is exposed only for the hardware-backed preview layer.
     /// Session mutations remain serialized inside `CameraCaptureService`.
-    var previewSession: AVCaptureSession { captureService.session }
+    var previewSession: AVCaptureSession { captureService.previewSessionIdentity }
 
     var dualPreviewSession: AVCaptureMultiCamSession { multiCamService.session }
     var dualPreviewService: MultiCamCaptureService { multiCamService }

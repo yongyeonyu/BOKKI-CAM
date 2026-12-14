@@ -628,7 +628,7 @@ final class CameraProcessingTests: XCTestCase {
                     do {
                         let audioSession = AVAudioSession.sharedInstance()
                         let source = audioSession.currentRoute.inputs.first?.selectedDataSource
-                        let connectionChannels = service.session.outputs.compactMap {
+                        let connectionChannels = service.previewSessionIdentity.outputs.compactMap {
                             $0.connection(with: .audio)?.audioChannels.count
                         }
                         rows.append("pre_record mic=\(mode) session_input_channels=\(audioSession.inputNumberOfChannels) source=\(source?.dataSourceName ?? "nil") pattern=\(source?.selectedPolarPattern?.rawValue ?? "nil") supported=\((source?.supportedPolarPatterns ?? []).map(\.rawValue)) connection_channels=\(connectionChannels)")
@@ -1398,7 +1398,7 @@ final class CameraProcessingTests: XCTestCase {
                             let layer = AVCaptureVideoPreviewLayer()
                             let binding = SingleCameraNativePreviewBinding(layer: layer)
                             return CameraNativePreviewLayerReference(binding: binding,
-                                request: binding.request(session: service.session))
+                                request: binding.request(session: service.previewSessionIdentity))
                         }
                         let outcome = await service.updatePreviewBinding(reference)
                         XCTAssertTrue(outcome.isBound)
@@ -8330,7 +8330,7 @@ extension CameraProcessingTests {
                 settings.portraitLightingEffect = lighting
                 if rows.isEmpty { _ = try await service.start(settings: settings) }
                 else { _ = try await service.reconfigure(settings: settings) }
-                let output = try XCTUnwrap(service.session.outputs.compactMap { $0 as? AVCapturePhotoOutput }.first)
+                let output = try XCTUnwrap(service.previewSessionIdentity.outputs.compactMap { $0 as? AVCapturePhotoOutput }.first)
                 let supported = output.isShutterSoundSuppressionSupported
                 let width = Int(output.maxPhotoDimensions.width)
                 let height = Int(output.maxPhotoDimensions.height)
@@ -8348,7 +8348,7 @@ extension CameraProcessingTests {
                 XCTAssertFalse(result.savedToPhotos)
                 rows.append(["mode": mode.rawValue, "lighting": lighting.rawValue,
                     "source": source, "native_request": result.metadata,
-                    "configured_output_supported": supported, "session_running": service.session.isRunning])
+                    "configured_output_supported": supported, "session_running": service.previewSessionIdentity.isRunning])
             }
             await service.reset()
         } catch {
@@ -8434,7 +8434,7 @@ extension CameraProcessingTests {
         do {
             let capability = try await service.start(settings: settings)
             XCTAssertEqual(capability.activeVideoDeviceID, device.uniqueID)
-            let output = try XCTUnwrap(service.session.outputs.compactMap { $0 as? AVCapturePhotoOutput }.first)
+            let output = try XCTUnwrap(service.previewSessionIdentity.outputs.compactMap { $0 as? AVCapturePhotoOutput }.first)
             XCTAssertEqual(output.maxPhotoDimensions.width, maximum.width)
             XCTAssertEqual(output.maxPhotoDimensions.height, maximum.height)
             XCTAssertEqual(output.maxPhotoQualityPrioritization, .quality)
@@ -8636,7 +8636,7 @@ extension CameraProcessingTests {
                     let before = driver.frameProgress()
                     try await Task.sleep(for: .seconds(2))
                     let frames = driver.frameProgressWindow(after: before)
-                    let clock = service.session.synchronizationClock
+                    let clock = service.previewSessionIdentity.synchronizationClock
                     let lags = frames.compactMap { frame -> Double? in
                         guard let pts = frame.presentationTimestamp, let delivered = frame.deliveryUptime else { return nil }
                         let host = clock.map { CMSyncConvertTime(pts, from: $0, to: CMClockGetHostTimeClock()) } ?? pts
@@ -8836,7 +8836,7 @@ extension CameraProcessingTests {
                 let before = driver.frameProgress()
                 try await Task.sleep(for: .seconds(2))
                 let frames = driver.frameProgressWindow(after: before)
-                let clock = service.session.synchronizationClock
+                let clock = service.previewSessionIdentity.synchronizationClock
                 let lags = frames.compactMap { frame -> Double? in
                     guard let pts = frame.presentationTimestamp, let delivered = frame.deliveryUptime else { return nil }
                     let host = clock.map { CMSyncConvertTime(pts, from: $0, to: CMClockGetHostTimeClock()) } ?? pts
@@ -8997,11 +8997,11 @@ extension CameraProcessingTests {
                 XCTAssertEqual(readback["movie_attached"], "false")
                 XCTAssertEqual(readback["device_format"], "\(resolution.width)x\(resolution.height)")
                 XCTAssertLessThanOrEqual(try XCTUnwrap(Float(readback["hardware_cost"] ?? "")), 1)
-                let audioOutput = try XCTUnwrap(service.session.outputs.compactMap { $0 as? AVCaptureAudioDataOutput }.first)
+                let audioOutput = try XCTUnwrap(service.previewSessionIdentity.outputs.compactMap { $0 as? AVCaptureAudioDataOutput }.first)
                 let expectedAudioChannels = (audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov)?[AVNumberOfChannelsKey] as? NSNumber)?.intValue
                     ?? max(1, AVAudioSession.sharedInstance().inputNumberOfChannels)
                 try await service.startRecording(settings: settings)
-                let output = try XCTUnwrap(service.session.outputs.compactMap { $0 as? AVCapturePhotoOutput }.first)
+                let output = try XCTUnwrap(service.previewSessionIdentity.outputs.compactMap { $0 as? AVCapturePhotoOutput }.first)
                 let photoDimensions = output.maxPhotoDimensions
                 let still = try await service.capturePhotoWhileRecording(saveToPhotos: false)
                 let data = try XCTUnwrap(still.photoPayload?.imageData ?? still.data)
@@ -9092,7 +9092,7 @@ extension CameraProcessingTests {
                 settings.horizonLockMode = .off
                 settings.saveToPhotos = false
                 let applied = try await service.start(settings: settings)
-                let output = try XCTUnwrap(service.session.outputs.compactMap { $0 as? AVCapturePhotoOutput }.first)
+                let output = try XCTUnwrap(service.previewSessionIdentity.outputs.compactMap { $0 as? AVCapturePhotoOutput }.first)
                 let dimensions = output.maxPhotoDimensions
                 XCTAssertGreaterThan(dimensions.width, 0)
                 XCTAssertGreaterThan(dimensions.height, 0)
@@ -9174,7 +9174,7 @@ extension CameraProcessingTests {
             noRuntimeErrors.isInverted = true
             noRuntimeErrors.assertForOverFulfill = false
             let observer = NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification,
-                object: service.session, queue: nil) { _ in noRuntimeErrors.fulfill() }
+                object: service.previewSessionIdentity, queue: nil) { _ in noRuntimeErrors.fulfill() }
             do {
                 var photo = ShotGuideCaptureSettings.default
                 photo.mode = .photo; photo.livePhotoEnabled = false
@@ -9190,17 +9190,17 @@ extension CameraProcessingTests {
                     creator.videoStabilizationChoice = .off
                     let capability = try await service.reconfigure(settings: creator)
                     XCTAssertEqual(capability.activeVideoFrameRate ?? 0, 60, accuracy: 0.1)
-                    let audioOutput = try XCTUnwrap(service.session.outputs.compactMap { $0 as? AVCaptureAudioDataOutput }.first)
+                    let audioOutput = try XCTUnwrap(service.previewSessionIdentity.outputs.compactMap { $0 as? AVCaptureAudioDataOutput }.first)
                     XCTAssertFalse(audioOutput.isDeferredStartEnabled)
                     // Staying running for several seconds and real audio callbacks
                     // catches the post-ready failure missed by startRunning checks.
                     try await Task.sleep(for: .seconds(2))
-                    XCTAssertTrue(service.session.isRunning)
+                    XCTAssertTrue(service.previewSessionIdentity.isRunning)
                     // EISON1015A: a persisted Off must request hardware EIS without
                     // re-enabling Action/gyro processing. Verify actual movie connection.
                     XCTAssertEqual(creator.effectiveVideoStabilizationChoice, .auto)
-                    let movie = service.session.outputs.compactMap { $0 as? AVCaptureMovieFileOutput }.first
-                    let data = service.session.outputs.compactMap { $0 as? AVCaptureVideoDataOutput }.first
+                    let movie = service.previewSessionIdentity.outputs.compactMap { $0 as? AVCaptureMovieFileOutput }.first
+                    let data = service.previewSessionIdentity.outputs.compactMap { $0 as? AVCaptureVideoDataOutput }.first
                     let connection = try XCTUnwrap(movie?.connection(with: .video) ?? data?.connection(with: .video))
                     let supported = connection.isVideoStabilizationSupported
                         && (device.activeFormat.isVideoStabilizationModeSupported(.standard)

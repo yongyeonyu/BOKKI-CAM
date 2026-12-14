@@ -590,26 +590,35 @@ final class PiPScreenCaptureFallback: NSObject, RealtimePiPRecordingSink, @unche
             failOnQueue(ScreenCaptureFailure.writerUnavailable("output_exists")); return false
         }
         do {
-            let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-            writer.metadata = metadata
+            // W4 (LITE1103): use shared CameraMovieWriterFactory for validated input creation.
+            let writer = try CameraMovieWriterFactory.makeWriter(
+                outputURL: outputURL,
+                fileType: .mov,
+                metadata: metadata,
+                removesExistingFile: false
+            )
             // AUDIT1113: a killed take keeps this PiP derivative up to its last fragment.
             RecordingMovieFragments.apply(to: writer)
-            let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
-                AVVideoCodecKey: codec,
-                AVVideoWidthKey: Int(outputSize.width),
-                AVVideoHeightKey: Int(outputSize.height),
-                AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: bitrate,
-                    AVVideoExpectedSourceFrameRateKey: selectedFrameRate,
-                    AVVideoMaxKeyFrameIntervalKey: max(1, Int(selectedFrameRate * 2))
+            let video = try CameraMovieWriterFactory.addValidatedInput(
+                to: writer,
+                mediaType: .video,
+                outputSettings: [
+                    AVVideoCodecKey: codec,
+                    AVVideoWidthKey: Int(outputSize.width),
+                    AVVideoHeightKey: Int(outputSize.height),
+                    AVVideoCompressionPropertiesKey: [
+                        AVVideoAverageBitRateKey: bitrate,
+                        AVVideoExpectedSourceFrameRateKey: selectedFrameRate,
+                        AVVideoMaxKeyFrameIntervalKey: max(1, Int(selectedFrameRate * 2))
+                    ],
+                    AVVideoColorPropertiesKey: [
+                        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+                    ]
                 ],
-                AVVideoColorPropertiesKey: [
-                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                    AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
-                ]
-            ])
-            video.expectsMediaDataInRealTime = true
+                expectsMediaDataInRealTime: true
+            )
             let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferWidthKey as String: Int(outputSize.width),
@@ -627,20 +636,18 @@ final class PiPScreenCaptureFallback: NSObject, RealtimePiPRecordingSink, @unche
                 // gives a silent PiP instead of an uncatchable exception.
                 if let settings = SafeAudioWriterSettings.resolve(
                     sourceFormat: audioFormat, writer: writer, label: "screen_pip") {
-                    let input = AVAssetWriterInput(
-                        mediaType: .audio, outputSettings: settings, sourceFormatHint: audioFormat)
-                    input.expectsMediaDataInRealTime = true
-                    audio = input
+                    audio = try CameraMovieWriterFactory.addValidatedInput(
+                        to: writer,
+                        mediaType: .audio,
+                        outputSettings: settings,
+                        sourceFormatHint: audioFormat,
+                        expectsMediaDataInRealTime: true
+                    )
                 } else {
                     audioSettingsUnavailable = true
                 }
                 _ = mainAudioRouteID
             }
-            guard writer.canAdd(video), audio.map({ writer.canAdd($0) }) ?? true else {
-                failOnQueue(ScreenCaptureFailure.writerUnavailable("input_rejected")); return false
-            }
-            writer.add(video)
-            if let audio { writer.add(audio) }
             outputOwned = true
             guard writer.startWriting() else {
                 failOnQueue(ScreenCaptureFailure.writerUnavailable(writer.error?.localizedDescription ?? "start")); return false

@@ -117,9 +117,11 @@ actor CameraCaptureService {
 
     /// The preview layer or a custom renderer may attach to this session.
     nonisolated let sessionRuntime = SingleCameraSessionRuntime()
-    /// Read-only identity for UI binding requests. Even preview attachment must
-    /// return to this actor; setSession can synchronously commit the graph.
-    nonisolated var session: AVCaptureSession { sessionRuntime.session }
+    /// W3 (Swift 6 prep #4): actor-isolated session access inside CameraCaptureService.
+    var session: AVCaptureSession { sessionRuntime.session }
+    /// Read-only identity exposed strictly for hardware preview layer binding.
+    /// Session mutations remain serialized inside this actor.
+    nonisolated var previewSessionIdentity: AVCaptureSession { sessionRuntime.session }
     /// SESRACE925 verification readback: number of retired sessions held for the
     /// process lifetime on iOS 27 (the eviction path that previously crashed on
     /// synchronous release). Read-only; used only by the opt-in session-churn UI test.

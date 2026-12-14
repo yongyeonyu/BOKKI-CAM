@@ -54,22 +54,6 @@ let package = Package(
                 "CameraObjCExceptionBridge",
                 .product(name: "CameraContracts", package: "CameraContracts")
             ],
-            sources: [
-                "CameraCore.swift", "ObjCExceptionBridge.swift", "CameraPixelBufferPoolFactory.swift",
-                "UncheckedSendableBox.swift", "HorizonLeveling.swift", "AuxiliaryImageGeometry.swift", "HorizonLockContracts.swift", "MediaTimelineSelection.swift",
-                "RealtimeVideoPairingPolicy.swift", "ScreenPiPQualityPolicy.swift", "MediaWallClock.swift",
-                "RecordingElapsedClock.swift",
-                "HorizonLockGeometry.swift", "HorizonLockAlgorithm.swift",
-                "OneEuroFilter.swift", "HorizonGyroStabilizer.swift",
-                "RecordingPhotoLibraryPolicy.swift", "RecordingCaptureActionPolicy.swift", "CaptureCallbackDeadline.swift", "AppScreenRecordingCoordinator.swift", "CaptureLUTPublicationPolicy.swift",
-                "CaptureProcessingQueueOrder.swift", "CaptureProcessingWakeState.swift", "LatestPendingAnalysisWork.swift",
-                "BubbleLevelHapticPolicy.swift", "BubbleLevelProjection.swift", "RideHUDMapCameraPolicy.swift",
-                "RideHUDMapDirectionPolicy.swift", "RideHUDRecordingOutputPolicy.swift", "RideRecordingMetrics.swift", "PhotoLibraryLoadPhase.swift", "PhotoLibraryPaging.swift",
-                "PhotoQRCodePayload.swift", "CameraPerformanceStatistics.swift", "PhotoLibraryRefreshCoordinator.swift",
-                "RideHUDTimestampFormatter.swift", "CameraSessionLogExporter.swift",
-                "CaptureProcessingRetryState.swift", "CaptureCompletionCache.swift", "VideoArrivalCadence.swift",
-                "RegularVideoFramePacing.swift", "PartialCaptureDeliveryPolicy.swift"
-            ],
             resources: [.copy("ThirdPartyNotices.txt")]
         ),
         .target(
@@ -95,7 +79,7 @@ let package = Package(
         ),
         .target(
             name: "VideoModeRuntime",
-            dependencies: ["VideoModes", "CameraHardwareKit"]
+            dependencies: ["CameraCore", "VideoModes", "CameraHardwareKit"]
         ),
         .target(
             name: "StillModes",

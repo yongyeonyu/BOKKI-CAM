@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import CameraCore
 import CameraHardwareKit
 import CoreGraphics
 import CoreMedia
@@ -341,32 +342,34 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
     }
 
     private func startWriter(format: CMFormatDescription) throws {
-        try? FileManager.default.removeItem(at: outputURL)
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-        writer.metadata = metadata
-        // AUDIT1113: a killed time-lapse keeps every fragment written so far.
-        RecordingMovieFragments.apply(to: writer, interval: fragmentInterval)
-        // PRORESINT1121: the writer input raises an Objective-C exception (a crash Swift cannot catch)
-        // for settings its codec does not take, so a rejected set becomes a failed take instead.
-        let settings = videoSettings(for: format)
-        guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
-            throw TimeLapseRecordingError.captureFailed("The time-lapse codec settings are not supported.")
-        }
-        let input = AVAssetWriterInput(
-            mediaType: .video,
-            outputSettings: settings,
-            sourceFormatHint: format
+        // W4 (LITE1103): use shared CameraMovieWriterFactory for consistent canApply + ObjC exception guard.
+        let writer = try CameraMovieWriterFactory.makeWriter(
+            outputURL: outputURL,
+            fileType: .mov,
+            metadata: metadata,
+            fragmentInterval: fragmentInterval
         )
-        input.expectsMediaDataInRealTime = true
-        input.transform = videoTransform(angle: rotationAngle, format: format)
-        guard writer.canAdd(input) else {
+        let settings = videoSettings(for: format)
+        let input: AVAssetWriterInput
+        do {
+            input = try CameraMovieWriterFactory.addValidatedInput(
+                to: writer,
+                mediaType: .video,
+                outputSettings: settings,
+                sourceFormatHint: format,
+                expectsMediaDataInRealTime: true,
+                transform: videoTransform(angle: rotationAngle, format: format)
+            )
+        } catch CameraMovieWriterError.unsupportedSettings {
+            throw TimeLapseRecordingError.captureFailed("The time-lapse codec settings are not supported.")
+        } catch CameraMovieWriterError.cannotAddInput {
             throw TimeLapseRecordingError.captureFailed("The time-lapse writer input could not be added.")
         }
-        writer.add(input)
-        guard writer.startWriting() else {
-            throw writer.error ?? TimeLapseRecordingError.captureFailed("The time-lapse writer could not be started.")
+        do {
+            try CameraMovieWriterFactory.startWriting(writer, atSourceTime: .zero)
+        } catch {
+            throw TimeLapseRecordingError.captureFailed(error.localizedDescription)
         }
-        writer.startSession(atSourceTime: .zero)
         self.writer = writer
         writerInput = input
     }

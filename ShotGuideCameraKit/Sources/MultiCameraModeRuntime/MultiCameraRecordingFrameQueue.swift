@@ -94,17 +94,12 @@ public final class MultiCameraRecordingFrameQueue: @unchecked Sendable {
         let type = CVPixelBufferGetPixelFormatType(pixels)
         let signature = "\(width)x\(height):\(type)"
         if signature != poolSignature {
-            var newPool: CVPixelBufferPool?
-            let attributes: [String: Any] = [
-                kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height,
-                kCVPixelBufferPixelFormatTypeKey as String: type,
-                kCVPixelBufferIOSurfacePropertiesKey as String: [:],
-                kCVPixelBufferMetalCompatibilityKey as String: true
-            ]
-            guard CVPixelBufferPoolCreate(kCFAllocatorDefault,
-                [kCVPixelBufferPoolMinimumBufferCountKey as String: 1] as CFDictionary,
-                attributes as CFDictionary, &newPool) == kCVReturnSuccess, let newPool else {
+            // W2 S5: reuse shared CameraPixelBufferPoolFactory.
+            let (newPool, status) = CameraPixelBufferPoolFactory.makePool(
+                width: width, height: height, pixelFormat: type,
+                minimumBufferCount: 1, metalCompatible: true
+            )
+            guard status == kCVReturnSuccess, let newPool else {
                 lock.withLock { copyFailures += 1 }
                 return nil
             }
@@ -123,7 +118,7 @@ public final class MultiCameraRecordingFrameQueue: @unchecked Sendable {
             lock.withLock { copyFailures += 1 }
             return nil
         }
-        guard Self.copyPixels(pixels, to: destination) else {
+        guard CameraPixelBufferPoolFactory.copyPixelBuffer(pixels, to: destination) else {
             lock.withLock { copyFailures += 1 }
             return nil
         }
@@ -153,47 +148,5 @@ public final class MultiCameraRecordingFrameQueue: @unchecked Sendable {
         CMSetAttachment(sample, key: Self.ownedBufferAttachmentKey as CFString,
                         value: kCFBooleanTrue, attachmentMode: kCMAttachmentMode_ShouldNotPropagate)
         return sample
-    }
-
-    private static func copyPixels(_ source: CVPixelBuffer, to destination: CVPixelBuffer) -> Bool {
-        guard CVPixelBufferLockBaseAddress(source, .readOnly) == kCVReturnSuccess else { return false }
-        defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
-        guard CVPixelBufferLockBaseAddress(destination, []) == kCVReturnSuccess else { return false }
-        defer { CVPixelBufferUnlockBaseAddress(destination, []) }
-        let planes = CVPixelBufferGetPlaneCount(source)
-        guard planes == CVPixelBufferGetPlaneCount(destination) else { return false }
-        for plane in 0..<max(1, planes) {
-            let src = planes == 0 ? CVPixelBufferGetBaseAddress(source) : CVPixelBufferGetBaseAddressOfPlane(source, plane)
-            let dst = planes == 0 ? CVPixelBufferGetBaseAddress(destination) : CVPixelBufferGetBaseAddressOfPlane(destination, plane)
-            let srcStride = planes == 0 ? CVPixelBufferGetBytesPerRow(source) : CVPixelBufferGetBytesPerRowOfPlane(source, plane)
-            let dstStride = planes == 0 ? CVPixelBufferGetBytesPerRow(destination) : CVPixelBufferGetBytesPerRowOfPlane(destination, plane)
-            let rows = planes == 0 ? CVPixelBufferGetHeight(source) : CVPixelBufferGetHeightOfPlane(source, plane)
-            let dstRows = planes == 0 ? CVPixelBufferGetHeight(destination) : CVPixelBufferGetHeightOfPlane(destination, plane)
-            let columns = planes == 0 ? CVPixelBufferGetWidth(source) : CVPixelBufferGetWidthOfPlane(source, plane)
-            let dstColumns = planes == 0 ? CVPixelBufferGetWidth(destination) : CVPixelBufferGetWidthOfPlane(destination, plane)
-            guard let src, let dst, rows == dstRows, columns == dstColumns else { return false }
-            // Padding may differ between the camera and IOSurface pool. Copy
-            // every active pixel and reject an incompatible layout explicitly.
-            let bytes: Int
-            switch CVPixelBufferGetPixelFormatType(source) {
-            case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
-                bytes = columns * (plane == 0 ? 1 : 2)
-            case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
-                bytes = columns * (plane == 0 ? 2 : 4)
-            case kCVPixelFormatType_32BGRA:
-                bytes = columns * 4
-            default:
-                bytes = srcStride
-            }
-            guard srcStride >= bytes, dstStride >= bytes else { return false }
-            if srcStride == dstStride {
-                dst.copyMemory(from: src, byteCount: rows * srcStride)
-            } else {
-                for row in 0..<rows {
-                    dst.advanced(by: row * dstStride).copyMemory(from: src.advanced(by: row * srcStride), byteCount: bytes)
-                }
-            }
-        }
-        return true
     }
 }

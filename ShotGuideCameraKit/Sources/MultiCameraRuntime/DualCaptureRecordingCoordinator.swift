@@ -32,7 +32,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private let frontWriterLock = NSLock()
     private let backWriterLock = NSLock()
     private let stemWriterLocks: [String: NSLock]
-    private let frontURL: URL
+    let frontURL: URL
     private let backURL: URL
     private let audioRoutes: [DualCaptureAudioRouteDescriptor]
     private let frontAudioRouteID: String?
@@ -114,7 +114,7 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
     private var lastPressureObservationVideoAttempts = 0
     private var lastPressureObservationVideoDrops = 0
     private var latestStorageBackPressureRate = 0.0
-    private let segmentRenderContext = CIContext(options: [.cacheIntermediates: false])
+    let segmentRenderContext = CIContext(options: [.cacheIntermediates: false])
     private var frontPixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var backPixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var frontAudioFormatDescription: CMFormatDescription?
@@ -1817,55 +1817,6 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
         return (writer, input, adaptor, audioInput)
     }
 
-    /// WRITERKEY1126: `AVAssetWriterInput` raises an Objective-C exception for settings the writer cannot take.
-    private func writableVideoInput(
-        _ writer: AVAssetWriter, settings: [String: Any], sourceFormatHint: CMFormatDescription? = nil
-    ) throws -> AVAssetWriterInput {
-        guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
-            throw captureErrorFactory("The multi-camera video writer cannot use these video settings.")
-        }
-        return AVAssetWriterInput(mediaType: .video, outputSettings: settings, sourceFormatHint: sourceFormatHint)
-    }
-
-    /// REVMC1116 (#4): the scaled copy is taken from the adaptor's pool (recycled IOSurfaces, no
-    /// per-frame allocation). Only before the writer has made its pool is a buffer created directly.
-    func makeDownscaledPixelBuffer(
-        from source: CVPixelBuffer,
-        width: Int,
-        height: Int,
-        pool: CVPixelBufferPool?
-    ) -> CVPixelBuffer? {
-        guard width > 0, height > 0 else { return nil }
-        var destination: CVPixelBuffer?
-        let status: CVReturn
-        if let pool {
-            status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &destination)
-        } else {
-            status = CVPixelBufferCreate(
-                kCFAllocatorDefault,
-                width,
-                height,
-                kCVPixelFormatType_32BGRA,
-                [
-                    kCVPixelBufferIOSurfacePropertiesKey as String: [:],
-                    kCVPixelBufferMetalCompatibilityKey as String: true
-                ] as CFDictionary,
-                &destination
-            )
-        }
-        guard status == kCVReturnSuccess, let destination,
-              CVPixelBufferGetWidth(destination) == width,
-              CVPixelBufferGetHeight(destination) == height else { return nil }
-        segmentRenderContext.render(CIImage(cvPixelBuffer: source), to: destination)
-        return destination
-    }
-
-    private func segmentURL(for side: DualCaptureCameraSide, index: Int) -> URL {
-        let name = side == .front ? "front" : "back"
-        return frontURL.deletingLastPathComponent()
-            .appendingPathComponent("\(name).segment-\(String(format: "%04d", index)).mov")
-    }
-
     private func recordStoragePressureTransition(
         _ transition: DualCaptureStoragePressureTransition?
     ) {
@@ -2032,10 +1983,5 @@ public final class DualCaptureRecordingCoordinator: @unchecked Sendable {
             if backWrittenFirst == nil { backWrittenFirst = timestamp }
             backCount += 1
         }
-    }
-
-    private func sampleTimestamp(_ sampleBuffer: CMSampleBuffer) -> CMTime? {
-        let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        return timestamp.isNumeric ? timestamp : nil
     }
 }

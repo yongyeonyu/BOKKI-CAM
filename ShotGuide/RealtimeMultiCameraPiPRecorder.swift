@@ -525,15 +525,29 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
               canvasSize.height == CGFloat(hardwareEncoder.height) else {
             throw CaptureError.configurationFailed("Realtime PiP encoder raster does not match the source.")
         }
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-        writer.metadata = metadata
+        // W4 (LITE1103): use shared CameraMovieWriterFactory for writer creation and validated inputs.
+        let writer = try CameraMovieWriterFactory.makeWriter(
+            outputURL: outputURL,
+            fileType: .mov,
+            metadata: metadata,
+            removesExistingFile: false
+        )
         // AUDIT1113: a killed take keeps the live PiP up to its last fragment. A recorder
         // failure still deletes this derivative; the front/back originals are the take.
         RecordingMovieFragments.apply(to: writer)
         // Compressed VT samples are muxed directly. No second encode at stop.
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil)
-        videoInput.expectsMediaDataInRealTime = true
-        videoInput.transform = .identity
+        let videoInput: AVAssetWriterInput
+        do {
+            videoInput = try CameraMovieWriterFactory.addValidatedInput(
+                to: writer,
+                mediaType: .video,
+                outputSettings: nil,
+                expectsMediaDataInRealTime: true,
+                transform: .identity
+            )
+        } catch {
+            throw CaptureError.configurationFailed("Realtime PiP writer inputs could not be added.")
+        }
         let audioInput: AVAssetWriterInput?
         if mainAudioRouteID != nil,
            let audioSample = pendingAudio.first(where: Self.hasUsableAudioFormat),
@@ -542,10 +556,13 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
             // live PiP without sound instead of raising an uncatchable exception.
             if let settings = SafeAudioWriterSettings.resolve(
                 sourceFormat: audioFormat, writer: writer, label: "realtime_pip") {
-                let input = AVAssetWriterInput(
-                    mediaType: .audio, outputSettings: settings, sourceFormatHint: audioFormat)
-                input.expectsMediaDataInRealTime = true
-                audioInput = input
+                audioInput = try? CameraMovieWriterFactory.addValidatedInput(
+                    to: writer,
+                    mediaType: .audio,
+                    outputSettings: settings,
+                    sourceFormatHint: audioFormat,
+                    expectsMediaDataInRealTime: true
+                )
             } else {
                 audioInput = nil
                 audioSettingsUnavailable = true
@@ -553,12 +570,9 @@ final class RealtimeMultiCameraPiPRecorder: RealtimePiPRecordingSink, @unchecked
         } else {
             audioInput = nil
         }
-        guard audioInput != nil || mainAudioRouteID == nil || audioSettingsUnavailable,
-              writer.canAdd(videoInput), audioInput.map({ writer.canAdd($0) }) ?? true else {
+        guard audioInput != nil || mainAudioRouteID == nil || audioSettingsUnavailable else {
             throw CaptureError.configurationFailed("Realtime PiP writer inputs could not be added.")
         }
-        writer.add(videoInput)
-        if let audioInput { writer.add(audioInput) }
         guard writer.startWriting() else {
             throw writer.error ?? CaptureError.configurationFailed("Realtime PiP writer could not start.")
         }

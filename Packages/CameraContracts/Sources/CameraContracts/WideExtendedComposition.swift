@@ -92,7 +92,8 @@ public enum WideExtendedCompositionPolicy {
         guard size > 0 else { return "" }
         var buffer = [CChar](repeating: 0, count: size)
         sysctlbyname("hw.machine", &buffer, &size, nil, 0)
-        return String(cString: buffer)
+        let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        return String(decoding: bytes, as: UTF8.self)
     }()
 
     /// wideZoom / ultraWideZoom. Falls back to the baseline 2.0 when a lens is

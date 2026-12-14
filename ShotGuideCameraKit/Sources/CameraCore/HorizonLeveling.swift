@@ -94,7 +94,7 @@ public enum HorizonLeveling {
     /// Level an encoded still image (JPEG/HEIF `Data`) by `rollRadians`.
     /// Returns nil if the image cannot be decoded/encoded; callers fall back to
     /// the unleveled bytes.
-    nonisolated(unsafe) private static let levelContext = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
+    private static let levelContext = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
 
     public static func level(
         _ data: Data,

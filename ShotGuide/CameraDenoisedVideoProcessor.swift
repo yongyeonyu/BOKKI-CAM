@@ -230,17 +230,28 @@ actor CameraDenoisedVideoProcessor {
             throw CaptureError.captureFailed("The noise reduction reader could not be configured.")
         }
         reader.add(output)
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-        let input = AVAssetWriterInput(
-            mediaType: .video,
-            outputSettings: [
-                AVVideoCodecKey: AVVideoCodecType.hevc,
-                AVVideoWidthKey: width,
-                AVVideoHeightKey: height
-            ]
+        // W4 (LITE1103): use shared CameraMovieWriterFactory for validated input creation.
+        let writer = try CameraMovieWriterFactory.makeWriter(
+            outputURL: outputURL,
+            fileType: .mov,
+            removesExistingFile: false
         )
-        input.transform = try await track.load(.preferredTransform)
-        input.expectsMediaDataInRealTime = false
+        let input: AVAssetWriterInput
+        do {
+            input = try CameraMovieWriterFactory.addValidatedInput(
+                to: writer,
+                mediaType: .video,
+                outputSettings: [
+                    AVVideoCodecKey: AVVideoCodecType.hevc,
+                    AVVideoWidthKey: width,
+                    AVVideoHeightKey: height
+                ],
+                expectsMediaDataInRealTime: false,
+                transform: try await track.load(.preferredTransform)
+            )
+        } catch {
+            throw CaptureError.captureFailed("The noise reduction writer could not be configured.")
+        }
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: input,
             sourcePixelBufferAttributes: [
@@ -250,10 +261,6 @@ actor CameraDenoisedVideoProcessor {
                 kCVPixelBufferIOSurfacePropertiesKey as String: [:]
             ]
         )
-        guard writer.canAdd(input) else {
-            throw CaptureError.captureFailed("The noise reduction writer could not be configured.")
-        }
-        writer.add(input)
         guard reader.startReading(), writer.startWriting() else {
             throw reader.error ?? writer.error
                 ?? CaptureError.captureFailed("Noise reduction processing could not be started.")

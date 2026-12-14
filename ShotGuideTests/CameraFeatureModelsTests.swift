@@ -7479,7 +7479,7 @@ extension CameraFeatureModelsTests {
     func testPRVCRS1003UnconfiguredCurrentSessionIsRejectedByCaptureOwner() async {
         let service = CameraCaptureService()
         let binding = SingleCameraNativePreviewBinding(layer: AVCaptureVideoPreviewLayer())
-        let request = binding.request(session: service.session)
+        let request = binding.request(session: service.previewSessionIdentity)
         let outcome = await service.updatePreviewBinding(.init(binding: binding, request: request))
         XCTAssertEqual(outcome, .notReady)
         XCTAssertNil(binding.layer.session)
