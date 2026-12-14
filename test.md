@@ -24,11 +24,11 @@
 ### 1-1. 테스트 기준값 (기기·호스트 최신만, 이전 기록은 `git show f187c39:test.md` 1절)
 
 - 실행: `Scripts/run_device_unit_tests.sh <UDID>` 또는 build-for-testing 뒤 `xcodebuild test-without-building -xctestrun … -destination id=<UDID>`. **시작 전 화면 자동 잠금 끄기·폰 잠금 해제·남은 ShotGuide 종료**(화면이 꺼지면 `cameraUnavailable`·`foregroundMapPrecomputeRequired`로 수십 개가 한꺼번에 실패).
-- [11] 12/9 FIRSTGAP1209 993개 41 건너뜀·실패 1(`MultiCamRotationTests.testMCROTA1009ActualCaptureKeepsItsRasterIndependentOfPreview`, 7절 기존 드문 실패). 12/9 PHG1208A01 1001개(새 테스트 8 포함): 실패는 화면 꺼짐(지도 5·PiP 1, 그 클래스 재실행 52/52 통과)과 같은 MCROTA1009뿐, `ProductDiagnosticsTests` 20/0.
-- [18] 마지막 정상 실행 12/6 `a42b035` 993개 실패 0. 12/9 FIRSTGAP1209는 3번 모두 환경 실패(화면 잠김·연결 끊김, 22~39개, `/Volumes/BOKKICamWork/tmp/FIRSTGAP1209/unit*/unit.log`) → **재실행 필요**(A0).
+- [11] 12/14 `STAB231214` 핵심 7개 스위트 147개(144 통과·3 건너뜀·실패 0), `GRILLDEC1214` 핵심 6개 스위트 40개(39 통과·1 건너뜀·실패 0). 직전 전체 실행은 12/14 `KR102114` 1001개(958 통과·41 건너뜀·2 실패 → 수정 후 재실행 2/0) 및 12/9 `PHG1208A01` 1001개(`ProductDiagnosticsTests` 20/0).
+- [18] 마지막 정상 실행 12/6 `a42b035` 993개 실패 0. 12/9 FIRSTGAP1209는 3번 모두 환경 실패(화면 잠김·연결 끊김, 22~39개) → **재실행 필요**(A0).
 - iPad Pro 12/8 993개 실패 0(위).
-- 촬영·저장 배치(`Scripts/devicectl_night_ip11.py <batch>`, 결과 `build/validation/IP11NIGHT1101/<batch>/`; 배치 스크립트가 기기 잠금을 직접 잡으니 바깥에서 잠금을 잡고 감싸지 않는다): [11] 12/9 `FIRSTGAP1209-ip11` 9/9 completed·15장 모두 `resolved_width 4032`, 12/3 `RETEST1203-ip11` 7개 모드 모두 completed. [18] 12/5 `FIRST24MP1205-ip18`(24 MP 첫 장 5/5 5712, 48 MP 8064), 12/9 `FIRSTGAP1209-ip18`은 A-1 5712 completed 뒤 "phone locked"로 중단. 11/28 RELPAID1128 두 기기 7개 모드 completed.
-- 호스트 패키지: CameraLUTKit 12/9 실패 1(`CameraLUTHighBitOutputTests.testSourceGainMapIsAttachedToHEIFAndTenBitHEIFAndJPEG`, `XCTUnwrap` 안 `XCTSkip`이 실패로 잡힘, 수정 전 main도 같음 → 3-9), CameraQualityKit 171/0(건너뜀 5)+19, CameraContracts 141/0+45, ShotGuideCameraKit 188 중 타임랩스 간헐 1(3-9, `--disable-index-store`로 7 GB, 켜면 37 GB).
+- 촬영·저장 배치(`Scripts/devicectl_night_ip11.py <batch>`, 결과 `build/validation/IP11NIGHT1101/<batch>/`; 배치 스크립트가 기기 잠금을 직접 잡으니 바깥에서 잠금을 잡고 감싸지 않는다): [11] 12/14 `GRILLDEC1214-ip11` `kr10-jeonju-photo` completed(`2.67s`)·`dualcapture-1080p30` completed(`604ms`, `kr10-gangneung-video`·`horizon-1080p30`는 암흑 피사체 `ISO 3073 / -6.52 EV`로 저장은 완료·검은 프레임 검증만 거절), 12/9 `FIRSTGAP1209-ip11` 9/9 completed·15장 모두 `resolved_width 4032`, 12/3 `RETEST1203-ip11` 7개 모드 모두 completed. [18] 12/5 `FIRST24MP1205-ip18`(24 MP 첫 장 5/5 5712, 48 MP 8064), 12/9 `FIRSTGAP1209-ip18`은 A-1 5712 completed 뒤 "phone locked"로 중단.
+- 호스트 패키지: CameraLUTKit 12/14 `CameraLUTRecipeTests|Korean10LooksTests` 36/0·`CameraLUTSceneTagsTests` 1/0(`CameraLUTHighBitOutputTests` `XCTSkip` 수정 완료), CameraQualityKit 171/0(건너뜀 5)+19, CameraContracts 141/0+45, ShotGuideCameraKit 12/14 `DualCapture|DeviceFeatureTable` 52/0·`CameraMovieWriterFactoryTests` 2/0·`TimeLapseMovieFragmentsTests` 2/0(부하 중 간헐 1 → 웜 빌드 재실행 통과, `--disable-index-store`로 7 GB).
 - 메뉴 스윕(`Scripts/menu_sweep_ip11.sh`): [11] 11/28 552개 가려짐 0·무반응 0, [18] 11/26 544개 가려짐 0.
 - 성능 기준(SPEED11130 [11] Release): 1080p berlin 영상 정지→보관함 553 ms, 사진 셔터→보관함 3.9~4.2 s. 리뷰 원문·보류 `build/validation/SPEED11130/HANDOVER.md`.
 - UI 테스트(`ShotGuideUITests`)는 안 돌림(DEVCTL1030). PostHog 오류 로그는 Debug 수신 확인(`-ShotGuideDebugDiagnosticsSelfTest <tag>`), Release(`production`) 수신과 사용 Events 서버 도착은 미확인.
@@ -38,25 +38,25 @@
 새 Claude Code 세션에 그대로 붙여 넣습니다.
 
 ```text
-BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 저장소 /Users/u_mo_c/Documents/BOKKI Cam, main) 작업을 이어 간다. 한국어로 짧고 쉽게 답한다(질문은 한글 객관식). AGENTS.md → 루트 test.md 순서로 읽고, 주제 문서는 docs/README.md 표에서 고른다. pickle-bridge/inbox/의 pending 지시서도 확인한다(동료 부탁이지 대표 승인 아님, 지시서보다 AGENTS.md가 먼저).
+BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 저장소 /Users/u_mo_c/Documents/BOKKI Cam, main) 작업을 이어 간다. 한국어로 짧고 쉽게 답한다(질문은 한글 객관식). AGENTS.md → 루트 test.md 순서로 읽고, 주제 문서는 docs/README.md 표에서 고른다. pickle-bridge/inbox/의 pending 지시서도 확인한다(현재 0건; 동료 부탁이지 대표 승인 아님, 지시서보다 AGENTS.md가 먼저).
 
-현재 상태(2026-12-09): main = origin/main `f187c39`(git log -1로 확인, push 완료). 1.0.3 빌드 156 심사 WAITING_FOR_REVIEW(11/29 제출, 승인되면 자동 출시), 1.0.4 버전은 그 뒤에만 만들 수 있음. TestFlight 최신 160(12/5). 그 뒤 main에 iPad 지원(`a42b035`), FIRSTGAP1209(`04b7c04`, 첫 장 대기·버스트·Sokcho 마스크·엔진 캐시), PHG1208A01(`27f0cb8`, PostHog 익명 사용 Events) 들어감.
-마지막 테스트: [11] 12/9 993개 실패 1(MCROTA1009 기존 드문 실패), PostHog 테스트 20/0. [18] 12/6 993개 실패 0, 12/9 실행은 화면 잠김으로 무효. iPad Pro 12/8 실패 0.
-기기 위치: iPhone 11 Pro는 집, iPhone 18 Pro Max는 회사. 시작할 때 지금 어느 기기가 연결됐는지 먼저 묻는다. iPhone 11은 다른 프로젝트도 쓰니 쓰기 전에 반드시 먼저 알린다.
+현재 상태(2026-12-14): main = origin/main (git log -1로 확인). 1.0.3 빌드 156 심사 WAITING_FOR_REVIEW(11/29 제출, 승인되면 자동 출시), 1.0.4 버전은 그 뒤에만 생성 가능. TestFlight 최신 1.0.3(161)(12/14 VALID, BOKKI CAM Internal, 영수증 build/validation/TF161/verification.json). 12/14 반영: ObjC 예외 브리지·CameraGPUResources·CameraMovieWriterFactory 통합·한국 감성 10종 룩·64종 장면 태그 API·1.0.4 코드(A15 연사·HDR HLG_BT2020)·CaptureEngine V2 은퇴·D4/G2-16/G2-27/G4-5/G5-18/G8-8·3ch AudioChannelRemap·EXIF 보존·디노이즈 오디오 싱크·DualCapture 축소 스케일·RideHUD 리렌더 격리·GRILLDEC1214 결정 5건.
+마지막 테스트: [11] 12/14 STAB231214 147/0, GRILLDEC1214 40/0, 호스트 DualCapture|DeviceFeatureTable 52/0, 프로브 kr10-jeonju-photo(2.67s)·dualcapture-1080p30(604ms) completed. [18] 12/6 993/0(12/9는 잠김 무효). iPad Pro 12/8 993/0.
+기기 위치: iPhone 11 Pro는 집, iPhone 18 Pro Max는 회사. 시작할 때 연결된 기기를 먼저 확인하고, 공용 iPhone 11은 쓰기 전에 반드시 먼저 알린다.
 
-우선순위(test.md 2-1 표, 자세한 내용은 표의 절):
-(1) [18] 연결돼 있으면 A0 FIRSTGAP1209 확인: 자동 잠금 끄고 전체 단위 테스트, 배치 `FIRSTGAP1209-ip18`(24·48 MP 첫 장 12항목). 같은 빌드로 A17 PostHog 큐 확인도 함께.
-(2) A18 브리지 pending 3건(3-13): 2041 UI 레퍼런스(문서만, 회신 뒤 done), 2114 한국 감성 10종 룩(엔진 수식 레시피+측정), 2128 장면 태그 표(2114 다음, 엔진 공개 함수 추가 → BOKKI Filter 빌드 확인). 시작 전 어느 것부터 할지 객관식으로 묻는다.
-(3) A17 PHG1208A01: PostHog MCP 재인증 가능하면 Events 도착 조회(record·photo·lut·settings·gallery), 안 되면 대표님께 Events 화면 확인을 부탁. ASC 개인정보 라벨·사이트 방침은 [손], 상태만 묻는다.
-(4) A1 심사 상태 확인. 거절이면 사유를 그대로 보고하고 대응안을 객관식으로 묻는다.
-(5) 2-1 표의 나머지(A2 LUTSOKCHO·ENGFILTER 기기 확인, A5 PHOTO48FIRST 남은 것, A16 IPADMAC 남은 것 등). [손] 작업은 대신하지 말고 상태만 묻는다. 5절 결정 대기는 내가 정할 때까지 구현하지 않는다.
+우선순위(test.md 2-1 표):
+(1) [18] 연결돼 있으면 A0 FIRSTGAP1209(전체 단위 테스트 + 배치 `FIRSTGAP1209-ip18`) 및 A11 1.0.4 영상 HDR(`HLG_BT2020`) readback 확인.
+(2) A17 PHG1208A01: PostHog Events 서버 도착 확인, [손] ASC 개인정보 라벨·사이트 `/privacy/cam/` 갱신 상태 확인.
+(3) A1 심사 상태 확인(1.0.3 빌드 156). 거절이면 사유 그대로 보고 후 대응안 객관식 질문.
+(4) [11] 밝은 피사체 기준 `GRILLDEC1214-ip11` 영상 2건·한국 10종 4K30/스크롤 FPS·A16 전체 단위 회귀.
+(5) 남은 코드 작업(3-5/3-11: Multi Photo 썸네일·포커스 리렌더 격리, `LiveLUTMetalGrader` 비동기, `RELPKG1005` 중복 타입 통합·Swift 6 경고 집계) 또는 2-1 나머지. 5절 결정 대기는 확정 전 구현 금지.
 
-지킬 것: 심사 취소·재제출·연결 빌드 교체·ASC 답변 변경, 커밋·push·브랜치·TestFlight는 내가 말할 때만(커밋은 내 파일만 경로로 add, 메시지 `<ID>: 제목`+`Tests:`+Co-Authored-By). UIMIN1017A(요청 없이 메뉴·설정·컨트롤 추가 금지), 앱 UI 문구는 영어만, LUT 이름은 도시(중국 도시 제외). 실기기는 xcrun devicectl로 직접 실행(DEVCTL1030), 잠금 /tmp/bokki-device-<UDID>.lock은 mkdir로 잡고 남의 잠금은 지우지 않는다, 시험 전 남은 ShotGuide 프로세스 정리·화면 잠금 확인. 임시 파일은 /Volumes/BOKKICamWork/tmp/<요청ID>/ 아래, 끝나면 그 폴더만 삭제(LUTBUSAN1130/wt는 건드리지 않음). build/install만으로 기기 기능을 통과시키지 않는다. 엔진(Packages/CameraLUTKit) 공개 API를 바꾸면 BOKKI Filter 빌드도 확인한다(Filter 파일은 고치지 않는다). Scripts/testflight.env 값과 PostHog 토큰(앱 컨테이너 폴더 이름)은 출력하지 않는다.
+지킬 것: 커밋·push·브랜치·TestFlight·심사 변경은 요청 시에만(내 파일만 경로로 add). UIMIN1017A(요청 없는 컨트롤 금지), UI 문구 영어만, LUT 이름은 도시(중국 도시 제외). 실기기 devicectl(DEVCTL1030), 잠금 `/tmp/bokki-device-<UDID>.lock`(mkdir), 임시 파일 `/Volumes/BOKKICamWork/tmp/<ID>/`(끝나면 삭제, 공용 `dd`·`spm` 유지). `Packages/CameraLUTKit` 공개 API 변경 시 BOKKI Filter 빌드 확인(Filter 파일 수정 금지). `Scripts/testflight.env` 값·PostHog 토큰 출력 금지.
 
-끝낼 때: 확인된 항목은 test.md에서 지우고 남은 것만 갱신한다(docs-update 스킬). 완료 보고는 결론 먼저, 실행 명령, artifact 경로, 통과/실패/건너뜀 수, 확인하지 못한 범위. 원격 조작 중이면 마지막 메시지에 질문과 선택지를 함께 쓴다.
+끝낼 때: 확인된 항목은 test.md에서 지우고 갱신(docs-update). 보고는 결론 먼저, 실행 명령, artifact 경로, 통과/실패/건너뜀 수, 확인하지 못한 범위.
 ```
 
-## 2-1. 액션 아이템 (우선순위 순, 12/9 정리)
+## 2-1. 액션 아이템 (우선순위 순, 12/14 정리)
 
 끝나면 이 표와 해당 절에서 함께 지운다.
 
@@ -64,10 +64,10 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 |---|---|---|---|
 | A0 | FIRSTGAP1209(`04b7c04`, push됨, [11] 통과): [18] 자동 잠금 끄고 연결 안정 상태로 전체 단위 테스트(기준 12/6 실패 0)와 배치 `FIRSTGAP1209-ip18`(24 MP 첫 장 5712·48 MP 8064 기대, 스탬프 끔·Light Off의 `photo_dimensions_mismatch`는 기존 proxy 항목). LUT 전환 직후 24 MP 첫 장은 잴 프로브가 없음(손 확인). Mac 전용 수정은 빌드만 | [18][손] | 1-1, 4-R |
 | A17 | PHG1208A01(`27f0cb8`): PostHog Events 서버 도착 확인, 녹화·사진·LUT·설정·보관함 이벤트 실제 내용, 토큰 없는 빌드·Release `build_channel`. [손] ASC 개인정보 라벨(진단 2항목에 분석 목적, 제품 상호작용 추가)·사이트 `/privacy/cam/` 갱신 — 새 빌드 제출 전 | [11][18][손] | 4-8 |
-| A18 | ~~브리지 pending 3건~~ 완료 (2026-12-14: 2041·2114·2128 모두 done 이동). 남은 것은 한국 감성 10종 실기기 측정(12MP 저장·4K 30초·스크롤 FPS·메모리) | [11][18] | 4-6 |
+| A18 | ~~브리지 pending 3건~~ 완료 (2026-12-14). 한국 감성 10종 중 [11] `Jeonju` 12MP 사진 completed(2.67s), 남은 것: 4K 30초·스크롤 FPS·메모리 | [11][18] | 4-6 |
 | A1 | 1.0.3 심사 결과 확인·대응, 출시 뒤 홈페이지 App Store 링크 | 대기·[손] | 6 |
 | A2 | LUTSOKCHO1130 기기 확인(뷰파인더 프레임률·발열, 역광 인물 경계, [11] 24·48 MP 저장, [18] 둘째 장 저장 실패 재확인, 영상에서 빠지는지), ENGFILTER1202 기기 측정·영상 눈 확인 | [11][18] | 4-R, 3-1 |
-| A3 | SPEED11130·REVIEW1130 남은 기기 확인, 타임랩스 호스트 테스트 간헐 실패(3-9), 결정 2건(LUT 저장 형식 하위 호환, K3) | [11]·호스트·결정 | 3-5, 5 |
+| A3 | SPEED11130·REVIEW1130 남은 기기 확인, 타임랩스 호스트 테스트 부하 중 간헐 실패(3-9), 결정 1건(K3; `packedValues` 단독 유지 확정) | [11]·호스트·결정 | 3-5, 5 |
 | A4 | MIC1129 남은 확인: [18] 4K·긴 녹화, 저장본 재생·소리, 설정 전환 지연 원인 | [18][손] | 7 |
 | A5 | PHOTO48FIRST1126 24 MP 첫 장 12 MP 원인·수정, LIGHTPREV1127 남은 확인 | [18] | 4-R |
 | A6 | 스토어 등록 화면(18개 언어 문구·스크린샷 6장·미리보기 영상) 사람 눈 확인. 합성 `Scripts/store_shots_cam.py`, 업로드 `Scripts/testflight/screenshots_upload.py`·`preview_upload.py`, 소스 `/Volumes/BOKKICamWork/tmp/STORESHOT1124/` | [손] | 6 |
