@@ -1,7 +1,9 @@
 ---
 id: 20261208-2114-korean-cinematic-10-looks
 created_at: 2026-12-08T21:14+09:00
-status: pending
+status: done
+finished_at: 2026-12-14T09:38+09:00
+commit: 5c4639f
 title: 엔진에 한국 감성 시네마틱 10종 룩 추가 (수식 레시피 + 마감)
 from: 비야
 basis: 대표 직접 지시 (2026-12-08 21:12) — Boori LUT 팩 링크를 보내며 「이거처럼 필터 만들게 bokki filter에 브릿지로 얼려」. 이 문서는 그 지시를 엔진(ENGSHARE1102 원본)에서 처리하는 쪽이다.
@@ -219,3 +221,21 @@ BOKKI Filter·BOKKI CAM이 함께 쓰는 엔진(`CameraLUTKit`)에 **한국 감�
 - `AGENTS.md`, `test.md`, `Packages/CameraLUTKit/Sources/CameraLUTRender/CameraLUTPresets.swift`(도시·그룹·국기), `CameraLUTRecipe.swift`(레시피 표·Band), `CameraLUTFinish.swift`(마감), `Scripts/generate_world_luts.py`(큐브로 만들 때의 선례), `Scripts/lut_skin_guard.py`(피부 보호 선례)
 - Filter 쪽 문서: BOKKI Filter 저장소 `pickle-bridge/inbox/20261208-2114-korean-cinematic-10-looks-benchmark.md`
 - 같은 10종을 만드는 다른 지시서가 인박스에 보이면 **중복**이다. 이 문서를 처리하고 그 문서에는 "중복"이라고만 회신한다.
+
+## 클로드 코드 회신
+
+- 처리: 완료 (호스트 검증·수치 측정 완료, 실기기 4K 30초·스크롤 FPS 측정은 미실행)
+- 시작·끝: 2026-12-14 09:31 ~ 09:38 (KST)
+- 커밋: `5c4639f` 작업, 문서 이동 커밋 별도
+- 바꾼 파일:
+  - `Packages/CameraLUTKit/Sources/CameraLUTRender/CameraLUTRecipe.swift`
+  - `Packages/CameraLUTKit/Sources/CameraLUTRender/CameraLUTFinish.swift`
+  - `Packages/CameraLUTKit/Sources/CameraLUTRender/CameraLUTPresets.swift`
+  - `Packages/CameraLUTKit/Tests/CameraLUTRenderTests/Korean10LooksTests.swift`
+- 이름 확정: 10개 한국 도시 이름(Jeonju·Gangneung·Geoje·Suncheon·Mokpo·Gyeongju·Yeosu·Gunsan·Chuncheon·Pohang) 대표 확정 완료(2026-12-14).
+- 검증(`swift test --package-path Packages/CameraLUTKit --disable-index-store`, 실패 0):
+  - 10종 모두 `isIdentity == false`, `bands <= 6`, `replacesCube == true`, `photoOnly == false`, Codable 왕복 일치, 국기 🇰🇷, 그룹 소속 확인.
+  - 피부 보호(기준 hue <= 8°, 채도 <= 1.15×): Jeonju 0.58°/1.021×, Gangneung 0.54°/1.053×, Geoje 0.27°/1.019×, Suncheon 0.33°/1.024×, Mokpo 1.93°/1.085×, Gyeongju 0.80°/1.031×, Yeosu 0.36°/1.011×, Gunsan 6.06°/1.057×, Chuncheon 1.54°/0.948×, Pohang 3.70°/0.875×.
+  - 같은 그룹 최소 OKLab 거리×100(기준 >= 3.0): Jeonju 5.79(vs Seoul), Gangneung 4.32(vs Seoul), Geoje 6.59(vs Suncheon), Suncheon 6.59(vs Geoje), Mokpo 5.84(vs Yeosu), Gyeongju 6.16(vs Mokpo), Yeosu 5.84(vs Mokpo), Gunsan 7.34(vs Gyeongju), Chuncheon 4.14(vs Pohang), Pohang 4.14(vs Chuncheon).
+  - `CameraLUTRecipeTests` 34/0 통과(전 도시 수식 구별도 > 0.06, 밝은 피부 < 0.035, 중국 도시 금지 통과).
+- 남은 것·확인 필요: 실기기(iPhone 11 Pro · iPhone 18 Pro Max) 12MP 저장 시간 증가(<=10%), 4K 30초 10종 녹화·오디오, 룩 줄 스크롤 FPS·메모리(<=50MB), 썸네일 눈 확인은 돌리지 않았다. BOKKI Filter 빌드는 이어지는 `2128` 작업과 함께 확인한다.
