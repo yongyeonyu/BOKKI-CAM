@@ -575,15 +575,15 @@ public struct CameraLUTRecipe: Codable, Hashable, Sendable {
         // Clean
         "shotguide-jeonju_table": CameraLUTRecipe(
             bands: [
-                Band(hue: 25, full: 18, fade: 34, chromaLow: 0.05, chroma: 1.14, lightness: 0.01, chromaCeiling: 0.24),
-                Band(hue: 45, full: 16, fade: 32, chromaLow: 0.05, chroma: 1.10, chromaCeiling: 0.24),
-                Band(hue: 100, full: 20, fade: 40, hueShift: -4, chroma: 1.06),
+                Band(hue: 25, full: 18, fade: 34, chromaLow: 0.05, chroma: 1.18, lightness: 0.01, chromaCeiling: 0.24),
+                Band(hue: 45, full: 16, fade: 32, chromaLow: 0.05, chroma: 1.12, chromaCeiling: 0.24),
+                Band(hue: 100, full: 22, fade: 42, hueShift: 4, chroma: 1.16),
                 Band(hue: 62, full: 22, fade: 42, chromaHigh: 0.05, chroma: 1.02),
-                Band(hue: 215, full: 20, fade: 40, chroma: 0.94)
+                Band(hue: 245, full: 30, fade: 54, chroma: 1.24, lightness: -0.02)
             ],
-            baseChroma: 1.02, warmth: 0.004, highlightWarmth: 0.008,
-            contrast: 0.06, shadows: 0.03, highlights: -0.02,
-            skinProtection: 0.9, replacesCube: true),
+            baseChroma: 1.02, warmth: 0.002, highlightWarmth: 0.004,
+            contrast: 0.10, shadows: 0.04, highlights: -0.03,
+            skinProtection: 0.92, replacesCube: true),
         "shotguide-gangneung_airy": CameraLUTRecipe(
             bands: [
                 Band(hue: 62, full: 24, fade: 44, chroma: 1.06, lightness: 0.03),
