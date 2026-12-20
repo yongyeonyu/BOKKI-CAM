@@ -138,7 +138,9 @@ extension DeferredPhotoProcessing {
         try Self.write(data, to: directory.appendingPathComponent(originalPath))
 
         var auxiliaryFiles: [String: String] = [:]
-        if let nativeData = nativeResult.data, !nativeData.isEmpty {
+        // A missing nativeInput already means “use the original”. Keep a second file only
+        // when it carries a different crop, orientation, metadata or pixel payload.
+        if let nativeData = nativeResult.data, !nativeData.isEmpty, nativeData != data {
             let path = "auxiliary/native-input.\(Self.fileExtension(for: nativeData))"
             try Self.write(nativeData, to: directory.appendingPathComponent(path))
             auxiliaryFiles["nativeInput"] = path
@@ -330,6 +332,78 @@ extension DeferredPhotoProcessing {
             if !finished { allComplete = false }
         }
         return allComplete
+    }
+
+    /// Overlap only the pixel work of a newly journaled, plain full-frame look.
+    /// The take lock covers both operations. Only the parent writes the journal and Photos.
+    func processNewLookIfEligible(
+        takeID: String,
+        originalSaved: @MainActor @Sendable ([String]) -> Void
+    ) async throws -> (originals: [String], outputs: [String])? {
+        let id = try validatedTakeID(takeID)
+        await acquireTakeLock(id)
+        defer { releaseTakeLock(id) }
+        let directory = try jobDirectory(for: id, create: false)
+        var job = try Self.loadJob(at: directory)
+        guard job.kind == .singlePhoto, job.stage == .originalsPersisted,
+              job.saveToPhotos, job.publishesOriginalsToPhotos, job.originalKeys == ["original"],
+              job.originalPhotoLibraryIdentifiers.isEmpty, job.derivativeFiles.isEmpty, job.failures.isEmpty,
+              job.auxiliaryFiles["pairedVideo"] == nil, job.nativeMetadata["resourceType"] != "photoProxy",
+              !job.backgroundOnly, job.regionalLUT == nil, job.lightEffect == nil,
+              !job.hasPortraitEffectsConfiguration, job.softwareApertureFNumber == nil,
+              let codec = job.photoCodec, codec != .raw, let intensity = job.standardIntensity,
+              let lutFile = job.lutFile, let cube = try? Self.loadLUT(at: lutFile, directory: directory),
+              Self.requestsLUT(intensity: intensity, identifier: cube.descriptor.identifier),
+              let path = job.auxiliaryFiles["nativeInput"] ?? job.originalFiles["original"],
+              let relative = try? Self.validatedRelativePath(path),
+              let input = try? Data(contentsOf: directory.appendingPathComponent(relative), options: .mappedIfSafe),
+              !input.isEmpty, !CameraProcessingActivity.shared.isCaptureActive,
+              ProcessInfo.processInfo.thermalState == .nominal,
+              !(await Self.usesSoftwareRendererForPriority()),
+              !FileManager.default.fileExists(atPath: CaptureProcessingAttemptStore.url(in: directory).path) else { return nil }
+        try Task.checkCancellation()
+        guard await admitPhotoProcessingAttempt(&job, at: directory) else { return nil }
+        defer { finishPhotoProcessingAttempt(at: directory) }
+        let stamp = job.metadataSnapshot?.mediaFields ?? [:]
+        let adaptive = job.metadataSnapshot?.adaptiveLookID == cube.descriptor.identifier
+        async let rendered = renderFreshLook(input, cube: cube, intensity: intensity, codec: codec, stamp: stamp, adaptive: adaptive)
+        do {
+            let ids = try await saveOriginals(&job, at: directory)
+            guard let original = ids["original"], job.stage == .originalsSaved else {
+                throw DeferredPhotoProcessingError.photoLibraryReadbackFailed(id)
+            }
+            await originalSaved([original])
+            try Task.checkCancellation()
+            let output = await rendered
+            try await CameraProcessingActivity.shared.waitUntilCaptureIdle()
+            let software = await Self.usesSoftwareRendererForPriority()
+            try await processSinglePhoto(&job, at: directory, usesSoftwareRenderer: software,
+                                         readyLook: software ? nil : output)
+            try Task.checkCancellation()
+            guard job.stage == .completed, priorityOutputsAreComplete(for: job, at: directory) else {
+                throw DeferredPhotoProcessingError.photoLibraryReadbackFailed(id)
+            }
+            reportProgress(id, 1)
+            return ([original], Self.finalPhotoLibraryIdentifiers(for: job))
+        } catch {
+            if !(error is CancellationError), job.stage != .completed {
+                let saving = job.stage == .originalsPersisted
+                if job.stage == .processing { job.stage = .blocked }
+                job.failures[saving ? "originalSave" : "processing"] = String(describing: error)
+                try? Self.persist(job, at: directory)
+            }
+            throw error
+        }
+    }
+
+    private func renderFreshLook(_ input: Data, cube: CubeLUT, intensity: Double, codec: PhotoCodec,
+                                 stamp: [String: String], adaptive: Bool) async -> Data? {
+        guard !Task.isCancelled, !CameraProcessingActivity.shared.isCaptureActive else { return nil }
+        return try? await renderer.processSinglePhoto(
+            original: input, cube: cube, intensity: intensity, codec: codec, backgroundOnly: false,
+            regionalLUT: nil, depthData: nil, depthIsDisparity: false, matteData: nil,
+            stampFields: stamp, usesSoftwareRenderer: false, adaptiveLook: adaptive
+        ).data
     }
 
     /// Runs one persisted photo job immediately and returns the identifiers of
@@ -749,7 +823,8 @@ extension DeferredPhotoProcessing {
     func processSinglePhoto(
         _ job: inout DeferredPhotoJob,
         at directory: URL,
-        usesSoftwareRenderer: Bool
+        usesSoftwareRenderer: Bool,
+        readyLook: Data? = nil
     ) async throws {
         guard let codec = job.photoCodec,
               let intensity = job.standardIntensity,
@@ -810,10 +885,13 @@ extension DeferredPhotoProcessing {
             Self.fileExists($0, in: directory)
         } == true && hasPairedDerivative
         if requiresDerivative && !hasDerivative {
-            let depthData = job.auxiliaryFiles["depth"].flatMap {
+            // Only mask consumers need the auxiliary files or the two image header reads.
+            let needsMask = job.backgroundOnly || job.regionalLUT?.hasEffect == true
+                || wantsSoftwareAperture || job.hasPortraitEffectsConfiguration
+            let depthData = (needsMask ? job.auxiliaryFiles["depth"] : nil).flatMap {
                 Self.optionalData(at: $0, in: directory)
             }
-            let matteData = job.auxiliaryFiles["matte"].flatMap {
+            let matteData = (needsMask ? job.auxiliaryFiles["matte"] : nil).flatMap {
                 Self.optionalData(at: $0, in: directory)
             }
             job.stage = .processing
@@ -829,7 +907,8 @@ extension DeferredPhotoProcessing {
             // PORTRA1003 / CODEREV1107 G2-23: both mask-based LUT and Portrait effects need maps
             // matching the transformed image (neither horizon-leveled nor aspect-cropped to 1:1/16:9),
             // otherwise re-segment the transformed image instead of stretching a 4:3 map.
-            let auxiliaryGeometryMatches = job.nativeMetadata["shotguideHorizonLevelledDegrees"] == nil
+            let auxiliaryGeometryMatches = (depthData != nil || matteData != nil)
+                && job.nativeMetadata["shotguideHorizonLevelledDegrees"] == nil
                 && (job.auxiliaryFiles["nativeInput"] == nil
                     || Self.imageAspectRatioMatches(processingInput, original))
             // STAMPBG1101: the date-back stamp recorded at the shutter is drawn here, off the shutter
@@ -863,14 +942,19 @@ extension DeferredPhotoProcessing {
                 } else {
                     output = withStamp(base)
                 }
+            } else if let readyLook {
+                output = readyLook
             } else {
+
                 let processed = try await renderer.processSinglePhoto(
                     original: processingInput, cube: cube, intensity: intensity, codec: codec,
                     backgroundOnly: job.backgroundOnly, regionalLUT: job.regionalLUT,
                     depthData: auxiliaryGeometryMatches ? depthData : nil, depthIsDisparity: depthIsDisparity,
                     matteData: auxiliaryGeometryMatches ? matteData : nil, stampFields: stampFields,
-                    lightEffect: lightEffect, usesSoftwareRenderer: usesSoftwareRenderer
+                    lightEffect: lightEffect, usesSoftwareRenderer: usesSoftwareRenderer,
+                    adaptiveLook: job.metadataSnapshot?.adaptiveLookID == cube.descriptor.identifier
                 )
+
                 output = processed.data
                 cinemaDrawn = processed.cinemaDrawn
                 lightApplied = lightEffect != nil
@@ -953,6 +1037,12 @@ extension DeferredPhotoProcessing {
                                 : "shotguide_deferred_identity")))
             ]
             derivativeMetadata.merge(portraitMetadata) { _, new in new }
+            if wantsLUT, !job.backgroundOnly, job.regionalLUT == nil, pairedVideoURL == nil,
+               job.nativeMetadata["resourceType"] != "photoProxy" {
+                derivativeMetadata.merge(CaptureMetadataSnapshot.lookRecipeFields(
+                    identifier: cube.descriptor.identifier, intensity: intensity, applied: true
+                )) { _, new in new }
+            }
             // GLOW1114: only a still that has the effect says so; a still without it keeps today's fields.
             if lightApplied, let lightEffect {
                 derivativeMetadata.merge(lightEffect.metadataFields(cinemaDrawn: cinemaDrawn)) { _, new in new }
@@ -966,7 +1056,7 @@ extension DeferredPhotoProcessing {
             }
             var processed = Self.embedMetadata(
                 apertureOutput,
-                snapshot: job.metadataSnapshot,
+                snapshot: job.metadataSnapshot?.carryingNaturalRecipe(from: job.nativeMetadata),
                 codec: codec,
                 fields: derivativeMetadata
             )
@@ -994,6 +1084,7 @@ extension DeferredPhotoProcessing {
                 job.derivativePairedVideoFiles["processed"] = pairPath
             }
             let relativePath = "derivatives/ShotGuide-\(safeFilename(job.takeID))-processed.\(Self.fileExtension(for: processed))"
+
             try Self.write(processed, to: directory.appendingPathComponent(relativePath))
             job.derivativeFiles["processed"] = relativePath
             job.stage = .processing
@@ -1176,13 +1267,21 @@ extension DeferredPhotoProcessing {
                 pairedFilename: pairedVideoFilename
             ) {
                 identifiers[key] = existing
+                await DeferredPhotoLibraryWriter.registerProjectPhoto(existing, key: key, capturedAt: job.creatorCapturedAt)
                 continue
+            }
+            var publishedData = data
+            if job.kind == .singlePhoto, key == "original", pairedVideoData == nil,
+               let codec = job.photoCodec, codec != .raw, !job.backgroundOnly, job.regionalLUT == nil,
+               job.nativeMetadata["resourceType"] != "photoProxy",
+               let id = job.lutIdentifier, let intensity = job.standardIntensity {
+                publishedData = CaptureMetadataSnapshot.taggingLookOriginal(data, identifier: id, intensity: intensity)
             }
             pending.append(PhotoSaveItem(
                 key: key,
-                data: data,
+                data: publishedData,
                 filename: filename,
-                capturedAt: job.createdAt,
+                capturedAt: job.creatorCapturedAt,
                 location: job.metadataSnapshot?.photoLibraryLocation,
                 pairedVideoData: pairedVideoData,
                 pairedVideoFilename: pairedVideoFilename,
@@ -1219,6 +1318,7 @@ extension DeferredPhotoProcessing {
                     let identifier: String
                     if let unverified = createdUnverified[item.key], photoAssetExists(unverified) {
                         identifier = unverified
+                        await DeferredPhotoLibraryWriter.registerProjectPhoto(unverified, key: item.key, capturedAt: item.capturedAt)
                     } else {
                         identifier = try await savePhoto(item)
                     }

@@ -56,8 +56,10 @@ final class CameraColorReferenceBridgeTests: XCTestCase {
         let expected = pixels(legacy(profile.matrix, image))
         let viaProfile = pixels(profile.apply(to: image))
         let viaReference = pixels(CameraColorReference(profile: profile, appliedToPixels: true).apply(to: image))
-        XCTAssertEqual(viaProfile, expected)
-        XCTAssertEqual(viaReference, expected)
+        // DOCUPD1220: Separate CIContext renders can differ by a few 8th-decimal-place units on Metal.
+        // The conversion is the same; compare channel values within float render precision.
+        XCTAssertLessThanOrEqual(zip(viaProfile, expected).map { abs($0.0 - $0.1) }.max() ?? .infinity, 1e-6)
+        XCTAssertLessThanOrEqual(zip(viaReference, expected).map { abs($0.0 - $0.1) }.max() ?? .infinity, 1e-6)
         XCTAssertNotEqual(expected, pixels(image), "the profile must actually change the picture")
     }
 

@@ -8,6 +8,7 @@ import CameraModesKit
 import CameraHardwareKit
 import AVFoundation
 import struct CameraContracts.MultiPhotoDimensions
+import enum CameraContracts.RawDevelopHandover
 import AudioToolbox
 import CoreGraphics
 import CoreImage
@@ -30,7 +31,7 @@ import struct CameraCore.AudioMixProfile
 import struct CameraCore.DualRecordingConfiguration
 import enum CameraCore.CaptureOutputStoragePolicy
 import enum CameraCore.MultiCameraRole
-import CameraUI
+@testable import CameraUI
 import CameraPreviewKit
 import enum CameraCore.VideoFramingGeometry
 import enum CameraCore.PhotoHorizonPreviewPolicy
@@ -50,6 +51,9 @@ import VideoModes
 import CameraLUTRender
 import CameraMediaProcessing
 import XCTest
+#if targetEnvironment(simulator)
+import Photos
+#endif
 import struct CameraCore.RegularVideoFramePacing
 import SwiftUI
 @testable import DualCameraEngine
@@ -96,6 +100,146 @@ final class TestLeftoverCleanup: NSObject, XCTestObservation {
 }
 
 final class CameraFeatureModelsTests: XCTestCase {
+    #if targetEnvironment(simulator)
+    /// Opt-in fixture for testCreatorSharedTimeline. Never replace an existing CAM library.
+    func testCreatorPrepareSharedTimeline() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTGUIDE_CREATOR_TIMELINE"] == "1")
+        try XCTSkipUnless(ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestNoPreferencePersistence"))
+        guard !FileManager.default.fileExists(atPath: CreatorDisk.state.path) else {
+            XCTFail("Use a fresh CAM container")
+            return
+        }
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.fetchLimit = 32
+        let names = ["bk7-portrait.mov", "cam-still.jpg", "bk7-landscape.mov"]
+        let found = PHAsset.fetchAssets(with: options)
+        var fixtures: [String: PHAsset] = [:]
+        for index in 0..<found.count {
+            let asset = found.object(at: index)
+            guard let name = PHAssetResource.assetResources(for: asset).first?.originalFilename,
+                  names.contains(name), fixtures[name] == nil else { continue }
+            fixtures[name] = asset
+        }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var library = CreatorLibrary()
+        let id = try XCTUnwrap(library.create("Bangkok E2E", now: now))
+        let period = try XCTUnwrap(CreatorPeriod(first: now, last: now.addingTimeInterval(172800)))
+        library.configure(.dates, project: id, period: period, now: now)
+        for (index, offset) in [(2, 10.0), (1, 3.0), (0, 1.0)] {
+            let asset = try XCTUnwrap(fixtures[names[index]], "Missing synthetic fixture")
+            let photo = index == 1
+            XCTAssertEqual(asset.mediaType, photo ? .image : .video)
+            XCTAssertTrue(library.receive(CreatorAsset(localIdentifier: asset.localIdentifier,
+                kind: photo ? .photo : .video, capturedAt: now.timeIntervalSince1970 + offset,
+                duration: asset.duration, role: .primary)))
+        }
+        let failed = try await CreatorDisk.shared.save(library, bookmark: nil, generation: 1)
+        XCTAssertTrue(failed.isEmpty)
+    }
+    #endif
+
+    func testCreatorActualPhotoSaveKeys() {
+        XCTAssertEqual(DeferredPhotoLibraryWriter.creatorRole(for: "original"), "original")
+        XCTAssertEqual(DeferredPhotoLibraryWriter.creatorRole(for: "derivative:standard"), "processed")
+        XCTAssertEqual(DeferredPhotoLibraryWriter.creatorRole(for: "derivative:"), "primary")
+        XCTAssertEqual(DeferredPhotoLibraryWriter.creatorRole(for: "composition:split"), "primary")
+    }
+
+    @MainActor
+    func testCreatorCompanionDetection() throws {
+        let schemes = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "LSApplicationQueriesSchemes") as? [String])
+        let store = BokkiCreatorStore.shared
+        store.refresh()
+        for app in ["Editor", "Filter", "Encoder"] {
+            XCTAssertTrue(schemes.contains("bokki" + app.lowercased()))
+            print("Creator route", app, store.apps.contains(app))
+        }
+    }
+
+    func testCreatorConflictDoesNotBlockOtherProjects() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = CreatorDisk(storage: root.appendingPathComponent("Private"), localParent: root)
+        var library = CreatorLibrary()
+        let trip = try XCTUnwrap(library.create("Bangkok"))
+        let other = try XCTUnwrap(library.create("Other"))
+        try await disk.save(library, bookmark: nil, generation: 1)
+        let folder = root.appendingPathComponent("BOKKI Creator")
+        let conflict = folder.appendingPathComponent(library.projects[0].filename)
+        let protected = Data("unrecognized data".utf8)
+        try protected.write(to: conflict, options: .atomic)
+        library.rename(other, to: "Renamed")
+        library.configure(.selected, project: trip)
+        let item = CreatorAsset(localIdentifier: "sample/L0/002", kind: .photo,
+            capturedAt: Date().timeIntervalSince1970 + 1, duration: 0, role: .processed)
+        library.receive(item)
+        library.receive(item)
+        let failed = try await disk.save(library, bookmark: nil, generation: 2)
+        XCTAssertEqual(failed, [other])
+        XCTAssertEqual(try Data(contentsOf: conflict), protected)
+        let file = folder.appendingPathComponent(library.projects[1].filename)
+        let actual = try JSONDecoder().decode(CreatorManifest.self, from: Data(contentsOf: file))
+        XCTAssertEqual(actual.id, trip)
+        XCTAssertEqual(actual.assets, [item])
+    }
+
+    func testCreatorRecheckRestoresMissingFileAndProtectsConflict() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = CreatorDisk(storage: root.appendingPathComponent("Private"), localParent: root)
+        var library = CreatorLibrary()
+        let id = try XCTUnwrap(library.create("Bangkok"))
+        try await disk.save(library, bookmark: nil, generation: 1)
+        let project = try XCTUnwrap(library.projects.first)
+        let file = root.appendingPathComponent("BOKKI Creator").appendingPathComponent(project.filename)
+        let foreign = Data("preserve".utf8)
+        try foreign.write(to: file, options: .atomic)
+        let failed = try await disk.save(library, bookmark: nil, generation: 2, recheck: id)
+        XCTAssertEqual(failed, [id])
+        XCTAssertEqual(try Data(contentsOf: file), foreign)
+        try FileManager.default.removeItem(at: file)
+        let recovered = try await disk.save(library, bookmark: nil, generation: 3, recheck: id)
+        XCTAssertTrue(recovered.isEmpty)
+        XCTAssertEqual(try JSONDecoder().decode(CreatorManifest.self, from: Data(contentsOf: file)), project)
+    }
+
+    func testCreatorLocalFolderAndBookmark() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = root.appendingPathComponent("Private")
+        let local = root.appendingPathComponent("Local")
+        let shared = root.appendingPathComponent("Shared", isDirectory: true)
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        let disk = CreatorDisk(storage: storage, localParent: local)
+        var library = CreatorLibrary()
+        let id = try XCTUnwrap(library.create("Bangkok"))
+        let now = Date()
+        library.configure(.selected, project: id, now: now)
+        library.receive(CreatorAsset(localIdentifier: "sample/L0/001", kind: .video,
+            capturedAt: now.timeIntervalSince1970 + 1, duration: 3, role: .primary))
+        try await disk.save(library, bookmark: nil, generation: 1)
+        let original = library.projects[0]
+        XCTAssertEqual(original.assets.count, 1)
+        let path = "BOKKI Creator/" + original.filename
+        let bookmark = try CreatorDisk.connect(shared)
+        library.rename(id, to: "방콕 여행")
+        try await disk.save(library, bookmark: bookmark, generation: 3)
+        try await disk.save(CreatorLibrary(), bookmark: nil, generation: 2)
+        func read(_ url: URL) throws -> CreatorManifest {
+            try JSONDecoder().decode(CreatorManifest.self, from: Data(contentsOf: url))
+        }
+        XCTAssertEqual(try read(local.appendingPathComponent(path)), original)
+        XCTAssertEqual(try read(shared.appendingPathComponent(path)), library.projects[0])
+        XCTAssertEqual(try read(storage.appendingPathComponent(original.filename)), library.projects[0])
+        let restored = try JSONDecoder().decode(CreatorLibrary.self,
+            from: Data(contentsOf: storage.appendingPathComponent("Library.json")))
+        XCTAssertEqual(restored.projects, library.projects)
+        let reopened = CreatorDisk(storage: storage, localParent: local)
+        try await reopened.save(restored, bookmark: bookmark, generation: 1)
+        XCTAssertEqual(try read(shared.appendingPathComponent(path)), library.projects[0])
+    }
+
     override class func setUp() {
         super.setUp()
         TestLeftoverCleanup.shared.registerOnce()
@@ -5907,6 +6051,92 @@ final class CameraFeatureModelsTests: XCTestCase {
         XCTAssertFalse(snapshot.hardwareModel.contains("avcapturedevice"))
         XCTAssertFalse(snapshot.mediaFields.keys.contains("deviceID"))
         XCTAssertFalse(snapshot.mediaFields.values.joined().contains("avcapturedevice"))
+    }
+
+    private func savedComment(_ data: Data) throws -> String {
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        let exif = try XCTUnwrap(props[kCGImagePropertyExifDictionary] as? [CFString: Any])
+        return try XCTUnwrap(exif[kCGImagePropertyExifUserComment] as? String)
+    }
+
+    func testNaturalRecipeSurvivesStampAndDeferredLook() throws {
+        let recipe = NaturalRAWDeveloper.handoverRecipe(
+            readback: ["naturalExposureOffset": "0.25"], usedMetalZero: false,
+            properties: [kCGImagePropertyExifDictionary as String: [
+                kCGImagePropertyExifDateTimeOriginal as String: "2026:12:15 12:34:56",
+                kCGImagePropertyExifSubsecTimeOriginal as String: "007"]])
+        let metadata = ["naturalDeveloped": "true",
+                        "naturalRecipeComment": try XCTUnwrap(RawDevelopHandover.comment(for: recipe))]
+        let snapshot = CaptureMetadataSnapshot.current(location: nil, mediaFields: ["sensorISO": "160"])
+            .carryingNaturalRecipe(from: metadata)
+        let heic = try XCTUnwrap(snapshot.embeddingImageMetadata(in: colorReferenceHEIC(nil), codec: .heif))
+        let stamped = try XCTUnwrap(CameraFilmStampEncoder.stamped(heic, fields: [
+            CameraFilmStampEncoder.dateKey: "1793000000"]))
+        let comment = try savedComment(stamped)
+        XCTAssertEqual(RawDevelopHandover.recipe(fromComment: comment), recipe)
+        XCTAssertEqual(CameraLUTSensorContext(userComment: comment)?.iso, 160)
+        let id = "shotguide-golden_years_film"
+        let fields = CaptureMetadataSnapshot.lookRecipeFields(identifier: id, intensity: 0.8, applied: true)
+        let rendered = try CameraEncodedImageProcessor().process(
+            originalData: stamped, lut: try swapCube(), intensity: 0.8, outputFormat: .heif).data
+        let saved = try XCTUnwrap(snapshot.embeddingProcessedImageMetadata(in: rendered, fields: fields, codec: .heif))
+        let restored = try XCTUnwrap(RawDevelopHandover.recipe(fromComment: savedComment(saved)))
+        XCTAssertEqual(restored.captureKey, "20261215123456.007")
+        XCTAssertEqual(restored.exposureEV, 0.25)
+        XCTAssertEqual(restored.lutIdentifier, id)
+        XCTAssertEqual(restored.lutIntensity, 0.8)
+        XCTAssertNil(RawDevelopHandover.original(for: restored, among: [(1, restored.captureKey), (2, restored.captureKey)]))
+    }
+
+    func testNaturalRecipeDoesNotInventALook() throws {
+        let recipe = NaturalRAWDeveloper.handoverRecipe(readback: [:], usedMetalZero: true, properties: [:])
+        let metadata = ["naturalDeveloped": "true",
+                        "naturalRecipeComment": try XCTUnwrap(RawDevelopHandover.comment(for: recipe))]
+        let snapshot = CaptureMetadataSnapshot.current(location: nil).carryingNaturalRecipe(from: metadata)
+        let jpeg = try makeJPEGFixture()
+        for change in [["lutScope": "regions"], ["lutApplied": "0"], ["lutIntensity": "nan"],
+                       ["lutRecipeVersion": "2"], ["lutIdentifier": "identity"]] {
+            var fields = CaptureMetadataSnapshot.lookRecipeFields(
+                identifier: "shotguide-golden_years_film", intensity: 0.8, applied: true)
+            fields.merge(change) { _, new in new }
+            let saved = try XCTUnwrap(snapshot.embeddingProcessedImageMetadata(in: jpeg, fields: fields, codec: .jpeg))
+            XCTAssertEqual(RawDevelopHandover.recipe(fromComment: try savedComment(saved)), recipe)
+        }
+    }
+
+    func testLookRecipeRejectsAmbiguousInputs() {
+        for intensity in [Double.nan, .infinity, -1, 0, 1.01] {
+            XCTAssertTrue(CaptureMetadataSnapshot.lookRecipeFields(
+                identifier: "shotguide-golden_years_film", intensity: intensity, applied: false).isEmpty)
+        }
+        for id in ["identity", "shotguide-invalid", "imported"] {
+            XCTAssertTrue(CaptureMetadataSnapshot.lookRecipeFields(
+                identifier: id, intensity: 1, applied: true).isEmpty)
+        }
+    }
+
+    func testLookRecipeOriginalAndRenderedAreDistinct() throws {
+        let id = "shotguide-golden_years_film"
+        let snapshot = CaptureMetadataSnapshot.current(location: nil, mediaFields: ["sensorISO": "100"])
+        let jpeg = try XCTUnwrap(snapshot.embeddingImageMetadata(in: makeJPEGFixture(), codec: .jpeg))
+        let original = CaptureMetadataSnapshot.taggingLookOriginal(jpeg, identifier: id, intensity: 0.8)
+        let comment = try savedComment(original)
+        for field in ["sensorISO=100", "lutRecipeVersion=1", "lutApplied=0",
+                      "lutIntensity=0.8", "lutIdentifier=" + id, "lutScope=full_frame"] {
+            XCTAssertTrue(comment.split(separator: ";").contains(Substring(field)), field)
+        }
+        XCTAssertEqual(CaptureMetadataSnapshot.taggingLookOriginal(original, identifier: id, intensity: 1), original)
+        let rendered = snapshot.addingMediaFields(CaptureMetadataSnapshot.lookRecipeFields(
+            identifier: id, intensity: 0.8, applied: true))
+        let item = try XCTUnwrap(rendered.quickTimeMetadataItems.first {
+            $0.identifier?.rawValue == "mdta/com.taption.shotguide.capture"
+        })
+        let json = try XCTUnwrap(item.value as? String)
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(json.utf8))
+        XCTAssertEqual(fields["lutApplied"], "1")
+        XCTAssertEqual(fields["lutIdentifier"], id)
+        XCTAssertNil(rendered.colorReference)
     }
 
     func testCaptureMetadataEmbedsExifTIFFAndGPSInJPEGButDoesNotRewriteRAW() throws {

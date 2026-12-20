@@ -156,18 +156,27 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         includesFinish: Bool = true,   // SAVEHW1101: the live grade bakes the colour part alone
         recipeTable: CameraLUTRecipeTable = .off,   // LITE1103: a table cannot hold values past 1, so SDR only
         includesCorrection: Bool = true,   // CALIBVERIFY1102: false to judge the look on a given colour
-        division: CameraLUTDivision = .automatic   // LUTSOKCHO1130: how a two-table look divides the picture
+        division: CameraLUTDivision = .automatic,
+        adaptiveLook: Bool = false,
+        capture: CameraAdaptiveLook.Capture? = nil
     ) throws -> CIImage {
         try validate(colorContract)
         let amount = LUTIntensity.clamped(intensity)
         guard amount > 0, lut.descriptor.identifier != "identity" else { return input }
+        let adapt = adaptiveLook && CameraAdaptiveLook.supports(lut) && colorContract.input.dynamicRange == .sdr
+            && colorContract.output.dynamicRange == .sdr && colorContract.working.dynamicRange == .sdr
+        // Otaru's bright-neutral shoulder already reduces movie luminance. Applying
+        // the full midtone adjustment as well made snow darker than the still.
+        let movieAmount = lut.descriptor.identifier == "shotguide-otaru_snow" ? amount * 0.55 : amount
+        let cameraInput = adapt && capture == .video
+            ? CameraAdaptiveLook.matchMovie(input, amount: movieAmount) : input
         // CALIB1101 / CALIBLUT1101: this look's measured colour correction comes before it.
         let corrected = includesCorrection
-            ? CameraLUTInputCorrection.corrected(input, lutID: CameraLUTRecipe.baseIdentifier(lut.descriptor.identifier))
-            : input
+            ? CameraLUTInputCorrection.corrected(cameraInput, lutID: CameraLUTRecipe.baseIdentifier(lut.descriptor.identifier))
+            : cameraInput
         // LUTRECIPE1102: the look's colour formula works on the camera's colours, before its cube.
         let recipe = CameraLUTRecipe.recipe(forIdentifier: lut.descriptor.identifier)
-        let table = colorContract.input.dynamicRange == .hdr ? CameraLUTRecipeTable.off : recipeTable
+        let table = colorContract.input.dynamicRange == .hdr || adapt ? CameraLUTRecipeTable.off : recipeTable
         let source = recipe?.applyTable(to: corrected, amount: amount, mode: table) ?? corrected
         let replacesCube = recipe?.replacesCube == true
         // Trust a caller-supplied preparedCube without re-fingerprinting the
@@ -255,6 +264,10 @@ public final class CameraLUTRenderer: @unchecked Sendable {
         if let sensor, !frame.isInfinite {
             output = CameraLUTSensorAdaptation.apply(to: output, cube: try resolvePrepared(), context: sensor,
                                                      amount: amount, canvas: frame)
+        }
+        if adapt, !frame.isInfinite, !frame.isEmpty {
+            output = CameraAdaptiveLook.apply(output, source: corrected.cropped(to: frame),
+                id: lut.descriptor.identifier, amount: amount, capture: capture)
         }
         // LUTFORM1101: the look's position-dependent part (vignette, bloom, halation, paper).
         if includesFinish, let finish = CameraLUTFinish.finish(forIdentifier: lut.descriptor.identifier) {

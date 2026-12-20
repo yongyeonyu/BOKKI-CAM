@@ -391,6 +391,7 @@ struct CameraControlsView: View {
         .animation(.snappy(duration: 0.24), value: settings.focusControlMode)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(CameraUIAccessibilityID.controls)
+        .modifier(BokkiProjectsHost(enabled: !modeSwitchOnly && !isRecording))
     }
 
     /// IPADMAC1206: widest the controls get (iPhone Pro Max is 440 pt wide).

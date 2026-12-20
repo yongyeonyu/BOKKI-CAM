@@ -323,10 +323,23 @@ extension CameraCaptureController {
     }
 
     /// POLICYPKG1112: the facts `VideoLookPolicy` (CameraModesKit) decides from. The rules live there.
-    func videoLookTraits(_ item: CameraLUTItem) -> VideoLookTraits {
-        VideoLookTraits(
+    // A scene average cannot be represented by a reusable 3D LUT. Plain SDR movies
+    // use the existing after-take render so the graph sees the actual frame.
+    func usesAdaptiveLook(_ item: CameraLUTItem, settings: ShotGuideCaptureSettings) -> Bool {
+        guard item.supportsAdaptiveLook, activeRegionalLUT == nil else { return false }
+        if settings.mode == .photo { return settings.photoCodec != .raw && !settings.livePhotoEnabled }
+        return settings.mode == .video && !settings.hdrEnabled && !settings.horizonLockMode.isEnabled
+            && settings.timeLapseIntervalSeconds <= 0 && settings.videoCodec != .proRes422
+            && !CameraCaptureColorSpacePolicy.activeIsAppleLog && !settings.recordsRideHUD
+            && photoLightAndCinemaEffect == nil && activeSoftwareApertureFNumber == nil
+    }
+
+    func videoLookTraits(_ item: CameraLUTItem, for requested: ShotGuideCaptureSettings? = nil) -> VideoLookTraits {
+        let take = requested ?? settings
+        let afterTake = take.mode == .video && usesAdaptiveLook(item, settings: take)
+        return VideoLookTraits(
             hasEffect: !item.hasNoEffect, isThreeDimensional: item.cube.descriptor.dimension == .threeD,
-            styleGradesLive: CameraLUTFinish.finish(forIdentifier: item.id)?.stylize?.gradesLive,
+            styleGradesLive: afterTake ? false : CameraLUTFinish.finish(forIdentifier: item.id)?.stylize?.gradesLive,
             isPhotoOnly: CameraLUTPresets.isPhotoOnly(item.id))
     }
 
@@ -348,7 +361,7 @@ extension CameraCaptureController {
     /// The look itself and the take's settings allow the GPU to grade every frame while it records.
     private func lookGradesLive(_ item: CameraLUTItem, intensity: Double, settings: ShotGuideCaptureSettings) -> Bool {
         VideoLookPolicy.gradesLive(
-            videoLookTraits(item), take: videoLookTake(item, intensity: intensity, settings: settings))
+            videoLookTraits(item, for: settings), take: videoLookTake(item, intensity: intensity, settings: settings))
     }
 
     /// The picker's video mark: the look can be in a video, live or after the take (VIDSTYLE1112).
@@ -362,7 +375,7 @@ extension CameraCaptureController {
     /// plain Video, after the take: VIDSTYLE1112).
     private func videoLookApplies(_ item: CameraLUTItem, settings: ShotGuideCaptureSettings) -> Bool {
         VideoLookPolicy.applies(
-            videoLookTraits(item), take: videoLookTake(item, intensity: lutIntensity, settings: settings))
+            videoLookTraits(item, for: settings), take: videoLookTake(item, intensity: lutIntensity, settings: settings))
     }
 
     /// SAVEHW1101: whether the session should be built for the live grade. VIDLIVE1112 (user): whenever a look applies,

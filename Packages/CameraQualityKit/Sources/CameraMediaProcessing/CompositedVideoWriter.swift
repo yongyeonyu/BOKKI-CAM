@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CameraQualityCore
 import CoreMedia
+import CoreImage
 import Foundation
 import VideoToolbox
 
@@ -11,7 +12,8 @@ import VideoToolbox
 private final class CompositedWriterStreams: @unchecked Sendable {
     let reader: AVAssetReader
     let writer: AVAssetWriter
-    let videoOutput: AVAssetReaderVideoCompositionOutput
+    let videoOutput: AVAssetReaderOutput
+    let grade: CompositedVideoWriter.FrameGrade?
     let videoInput: AVAssetWriterInput
     let videoAdaptor: AVAssetWriterInputPixelBufferAdaptor
     let audioOutput: AVAssetReaderTrackOutput?
@@ -28,7 +30,8 @@ private final class CompositedWriterStreams: @unchecked Sendable {
     init(
         reader: AVAssetReader,
         writer: AVAssetWriter,
-        videoOutput: AVAssetReaderVideoCompositionOutput,
+        videoOutput: AVAssetReaderOutput,
+        grade: CompositedVideoWriter.FrameGrade?,
         videoInput: AVAssetWriterInput,
         videoAdaptor: AVAssetWriterInputPixelBufferAdaptor,
         audioOutput: AVAssetReaderTrackOutput?,
@@ -42,6 +45,7 @@ private final class CompositedWriterStreams: @unchecked Sendable {
         self.reader = reader
         self.writer = writer
         self.videoOutput = videoOutput
+        self.grade = grade
         self.videoInput = videoInput
         self.videoAdaptor = videoAdaptor
         self.audioOutput = audioOutput
@@ -103,6 +107,31 @@ public enum CompositedExportPause {
 }
 
 public enum CompositedVideoWriter {
+    /// A full-frame, single-track grade. The caller supplies the same graph as its composition fallback.
+    public struct FrameGrade: @unchecked Sendable {
+        let context: CIContext
+        let filter: @Sendable (CIImage, CMTime) -> CIImage?
+        fileprivate var orientation: CGImagePropertyOrientation = .up
+        public init(context: CIContext, filter: @escaping @Sendable (CIImage, CMTime) -> CIImage?) {
+            self.context = context
+            self.filter = filter
+        }
+    }
+
+    // Only uncropped, unscaled camera rasters. AV track transforms use a top-left origin.
+    static func orientation(_ transform: CGAffineTransform, size: CGSize, output: CGSize) -> CGImagePropertyOrientation? {
+        let mapped = CGRect(origin: .zero, size: size).applying(transform)
+        guard abs(mapped.minX) < 0.001, abs(mapped.minY) < 0.001,
+              abs(mapped.width - output.width) < 0.001, abs(mapped.height - output.height) < 0.001 else { return nil }
+        switch (transform.a, transform.b, transform.c, transform.d) {
+        case (1, 0, 0, 1): return .up
+        case (0, 1, -1, 0): return .right
+        case (-1, 0, 0, -1): return .down
+        case (0, -1, 1, 0): return .left
+        default: return nil
+        }
+    }
+
     public struct ExportError: LocalizedError, Sendable {
         public let message: String
         public var errorDescription: String? { message }
@@ -157,7 +186,8 @@ public enum CompositedVideoWriter {
         progress: (@Sendable (Double) -> Void)?,
         diagnostics: (@Sendable (String, [String: String]) -> Void)? = nil,
         holdsForCapture: Bool = true,   // TLHANG1111: false for a crop the stopping take waits on
-        fileTagging: CameraVideoLookRecordingPlan.FileTagging = .keepsSource   // LOGFILM1122
+        fileTagging: CameraVideoLookRecordingPlan.FileTagging = .keepsSource,   // LOGFILM1122
+        frameGrade: FrameGrade? = nil
     ) async throws {
         // An export that never holds is not a pausable export for the camera to rely on.
         if holdsForCapture { CompositedExportPause.began() }
@@ -188,14 +218,33 @@ public enum CompositedVideoWriter {
         guard !videoTracks.isEmpty else {
             throw ExportError("The PiP composite input has no video track.")
         }
-        let videoOutput = AVAssetReaderVideoCompositionOutput(
-            videoTracks: videoTracks,
-            videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)]
-        )
-        // LOG11O1005: samples remain immutable and retained through append.
-        // Avoid another full-frame copy after the compositor has rendered them.
+        let videoOutput: AVAssetReaderOutput
+        var grade: FrameGrade?
+        if var candidate = frameGrade, keepsSourceQuality, !isTenBit, !isHDR,
+           videoTracks.count == 1, descriptions.count == 1,
+           transferFunction == AVVideoTransferFunction_ITU_R_709_2,
+           extensions[kCMFormatDescriptionExtension_ColorPrimaries] as? String == AVVideoColorPrimaries_ITU_R_709_2,
+           extensions[kCMFormatDescriptionExtension_YCbCrMatrix] as? String == AVVideoYCbCrMatrix_ITU_R_709_2,
+           let orientation = orientation(try await mainVideoTrack.load(.preferredTransform),
+                                         size: try await mainVideoTrack.load(.naturalSize), output: videoComposition.renderSize) {
+            candidate.orientation = orientation
+            grade = candidate
+            let format = (extensions[kCMFormatDescriptionExtension_FullRangeVideo] as? Bool) == true
+                ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            videoOutput = AVAssetReaderTrackOutput(track: mainVideoTrack,
+                outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(format)])
+            diagnostics?("direct_grade", ["orientation": String(orientation.rawValue)])
+        } else {
+            if frameGrade != nil {
+                diagnostics?("grade_composition", ["ten": String(isTenBit), "hdr": String(isHDR),
+                    "formats": String(descriptions.count), "tracks": String(videoTracks.count)])
+            }
+            let composed = AVAssetReaderVideoCompositionOutput(videoTracks: videoTracks,
+                videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)])
+            composed.videoComposition = videoComposition
+            videoOutput = composed
+        }
         videoOutput.alwaysCopiesSampleData = false
-        videoOutput.videoComposition = videoComposition
         guard reader.canAdd(videoOutput) else {
             throw ExportError("The PiP video reader output could not be added.")
         }
@@ -314,6 +363,7 @@ public enum CompositedVideoWriter {
             reader: reader,
             writer: writer,
             videoOutput: videoOutput,
+            grade: grade,
             videoInput: videoInput,
             videoAdaptor: adaptor,
             audioOutput: audioOutput,
@@ -379,7 +429,8 @@ public enum CompositedVideoWriter {
         outputURL: URL,
         metadata: [AVMetadataItem],
         diagnostics: (@Sendable (String, [String: String]) -> Void)? = nil,
-        holdsForCapture: Bool = true
+        holdsForCapture: Bool = true,
+        frameGrade: FrameGrade? = nil
     ) async throws -> Bool {
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
         guard videoTracks.count == 1, let track = videoTracks.first,
@@ -396,7 +447,8 @@ public enum CompositedVideoWriter {
                 composition: asset, videoComposition: videoComposition, mainVideoTrack: track, duration: duration,
                 outputURL: outputURL, metadata: metadata, requestedBitRate: Int(Double(rate) * share),
                 // TLHANG1111: the inner export's pause and frame records, to see a hold during the stop.
-                keepsSourceQuality: true, progress: nil, diagnostics: diagnostics, holdsForCapture: holdsForCapture)
+                keepsSourceQuality: true, progress: nil, diagnostics: diagnostics, holdsForCapture: holdsForCapture,
+                frameGrade: frameGrade)
             diagnostics?("export_source_quality", [
                 "duration_ms": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000)),
                 "source_bit_rate": String(Int(rate)), "target_bit_rate": String(Int(Double(rate) * share))
@@ -405,6 +457,11 @@ public enum CompositedVideoWriter {
         } catch {
             try? FileManager.default.removeItem(at: outputURL)
             if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            if frameGrade != nil {
+                diagnostics?("direct_grade_retry", ["reason": (error as? ExportError)?.message ?? String((error as NSError).code)])
+                return try await exportKeepingSourceQuality(asset: asset, videoComposition: videoComposition,
+                    outputURL: outputURL, metadata: metadata, diagnostics: diagnostics, holdsForCapture: holdsForCapture)
+            }
             diagnostics?("export_source_quality_failed", ["error": error.localizedDescription])
             return false
         }
@@ -420,17 +477,45 @@ public enum CompositedVideoWriter {
         var appendDuration: Duration = .zero
         var videoFrames = 0
         streams.diagnostics?("before_first_video_read", [:])
+        // Queue at most two full-size renders. Hold each decoder surface until its GPU work finishes.
+        var pending: [(CIRenderTask?, CVPixelBuffer, CVPixelBuffer, CMTime)] = []
+        var finished = false
+        defer { for entry in pending { _ = try? entry.0?.waitUntilCompleted() } }
         while true {
             try Task.checkCancellation()
             if streams.holdsForCapture { try await CompositedExportPause.holdIfNeeded(diagnostics: streams.diagnostics) }
             let readStart = clock.now
-            let nextSample = streams.videoOutput.copyNextSampleBuffer()
+            if !finished, let sample = streams.videoOutput.copyNextSampleBuffer() {
+                guard let source = CMSampleBufferGetImageBuffer(sample) else {
+                    throw ExportError("The video frame has no pixel buffer.")
+                }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                if let grade = streams.grade {
+                    guard let pool = streams.videoAdaptor.pixelBufferPool else { throw ExportError("Missing video pool.") }
+                    var buffer: CVPixelBuffer?
+                    guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let output = buffer,
+                          let space = CGColorSpace(name: CGColorSpace.itur_709) else {
+                        throw ExportError("Cannot resolve the source color space or frame buffer.")
+                    }
+                    let task = try autoreleasepool { () throws -> CIRenderTask in
+                        let input = CIImage(cvPixelBuffer: source, options: [.colorSpace: space]).oriented(grade.orientation)
+                        guard input.extent == CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(output), height: CVPixelBufferGetHeight(output)),
+                              let result = grade.filter(input, pts) else { throw ExportError("Cannot grade this frame.") }
+                        let destination = CIRenderDestination(pixelBuffer: output)
+                        destination.colorSpace = space
+                        return try grade.context.startTask(toRender: result, from: input.extent, to: destination, at: .zero)
+                    }
+                    pending.append((task, source, output, pts))
+                    if pending.count < 2 { continue }
+                } else {
+                    pending.append((nil, source, source, pts))
+                }
+            } else { finished = true }
+            guard !pending.isEmpty else { break }
+            _ = try pending[0].0?.waitUntilCompleted()
+            let (_, _, imageBuffer, presentationTime) = pending.removeFirst()
             readDuration += readStart.duration(to: clock.now)
-            guard let sample = nextSample else { break }
             if videoFrames == 0 { streams.diagnostics?("first_video_read", [:]) }
-            guard let imageBuffer = CMSampleBufferGetImageBuffer(sample) else {
-                throw ExportError("The PiP composite result frame has no pixel buffer.")
-            }
             let waitStart = clock.now
             var waitLogged = false
             while !streams.videoInput.isReadyForMoreMediaData {
@@ -448,7 +533,6 @@ public enum CompositedVideoWriter {
                 try await Task.sleep(for: .milliseconds(2))
             }
             waitDuration += waitStart.duration(to: clock.now)
-            let presentationTime = CMSampleBufferGetPresentationTimeStamp(sample)
             let appendStart = clock.now
             guard streams.videoAdaptor.append(imageBuffer, withPresentationTime: presentationTime) else {
                 throw streams.writer.error ?? ExportError("The PiP video frame could not be saved.")

@@ -452,11 +452,83 @@ extension CameraCaptureController {
         }
     }
 
+    // PAIR1215: inspect the resources Photos actually returned. Do not copy pixels,
+    // location, dates, filenames or asset identifiers into the handoff report.
+    private func lookPairReadback(_ assets: [[String: String]], in folder: URL) throws -> [[String: String]] {
+        var rows: [[String: String]] = []
+        var rawKey = ""
+        var recipeKeys: [String] = []
+        for asset in assets {
+            let file = asset["file"] ?? ""
+            let url = folder.appendingPathComponent(file)
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] else {
+                throw NSError(domain: "PAIR1215.exif", code: 1)
+            }
+            let type = (CGImageSourceGetType(source) as String?) ?? "unknown"
+            if url.pathExtension.lowercased() == "dng" || type == "com.adobe.raw-image" {
+                rawKey = RawDevelopHandover.captureKey(
+                    dateTimeOriginal: exif[kCGImagePropertyExifDateTimeOriginal] as? String,
+                    subsecond: exif[kCGImagePropertyExifSubsecTimeOriginal].map { String(describing: $0) })
+                rows.append(["role": "dng", "type": type])
+                continue
+            }
+            let original = asset["original_filename"]?.contains("_Original_") == true
+            var row = ["role": original ? "original" : "processed", "type": type]
+            let comment = exif[kCGImagePropertyExifUserComment] as? String ?? ""
+            if let recipe = RawDevelopHandover.recipe(fromComment: comment) {
+                recipeKeys.append(recipe.captureKey)
+                row["engine"] = recipe.engine
+                row["author"] = recipe.author.rawValue
+                row["ev"] = String(recipe.exposureEV)
+                row["stack"] = recipe.stackMode
+                row["frames"] = String(recipe.stackedFrameCount)
+                row["lutIdentifier"] = recipe.lutIdentifier
+                if recipe.lutIdentifier != nil { row["lutIntensity"] = String(recipe.lutIntensity) }
+            } else if comment.hasPrefix("BOKKI CAM;") {
+                let keys = ["lutRecipeVersion", "lutIdentifier", "lutIntensity", "lutScope", "lutApplied", "outputRole"]
+                for part in comment.split(separator: ";") {
+                    let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                    guard pair.count == 2, keys.contains(String(pair[0])) else { continue }
+                    guard row.updateValue(String(pair[1]), forKey: String(pair[0])) == nil else {
+                        throw NSError(domain: "PAIR1215.duplicate", code: 1)
+                    }
+                }
+            }
+            rows.append(row)
+        }
+        if let index = rows.firstIndex(where: { $0["role"] == "dng" }) {
+            rows[index]["matches"] = String(!rawKey.isEmpty && recipeKeys.count == 2
+                && recipeKeys.allSatisfy { $0 == rawKey })
+            let ids = assets.compactMap { $0["photo_library_identifier"] }
+            let saved = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+            let dates = (0..<saved.count).compactMap { saved.object(at: $0).creationDate }.sorted()
+            if dates.count == 3, let first = dates.first, let last = dates.last {
+                rows[index]["sameCaptureTime"] = String(last.timeIntervalSince(first) < 1)
+            }
+        }
+        return rows
+    }
+
     /// LUTSHOT1101 (device check, colour-checker tuning): Photo mode, back wide camera; for each look
     /// in `-ShotGuideUITestLUTShots <id,id,…|all>` select it, shoot one still, wait until Photos has
     /// the saved result, then copy every saved file to `Documents/LUTSHOT1101/<run>/` with a
     /// `shots.json` index (look, file, size). Stamp/face/sensor follow the current settings.
     func runLUTShotProbe() async {
+        let creatorFilter = ProcessInfo.processInfo.arguments.contains("-ShotGuideUITestCreatorFilter")
+        let resultURL = URL.documentsDirectory.appendingPathComponent("CreatorFilterStatus.txt")
+        func reportCreator(_ state: String) {
+            if creatorFilter { try? Data(state.utf8).write(to: resultURL, options: .atomic) }
+        }
+        if creatorFilter {
+            guard LaunchArguments.has(.uiTestNoPreferencePersistence), LaunchArguments.has(.uiTestIsolatePendingWork),
+                  LaunchArguments.value(after: .uiTestLUTShots) == "shotguide-golden_years_film",
+                  LaunchArguments.value(after: .uiTestRecordingLUTIntensity) == "0.8",
+                  LaunchArguments.value(after: .uiTestPhotoCodec) == "heif",
+                  LaunchArguments.value(after: .uiTestNaturalPhoto) == "NO" else { return }
+            reportCreator("starting")
+        }
         let probe = CameraPerformanceProbe.shared
         let runID = UUID().uuidString
         let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -574,6 +646,68 @@ extension CameraCaptureController {
             let looks = requested == "all"
                 ? availableLUTs.map(\.id)
                 : requested.split(separator: ",").map { $0.hasPrefix("shotguide-") || $0 == "identity" ? String($0) : "shotguide-" + $0 }
+            // A single explicitly configured pair uses the same shutter and queue as the app.
+            if let value = LaunchArguments.value(after: .uiTestRecordingLUTIntensity) {
+                guard LaunchArguments.has(.uiTestNoPreferencePersistence),
+                      let amount = Double(value), amount.isFinite, amount > 0, amount <= 1,
+                      looks.count == 1, let id = looks.first, id != "identity",
+                      availableLUTs.contains(where: { $0.id == id && !$0.isUserImported }),
+                      let codec = LaunchArguments.value(after: .uiTestPhotoCodec).flatMap(CapturePhotoCodec.init(rawValue:)),
+                      codec != .raw else { throw NSError(domain: "PAIR1215.arguments", code: 1) }
+                let natural = LaunchArguments.value(after: .uiTestNaturalPhoto) == "DNG"
+                var request = settings
+                request.photoCodec = codec
+                request.photoResolution = .megapixels12
+                request.naturalPhotoChoice = natural
+                request.naturalKeepsDNGChoice = natural
+                request.photoPNGChoice = false
+                request.outputStoragePolicy = .originalAndProcessed
+                request.locationTaggingEnabled = false
+                request.photoStampCamera = false
+                request.photoStampDate = false
+                request.photoStampPlace = false
+                request.livePhotoEnabled = false
+                request.timerDuration = 0
+                request.photoIntervalChoice = nil
+                request.saveToPhotos = true
+                applySettings(request)
+                try await wait("pair_settings") { ready() && settings.photoCodec == codec }
+                setLUTEditingTarget(.all)
+                selectEditingLUT(id)
+                setEditingLUTIntensity(amount)
+                try await Task.sleep(for: .milliseconds(600))
+                try await wait("pair_ready") { ready() }
+                let before = probe.savedIdentifiers
+                if creatorFilter { BokkiCreatorStore.beginFilterProbe() }
+                let start = Date()
+                capturePhoto()
+                try await wait("pair_saved", timeout: 120) {
+                    guard ready() else { return false }
+                    if probe.savedIdentifiers.subtracting(before).count >= (natural ? 3 : 2) { return true }
+                    // If Natural fell back to ordinary HEIC, report the actual resources instead of timing out.
+                    guard let shot = recentResult, shot.capturedAt >= start else { return false }
+                    return shot.metadata["processingState"] == "complete"
+                }
+                var fresh = probe.savedIdentifiers.subtracting(before)
+                if let shot = recentResult, shot.capturedAt >= start {
+                    for key in ["originalPhotoLibraryIdentifiers", "photoLibraryIdentifiers"] {
+                        fresh.formUnion((shot.metadata[key] ?? "").split(separator: ";").map(String.init))
+                    }
+                }
+                if creatorFilter {
+                    reportCreator("captured")
+                    reportCreator(try await BokkiCreatorStore.probeFilterHandoff(since: start))
+                    return
+                }
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent(runID, isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                defer { try? FileManager.default.removeItem(at: folder) }
+                let assets = try await probe.exportSavedAssets(to: folder, expectsAudio: false,
+                    identifiers: Array(fresh))
+                rows = try lookPairReadback(assets, in: folder)
+                save("completed")
+                return
+            }
             for look in looks where availableLUTs.contains(where: { $0.id == look }) {
                 selectEditingLUT(look)
                 try await Task.sleep(for: .milliseconds(600))
@@ -599,6 +733,7 @@ extension CameraCaptureController {
             }
             save("completed")
         } catch {
+            if creatorFilter { reportCreator("failed"); return }
             save("failed", error: String(describing: error))
         }
     }

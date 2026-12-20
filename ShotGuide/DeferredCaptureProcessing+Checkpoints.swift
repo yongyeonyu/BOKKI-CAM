@@ -1,3 +1,4 @@
+import CameraUI
 @preconcurrency import AVFoundation
 import CameraContracts
 import CameraCore
@@ -191,12 +192,26 @@ extension DeferredCaptureProcessing {
                 filename: filename
             ))
         }
+        func registerVideoOutputs(_ updates: [String: String]) async {
+            if kind == .video {
+                let role: String
+                switch naming {
+                case .original: role = job.lutBakedLive == true && job.correctedVideoURLs == nil ? "primary" : "original"
+                case .processed, .gradedSide: role = "processed"
+                }
+                let fresh = updates.compactMap { path, identifier in
+                    job.photoIdentifiers[path] == nil ? identifier : nil
+                }
+                await BokkiCreatorStore.saved(fresh, role: role, capturedAt: job.creatorCapturedAt)
+            }
+        }
         let requestedPaths = Set(seenPaths)
         if pending.isEmpty {
             guard requestedPaths.isSubset(of: Set(updates.keys)) else {
                 persistPhotoUpdates(updates, into: job)
                 throw ProcessingError.photoLibrarySaveIncomplete
             }
+            await registerVideoOutputs(updates)
             return updates
         }
         let status = await requestPhotoLibraryAuthorizationIfNeeded()
@@ -252,6 +267,7 @@ extension DeferredCaptureProcessing {
                 updates[item.identity.path] = duplicate
             }
         }
+        await registerVideoOutputs(updates)
         persistPhotoUpdates(updates, into: job)
         guard requestedPaths.isSubset(of: Set(updates.keys)) else {
             if let transactionError { throw transactionError }

@@ -263,13 +263,31 @@ internal enum CameraLongRunAssetValidation {
         let swapsAxes = (5...8).contains(orientationValue)
         let uprightWidth = swapsAxes ? encodedHeight : encodedWidth
         let uprightHeight = swapsAxes ? encodedWidth : encodedHeight
-        let dimensionsMatchEncoded = encodedWidth == asset.pixelWidth && encodedHeight == asset.pixelHeight
-        let dimensionsMatchUpright = uprightWidth == asset.pixelWidth && uprightHeight == asset.pixelHeight
+        // Deferred photo processing can publish the final 24 MP resource
+        // before PHAsset's pixel dimensions leave the initial 12 MP proxy.
+        // Re-fetch this exact asset for at most 20 seconds; do not accept a
+        // genuinely mismatched final image or inspect another library item.
+        var resolvedAsset = asset
+        var elapsedSeconds = 0
+        for delay in [5, 5, 10] where
+            encodedWidth != resolvedAsset.pixelWidth || encodedHeight != resolvedAsset.pixelHeight {
+            if uprightWidth == resolvedAsset.pixelWidth && uprightHeight == resolvedAsset.pixelHeight { break }
+            try Task.checkCancellation()
+            try await Task.sleep(for: .seconds(delay))
+            elapsedSeconds += delay
+            guard let refreshed = PHAsset.fetchAssets(withLocalIdentifiers: [asset.localIdentifier], options: nil).firstObject,
+                  refreshed.localIdentifier == asset.localIdentifier else {
+                throw validationError("photo_asset_missing_after_retry", "Exact photo disappeared during metadata refresh")
+            }
+            resolvedAsset = refreshed
+        }
+        let dimensionsMatchEncoded = encodedWidth == resolvedAsset.pixelWidth && encodedHeight == resolvedAsset.pixelHeight
+        let dimensionsMatchUpright = uprightWidth == resolvedAsset.pixelWidth && uprightHeight == resolvedAsset.pixelHeight
         guard dimensionsMatchEncoded || dimensionsMatchUpright else {
             // PHOTODIM1111: name the values so a mismatch can be diagnosed from the report alone.
             throw validationError("photo_dimensions_mismatch",
                 "Original image dimensions differ from PHAsset metadata: encoded \(encodedWidth)x\(encodedHeight) "
-                    + "orientation \(orientationValue) asset \(asset.pixelWidth)x\(asset.pixelHeight)")
+                    + "orientation \(orientationValue) asset \(resolvedAsset.pixelWidth)x\(resolvedAsset.pixelHeight) after \(elapsedSeconds)s")
         }
         var thumbnailPath: String?
         if let thumbnailDirectory {
@@ -284,7 +302,8 @@ internal enum CameraLongRunAssetValidation {
             "original_filename": resource.originalFilename,
             "resource_type": String(resource.type.rawValue),
             "resource_uti": dataResult.uti ?? resource.uniformTypeIdentifier,
-            "width": String(asset.pixelWidth), "height": String(asset.pixelHeight),
+            "width": String(resolvedAsset.pixelWidth), "height": String(resolvedAsset.pixelHeight),
+            "photo_metadata_refresh_seconds": String(elapsedSeconds),
             "encoded_width": String(encodedWidth), "encoded_height": String(encodedHeight),
             "orientation_corrected_width": String(uprightWidth), "orientation_corrected_height": String(uprightHeight),
             "encoded_orientation": String(orientationValue),

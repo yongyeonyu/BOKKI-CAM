@@ -1,4 +1,5 @@
 #if SHOTGUIDE_RECORDING_ACCEPTANCE
+import BokkiEncoderCore
 import CameraMediaProcessing
 import enum CameraLUTRender.CameraLUTPresets
 import CameraHardwareKit
@@ -795,6 +796,10 @@ final class CameraRecordingRepeatProbe {
                 self.ready && !self.camera.isBusy && !self.camera.isModeTransitioning
             }
         }
+        let exportOriginal = isLongRun && duration <= 15
+            && arguments.contains("-ShotGuideUITestExportOriginal")
+        let motionCapture = exportOriginal ? ActionHighMotionSampleCapture() : nil
+        try motionCapture?.start()
         camera.capture()
         try await wait("cycle_\(cycle)_recording_started", timeout: 45) {
             self.camera.isRecording && self.camera.settings.mode == self.mode
@@ -837,6 +842,15 @@ final class CameraRecordingRepeatProbe {
         }
         let stop = ProcessInfo.processInfo.systemUptime
         camera.capture()
+        if let motionCapture {
+            let motionResult = motionCapture.stop()
+            guard motionResult.error == nil else { throw error("Motion sampling failed") }
+            let motionURL = directory.appendingPathComponent("motion-samples-\(cycle).json")
+            try JSONEncoder().encode(motionResult.samples).write(to: motionURL, options: .atomic)
+            await add("motion_sampled", cycle: cycle, start: start,
+                      fields: ["sample_count": String(motionResult.samples.count),
+                               "sample_file": motionURL.lastPathComponent])
+        }
         try await wait("cycle_\(cycle)_stop_to_idle", timeout: isLongRun ? 10_800 : 120) { self.ready }
         ownedRecordingEpoch = nil
         await add("record_stop_to_idle", cycle: cycle, start: stop)
@@ -991,14 +1005,22 @@ final class CameraRecordingRepeatProbe {
                             "software_aperture": String(camera.settings.softwareApertureEnabled),
                             "selected_lut": camera.editingLUTIdentifier])
         phase = "cycle_\(cycle)_photos_resource_validation"
-        let destination = directory.appendingPathComponent(id, isDirectory: true)
+        let inspectLook = isSingleVideoSaveBenchmark && !isLongRun && argument(.uiTestRecordingLook) != nil
+            && LaunchArguments.contains(arguments, .uiTestRecordingColorEffect)
+            && LaunchArguments.contains(arguments, .uiTestRecordingLookReadback)
+        let destination = inspectLook
+            ? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            : directory.appendingPathComponent(id, isDirectory: true)
+        defer { if inspectLook { try? FileManager.default.removeItem(at: destination) } }
         try await Task.detached(priority: .utility) {
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         }.value
         // TLAUD1110 (backlog: interval-shot probe audio expectation): a Video take with an interval records no
         // audio by design (ALL11BENCH1106), so the saved file must not be failed for the missing track.
         let expectsAudio = mode.resolvedAudioInclusion(requested: true) && camera.settings.timeLapseIntervalSeconds == 0
-        let assets = isLongRun
+        // Keep the exact PhotoKit resource for an explicitly requested, short
+        // stabilization comparison. Ordinary long runs remain bounded.
+        let assets = isLongRun && !exportOriginal
             ? try await CameraLongRunAssetValidation.validate(identifiers: identifiers,
                 expectsAudio: expectsAudio, thumbnailDirectory: destination)
             : try await probe.exportSavedAssets(to: destination, expectsAudio: expectsAudio, identifiers: identifiers)
@@ -1024,19 +1046,37 @@ final class CameraRecordingRepeatProbe {
             }
         }
         for var asset in assets {
+            if inspectLook, let file = asset["file"] {
+                let movie = AVURLAsset(url: destination.appendingPathComponent(file))
+                let items = try await movie.load(.metadata).filter { $0.identifier == VideoEncoding.captureIdentifier }
+                asset["capture_count"] = String(items.count)
+                asset["capture_original"] = String(originals.contains(asset["photo_library_identifier"] ?? ""))
+                if items.count == 1, let json = try await items[0].load(.stringValue),
+                   let fields = VideoEncoding.captureFields(json) {
+                    for key in ["lutRecipeVersion", "lutIdentifier", "lutIntensity", "lutScope", "lutApplied", "outputRole"] {
+                        asset[key] = fields[key]
+                    }
+                }
+            }
             asset["requested_hold_seconds"] = String(duration)
             asset["writer_ready_observation_delay_seconds"] = String(writerReadyObservationDelay)
             asset["metric"] = "saved_asset"
             asset["iteration"] = String(cycle)
             asset["mode"] = mode.rawValue
             asset["processing_job_id"] = id
-            asset["file"] = id + "/" + (asset["file"] ?? "missing")
+            asset["file"] = inspectLook ? nil : id + "/" + (asset["file"] ?? "missing")
             rows.append(asset)
         }
         if isLongRun {
             guard assets.count == identifiers.count,
-                  assets.allSatisfy({ $0["validation_passed"] == "true"
-                      && (Double($0["duration"] ?? "") ?? 0) > 0 }),
+                  assets.allSatisfy({ asset in
+                      let valid = exportOriginal
+                          ? asset["decoded_frames"] == asset["nonblack_frames_sampled_luma"]
+                              && (Int(asset["decoded_frames"] ?? "") ?? 0) > 0
+                              && asset["pts_regressions"] == "0"
+                          : asset["validation_passed"] == "true"
+                      return valid && (Double(asset["duration"] ?? "") ?? 0) > 0
+                  }),
                   // TLAUD1110: a Video take with an interval is compressed like Time-lapse (10 s -> 0.37 s), so its
                   // file length is not the hold time either.
                   mode == .timeLapse || camera.settings.timeLapseIntervalSeconds > 0 || assets.allSatisfy({

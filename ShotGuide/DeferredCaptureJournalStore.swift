@@ -56,6 +56,12 @@ struct DeferredCaptureJob: Codable, Sendable {
     /// corrected input set. The original capture remains available for retry.
     let correctionFailureReason: String?
     let metadataSnapshot: CaptureMetadataSnapshot?
+    private let creatorTime: Double?
+    var creatorCapturedAt: Date? {
+        guard let date = metadataSnapshot?.capturedAt else { return nil }
+        guard let creatorTime, abs(creatorTime - date.timeIntervalSince1970) < 1 else { return date }
+        return Date(timeIntervalSince1970: creatorTime)
+    }
     var airPodsAudioPlan: AirPodsMovieAudioPlan?
     let audioPlan: DualCaptureAudioRenderPlan?
     let lutCube: CubeLUT?
@@ -162,6 +168,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         self.correctedPiPCommonStartOffsetSeconds = correctedPiPCommonStartOffsetSeconds
         self.correctionFailureReason = correctionFailureReason
         self.metadataSnapshot = metadataSnapshot
+        self.creatorTime = metadataSnapshot?.capturedAt.timeIntervalSince1970
         self.airPodsAudioPlan = airPodsAudioPlan
         self.audioPlan = audioPlan
         self.lutCube = lutCube
@@ -236,7 +243,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         case id, directory, originalVideoURLs, correctedVideoURLs
         case correctedVideoOffsetsFromCommonStart, correctedPiPCommonStartOffsetSeconds
         case correctionFailureReason
-        case metadataSnapshot, audioPlan, airPodsAudioPlan, lutCube
+        case metadataSnapshot, creatorTime, audioPlan, airPodsAudioPlan, lutCube
         case lutIntensity, storagePolicy, publishOriginalToPhotos, regionalLUT, pipConfiguration, hud, denoise, voiceIsolation
         case compositesLUTInPiP
         case completesCompositionInForeground, backgroundCompositionEnabled, pipLayoutTimeline, realtimeCompositionURL, compositionVideoBitRate, realtimeCompositionHostStartSeconds, finalMixHostStartSeconds
@@ -261,6 +268,7 @@ struct DeferredCaptureJob: Codable, Sendable {
             Double.self, forKey: .correctedPiPCommonStartOffsetSeconds
         )
         correctionFailureReason = try values.decodeIfPresent(String.self, forKey: .correctionFailureReason)
+        creatorTime = try values.decodeIfPresent(Double.self, forKey: .creatorTime)
         metadataSnapshot = try values.decodeIfPresent(
             CaptureMetadataSnapshot.self,
             forKey: .metadataSnapshot
@@ -365,6 +373,7 @@ struct DeferredCaptureJob: Codable, Sendable {
         )
         try values.encodeIfPresent(correctionFailureReason, forKey: .correctionFailureReason)
         try values.encodeIfPresent(metadataSnapshot, forKey: .metadataSnapshot)
+        try values.encodeIfPresent(creatorTime, forKey: .creatorTime)
         try values.encodeIfPresent(audioPlan, forKey: .audioPlan)
         try values.encodeIfPresent(lutCube.map(CompactCubeLUT.init), forKey: .lutCube)   // SPEED11130
         try values.encode(lutIntensity, forKey: .lutIntensity)

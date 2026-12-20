@@ -2,6 +2,24 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CameraBYOAHost</key>
+    <string>$(CAM_BYOA_HOST)</string>
+    <key>LSApplicationQueriesSchemes</key>
+    <array><string>bokkieditor</string><string>bokkifilter</string><string>bokkiencoder</string></array>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>com.taption.shotguide.creator</string>
+        <key>CFBundleURLSchemes</key><array><string>bokkicam</string><string>bokki-byoa-cam</string></array>
+    </dict></array>
+    <key>UTExportedTypeDeclarations</key>
+    <array><dict>
+        <key>UTTypeIdentifier</key><string>com.bokki.creator.project</string>
+        <key>UTTypeDescription</key><string>BOKKI Creator Project</string>
+        <key>UTTypeConformsTo</key><array><string>public.json</string></array>
+        <key>UTTypeTagSpecification</key><dict>
+            <key>public.filename-extension</key><array><string>bokkicreator</string></array>
+        </dict>
+    </dict></array>
     <key>NSScreenCaptureUsageDescription</key>
     <string>Save the camera preview and HUD together as a picture-in-picture video.</string>
 	<key>CFBundleDisplayName</key>

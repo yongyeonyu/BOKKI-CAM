@@ -136,7 +136,7 @@ actor DeferredPhotoProcessing {
                                 depthData: Data?, depthIsDisparity: Bool, matteData: Data?,
                                 stampFields: [String: String],
                                 lightEffect: CameraLightEffect? = nil,
-                                usesSoftwareRenderer: Bool) throws -> (data: Data, cinemaDrawn: Bool) {
+                                usesSoftwareRenderer: Bool, adaptiveLook: Bool = false) throws -> (data: Data, cinemaDrawn: Bool) {
             try Task.checkCancellation()
             if backgroundOnly || regionalLUT?.hasEffect == true {
                 // Jobs from before the regional look was removed still finish, with their own stamp pass.
@@ -160,7 +160,7 @@ actor DeferredPhotoProcessing {
             let (output, reports) = try CameraCinemaReportCapture.capture {
                 try processor.process(originalData: original, lut: cube, intensity: intensity,
                     outputFormat: DeferredPhotoProcessing.imageOutputFormat(for: codec),
-                    stampFields: stampFields, lightEffect: lightEffect)
+                    stampFields: stampFields, lightEffect: lightEffect, adaptiveLook: adaptiveLook)
             }
             let result = output.data
             // CINEMACOLOR1123: what the cinema stack did to this still (steps, load, skipped, layer size).

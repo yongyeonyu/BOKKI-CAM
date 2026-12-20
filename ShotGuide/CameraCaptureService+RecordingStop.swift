@@ -58,17 +58,50 @@ extension CameraCaptureService {
                 // attached until frames through stop reach the tap, bounded at 2.5s.
                 // SAVEHW1101: lookahead stabilization held frames 1.4 s on iPhone 18; a 1 s bound cut the
                 // take's end, the readback then refused the take as audio-longer and it was lost.
-                // Audio arrives on time, so it ends here: left attached it ran on through the wait.
-                horizonLockAudioDelegate?.setSink(nil)
                 let stopHost = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+                videoDataMultiplexer.setRecordingStopHostSeconds(stopHost)
+                // The audio callback can lag the stop request by about 200 ms
+                // on 4:3 takes. Drain its already captured samples through the
+                // same source-clock boundary as video, without recording sound
+                // from the subsequent wait.
+                horizonLockAudioDelegate?.stopAtHostSeconds(stopHost)
+                let firstVideoHost = recorder.videoTimelineOriginSeconds.flatMap(audioHostSeconds)
+                let videoHostAtStop = videoDataMultiplexer.latestVideoHostPTSSeconds
+                let drainStarted = ProcessInfo.processInfo.systemUptime
                 let drainDeadline = ContinuousClock.now.advanced(by: .milliseconds(2500))
                 while ContinuousClock.now < drainDeadline,
                       (videoDataMultiplexer.latestVideoHostPTSSeconds ?? -Double.infinity) < stopHost {
                     try Task.checkCancellation()
                     try await Task.sleep(for: .milliseconds(10))
                 }
+                // The microphone callback may be behind the video callback at
+                // Stop. Keep only samples stamped before Stop, then give those
+                // already captured samples a short bounded chance to arrive.
+                if settings.includeAudio, let audio = horizonLockAudioDelegate,
+                   audio.latestAudioHostEndSeconds != nil {
+                    let audioDeadline = ContinuousClock.now.advanced(by: .milliseconds(350))
+                    while ContinuousClock.now < audioDeadline,
+                          (audio.latestAudioHostEndSeconds ?? -Double.infinity) < stopHost - 0.03 {
+                        try Task.checkCancellation()
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                }
+                let audioHostAfterDrain = horizonLockAudioDelegate?.latestAudioHostEndSeconds
+                let audioSourceAfterDrain = horizonLockAudioDelegate?.latestAudioSourceEndSeconds
                 CameraDiagnostics.shared.record("shared_video_data_movie_stop_drain", fields: [
-                    "capture_stop_reached": String((videoDataMultiplexer.latestVideoHostPTSSeconds ?? -Double.infinity) >= stopHost)])
+                    "capture_stop_reached": String((videoDataMultiplexer.latestVideoHostPTSSeconds ?? -Double.infinity) >= stopHost),
+                    "video_host_at_stop_delta_ms": videoHostAtStop.map { String(($0 - stopHost) * 1_000) } ?? "none",
+                    "video_host_after_drain_delta_ms": videoDataMultiplexer.latestVideoHostPTSSeconds.map {
+                        String(($0 - stopHost) * 1_000)
+                    } ?? "none",
+                    "origin_to_stop_ms": firstVideoHost.map { String((stopHost - $0) * 1_000) } ?? "none",
+                    "audio_host_after_drain_delta_ms": audioHostAfterDrain.map {
+                        String(($0 - stopHost) * 1_000)
+                    } ?? "none",
+                    "audio_source_minus_video_origin_ms": audioSourceAfterDrain.flatMap { audioSource in
+                        recorder.videoTimelineOriginSeconds.map { String((audioSource - $0) * 1_000) }
+                    } ?? "none",
+                    "drain_ms": String((ProcessInfo.processInfo.systemUptime - drainStarted) * 1_000)])
             }
             let videoCallbackQueue = videoFrameQueue ?? frameQueue
             videoDataMultiplexer.setHorizonLock(

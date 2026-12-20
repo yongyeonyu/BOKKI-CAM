@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import AudioToolbox
+import BokkiEncoderCore
 import CameraContracts
 import CameraCore
 import CameraHardwareKit
@@ -58,7 +59,7 @@ extension CameraCaptureService {
         var adjustedCompression = compression
         adjustedCompression[AVVideoAverageBitRateKey] = NSNumber(value: plan.appliedAverageBitRate)
         if plan.appliesHEVCMain10Profile {
-            adjustedCompression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String
+            adjustedCompression[AVVideoProfileLevelKey] = EncoderProfile.profileLevel(codec: .hevc, tenBit: true)
         }
         var result = base
         result[AVVideoCompressionPropertiesKey] = adjustedCompression
@@ -1303,6 +1304,15 @@ extension CameraCaptureService {
     func supportsStabilization(_ preference: VideoConnectionStabilizationPreference) -> Bool {
         guard let device = currentVideoInput?.device,
               let mode = VideoStabilizationConnectionRuntime.nativeMode(for: preference) else { return false }
+        // CAMFIX1219: the physical wide camera on iPhone 11 Pro advertises
+        // cinematicExtended at 4K30, but starting that graph fails with
+        // AVFoundation -11872. Standard EIS works at the same 4K raster.
+        if CameraDiagnostics.hardwareModel() == "iPhone12,3",
+           device.deviceType == .builtInWideAngleCamera,
+           currentSettings.videoResolution == .uhd4K,
+           (preference == .cinematicExtended || preference == .cinematicExtendedEnhanced) {
+            return false
+        }
         return device.activeFormat.isVideoStabilizationModeSupported(mode)
     }
 
@@ -1314,11 +1324,8 @@ extension CameraCaptureService {
         currentSettings.videoStabilizationResolution(
             thermalBand: stabilizationThermalBand
         ) { preference in
-            guard let mode = VideoStabilizationConnectionRuntime.nativeMode(for: preference) else {
-                return false
-            }
             return (connection?.isVideoStabilizationSupported ?? true)
-                && currentVideoInput?.device.activeFormat.isVideoStabilizationModeSupported(mode) == true
+                && supportsStabilization(preference)
         }
     }
 
@@ -1405,11 +1412,7 @@ extension CameraCaptureService {
         let output = recordingOutput(for: settings)
         guard let connection = output.connection(with: .video) else { return }
         let resolution = settings.videoStabilizationResolution(thermalBand: stabilizationThermalBand) { preference in
-            guard let mode = VideoStabilizationConnectionRuntime.nativeMode(for: preference) else {
-                return false
-            }
-            return connection.isVideoStabilizationSupported
-                && currentVideoInput?.device.activeFormat.isVideoStabilizationModeSupported(mode) == true
+            return connection.isVideoStabilizationSupported && supportsStabilization(preference)
         }
         guard resolution.resolved != .off else { return }
         let sessionAtStart = session

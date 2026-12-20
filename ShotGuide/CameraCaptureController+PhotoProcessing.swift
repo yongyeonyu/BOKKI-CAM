@@ -488,19 +488,31 @@ extension CameraCaptureController {
             }
             do {
                 try await Self.requestPhotoLibrarySaveAuthorization()
-                let originalIDs = try await DeferredPhotoProcessing.shared.saveOriginals(takeID: takeID)
-                if let self, let pending, !originalIDs.isEmpty,
-                   self.recentResult?.metadata["processingJobID"] == takeID {
-                    let original = CaptureResult(kind: .photo, data: pending.data, mode: pending.mode,
-                        capturedAt: pending.capturedAt, metadata: pending.metadata.merging([
-                            "processingState": "originals_saved", "originalSavedToPhotos": "true",
-                            "originalPhotoLibraryIdentifiers": originalIDs.joined(separator: ";")
-                        ]) { _, new in new }, savedToPhotos: true)
-                    self.recentResult = original
-                    self.photoLibrarySync.refresh()
-                    self.updateCaptureReliabilityReadback(for: original)
+                let originalSaved: @MainActor @Sendable ([String]) -> Void = { [weak self] originalIDs in
+
+                    if let self, let pending, !originalIDs.isEmpty,
+                       self.recentResult?.metadata["processingJobID"] == takeID {
+                        let original = CaptureResult(kind: .photo, data: pending.data, mode: pending.mode,
+                            capturedAt: pending.capturedAt, metadata: pending.metadata.merging([
+                                "processingState": "originals_saved", "originalSavedToPhotos": "true",
+                                "originalPhotoLibraryIdentifiers": originalIDs.joined(separator: ";")
+                            ]) { _, new in new }, savedToPhotos: true)
+                        self.recentResult = original
+                        self.photoLibrarySync.refresh()
+                        self.updateCaptureReliabilityReadback(for: original)
+                    }
                 }
-                let identifiers = try await DeferredPhotoProcessing.shared.processPriority(takeID: takeID)
+                let processing = DeferredPhotoProcessing.shared
+                let originalIDs: [String], identifiers: [String]
+                if let result = try await processing.processNewLookIfEligible(takeID: takeID, originalSaved: originalSaved) {
+                    originalIDs = result.originals
+                    identifiers = result.outputs
+                } else {
+                    originalIDs = try await processing.saveOriginals(takeID: takeID)
+                    originalSaved(originalIDs)
+                    identifiers = try await processing.processPriority(takeID: takeID)
+                }
+
                 guard let self else { return }
                 photoLibrarySync.refresh()
                 guard let pending, recentResult?.metadata["processingJobID"] == takeID else { return }
@@ -672,6 +684,7 @@ extension CameraCaptureController {
                 )
                 recentResult = result
                 if let thumbnail { recentThumbnail = thumbnail }
+
                 updateCaptureReliabilityReadback(for: result)
             } catch {
                 guard !Task.isCancelled else { return }

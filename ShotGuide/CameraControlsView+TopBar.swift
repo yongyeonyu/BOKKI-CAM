@@ -790,6 +790,7 @@ extension CameraControlsView {
                     }
                     .accessibilityIdentifier("shotguide.camera.output.storagePolicy")
                     .disabled(isRecording)
+                    BokkiProjectsButton().disabled(isRecording)
                     CaptureStorageCleanupRow(isRecording: isRecording)
                     // UWGDC1120 (user): the ultra-wide's distortion correction switch lives in its sensor menu below the preview.
                 }
@@ -854,6 +855,14 @@ extension CameraControlsView {
                 .font(CameraSettingsUIStyle.rowFont)
                 .accessibilityIdentifier("shotguide.camera.about.version")
 
+                CameraAgentRow(selection: {
+                    guard !isRecording, !isCaptureDisabled else { return nil }
+                    return "\(mode.rawValue)/\(settings.gridPreset.rawValue)/\(settings.nByNGridDimension ?? 0)"
+                }, apply: {
+                    guard !isRecording, !isCaptureDisabled else { return false }
+                    setGridPreset(.thirds)
+                    return settings.gridPreset == .thirds && settings.nByNGridDimension == nil
+                })
                 CameraAboutRow()
             }
             .padding(.horizontal, 18)

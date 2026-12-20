@@ -1,3 +1,4 @@
+import CameraUI
 import CoreLocation
 import Foundation
 import Photos
@@ -75,6 +76,18 @@ struct DeferredPhotoLibraryWriter {
         lookup(filename, capturedAt, pairedFilename)
     }
 
+    static func creatorRole(for key: String) -> String {
+        if key == "original" { return "original" }
+        if key == "processed" || (key.hasPrefix("derivative:") && key.count > "derivative:".count) {
+            return "processed"
+        }
+        return "primary"
+    }
+
+    static func registerProjectPhoto(_ identifier: String, key: String, capturedAt: Date) async {
+        await BokkiCreatorStore.saved([identifier], role: creatorRole(for: key), capturedAt: capturedAt)
+    }
+
     func savePhoto(_ item: PhotoSaveItem) async throws -> String {
         if let existing = existingPhotoIdentifier(
             filename: item.filename,
@@ -85,12 +98,16 @@ struct DeferredPhotoLibraryWriter {
             filename: item.filename,
             pairedFilename: item.pairedVideoFilename
         ) {
+            await Self.registerProjectPhoto(existing, key: item.key, capturedAt: item.capturedAt)
             return existing
         }
         let batch = try await savePhotosBatchResult([item])
         // RELREVIEW1124: an asset this transaction made but could not read back is still ours; keep it
         // rather than failing and letting the next retry create a second copy.
-        if let unverified = batch.createdUnverified[item.key], photoAssetExists(unverified) { return unverified }
+        if let unverified = batch.createdUnverified[item.key], photoAssetExists(unverified) {
+            await Self.registerProjectPhoto(unverified, key: item.key, capturedAt: item.capturedAt)
+            return unverified
+        }
         guard let identifier = batch.saved[item.key] else {
             throw DeferredPhotoProcessingError.photoLibraryReadbackFailed(item.filename)
         }
@@ -122,6 +139,7 @@ struct DeferredPhotoLibraryWriter {
             guard let identifier = placeholders[item.key] else { continue }
             if let verified = try await verifiedIdentifier(for: item, created: identifier) {
                 result.saved[item.key] = verified
+                await Self.registerProjectPhoto(verified, key: item.key, capturedAt: item.capturedAt)
             } else {
                 result.createdUnverified[item.key] = identifier
             }
@@ -226,6 +244,10 @@ struct DeferredPhotoLibraryWriter {
             withLocalIdentifiers: [identifier],
             options: nil
         ).firstObject else { return false }
+        return matchesResources(of: asset, filenames: filenames, pairedFilename: pairedFilename)
+    }
+
+    private static func matchesResources(of asset: PHAsset, filenames: [String], pairedFilename: String?) -> Bool {
         let resources = PHAssetResource.assetResources(for: asset)
         // SAVEFMT1030: a still saved as PNG keeps its name with a `.png` extension.
         let accepted = Set(filenames + filenames.map { ($0 as NSString).deletingPathExtension + ".png" })
@@ -245,6 +267,7 @@ struct DeferredPhotoLibraryWriter {
         capturedAt: Date,
         pairedFilename: String? = nil
     ) -> String? {
+        if LaunchArguments.creatorFilterProbe { return nil }
         let options = PHFetchOptions()
         options.predicate = NSPredicate(
             format: "creationDate >= %@ AND creationDate <= %@",
@@ -254,9 +277,9 @@ struct DeferredPhotoLibraryWriter {
         let assets = PHAsset.fetchAssets(with: .image, options: options)
         var identifier: String?
         assets.enumerateObjects { asset, _, stop in
-            if liveValidPhotoIdentifier(
-                asset.localIdentifier,
-                filename: filename,
+            if matchesResources(
+                of: asset,
+                filenames: [filename],
                 pairedFilename: pairedFilename
             ) {
                 identifier = asset.localIdentifier

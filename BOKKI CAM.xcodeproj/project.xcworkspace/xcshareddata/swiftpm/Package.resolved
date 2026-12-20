@@ -1,6 +1,22 @@
 {
-  "originHash" : "9846ce970e30bc5223fc172e5bf030e80828ea2620c24a8d28bfe1b275faeff2",
+  "originHash" : "623362570e26a050d85e4251d4c4903270815481f425845590112e3d97f25dab",
   "pins" : [
+    {
+      "identity" : "bokki-byoa-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/yongyeonyu/bokki-byoa-swift.git",
+      "state" : {
+        "revision" : "fe08c2fc8e790b39c65397a39771f3d3676061f7"
+      }
+    },
+    {
+      "identity" : "bokki-encoder-kit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/yongyeonyu/bokki-encoder-kit.git",
+      "state" : {
+        "revision" : "4a0c7649eee493da2b2a1ceeea5d798f62f6ee72"
+      }
+    },
     {
       "identity" : "justthebinary",
       "kind" : "remoteSourceControl",

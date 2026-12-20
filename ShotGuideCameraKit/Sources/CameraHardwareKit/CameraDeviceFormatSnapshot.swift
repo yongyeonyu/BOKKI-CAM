@@ -287,6 +287,13 @@ struct CameraDeviceFormatSnapshotBuilder {
 }
 
 public extension CameraHardwareDiscovery {
+    #if os(iOS) || os(tvOS)
+    // HLG is always HDR, including formats without the switchable EDR feature.
+    // This fact ranks candidates only. A device setter still requires isVideoHDRSupported.
+    private static func supportsHDRCapture(_ format: AVCaptureDevice.Format) -> Bool {
+        format.isVideoHDRSupported || format.supportedColorSpaces.contains(.HLG_BT2020)
+    }
+    #endif
     /// ALLPD1015A: returns the active formats for the video-device inputs feeding a
     /// connection. This is a read-only hardware fact lookup; it does not
     /// configure the session or alter any input or connection state.
@@ -320,7 +327,7 @@ public extension CameraHardwareDiscovery {
                 CameraDevicePhotoDimensions(width: Int($0.width), height: Int($0.height))
             }
 #if os(iOS) || os(tvOS)
-            let supportsHDR = format.isVideoHDRSupported
+            let supportsHDR = supportsHDRCapture(format)
             let supportsDepth = !format.supportedDepthDataFormats.isEmpty
             let supportsMultiCam = format.isMultiCamSupported
             let supportsHighPhotoQuality = format.isHighPhotoQualitySupported
@@ -384,7 +391,7 @@ public extension CameraHardwareDiscovery {
         nativeFormats.enumerated().map { index, format in
             let dimensions = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
 #if os(iOS) || os(tvOS)
-            let supportsHDR = format.isVideoHDRSupported
+            let supportsHDR = supportsHDRCapture(format)
             let supportsMultiCam = format.isMultiCamSupported
             let supportsCinematicVideo = format.isCinematicVideoCaptureSupported
             let supportsSpatialVideo = format.isSpatialVideoCaptureSupported

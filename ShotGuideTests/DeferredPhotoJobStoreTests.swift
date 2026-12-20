@@ -100,6 +100,29 @@ final class DeferredPhotoJobStoreTests: XCTestCase {
         try FileManager.default.removeItem(at: fixture)
     }
 
+    func testCreatorTimeSurvivesJournalAndLegacyReadback() throws {
+        let directory = try store.jobDirectory(for: "fraction", create: true)
+        let time = Date(timeIntervalSince1970: 1_800_000_000.875)
+        let photo = makeJob(takeID: "fraction", createdAt: time)
+        try DeferredPhotoJobStore.persist(photo, at: directory)
+        let restored = try DeferredPhotoJobStore.loadJob(at: directory)
+        XCTAssertEqual(restored.creatorCapturedAt, time)
+        let url = directory.appendingPathComponent("manifest.json")
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        legacy.removeValue(forKey: "creatorTime")
+        try JSONSerialization.data(withJSONObject: legacy).write(to: url)
+        XCTAssertEqual(try DeferredPhotoJobStore.loadJob(at: directory).creatorCapturedAt, restored.createdAt)
+
+        let movie = DeferredCaptureJob(directory: directory, originalVideoURLs: [directory.appendingPathComponent("a.mov")],
+                                       metadataSnapshot: .current(capturedAt: time, location: nil))
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let recovered = try decoder.decode(DeferredCaptureJob.self, from: encoder.encode(movie))
+        XCTAssertEqual(recovered.creatorCapturedAt, time)
+    }
+
     func testManifestRoundtripRetainsOriginalPairCheckpointsAndFailures() throws {
         let directory = try store.jobDirectory(for: "take-1", create: true)
         let source = Data("original pixels".utf8)
@@ -287,7 +310,7 @@ final class DeferredPhotoJobStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: retired), original)
     }
 
-    private func makeJob(takeID: String, nativeMetadata: [String: String] = [:],
+    private func makeJob(takeID: String, createdAt: Date = Date(timeIntervalSince1970: 1_700_000_000), nativeMetadata: [String: String] = [:],
         originalFiles: [String: String] = ["original": "originals/source.heic"], auxiliaryFiles: [String: String] = [:],
         derivativeFiles: [String: String] = [:], derivativePairedVideoFiles: [String: String] = [:], compositionFiles: [String: String] = [:],
         originalPhotoLibraryIdentifiers: [String: String] = [:], derivativePhotoLibraryIdentifiers: [String: String] = [:],
@@ -295,7 +318,7 @@ final class DeferredPhotoJobStoreTests: XCTestCase {
         stage: DeferredPhotoJobStage = .originalsPersisted) -> DeferredPhotoJobManifest {
         DeferredPhotoJobManifest(kind: .singlePhoto, takeID: takeID, photoCodec: .heif,
             metadataSnapshot: nil, nativeMetadata: nativeMetadata, originalFiles: originalFiles, auxiliaryFiles: auxiliaryFiles,
-            lutFile: nil, saveToPhotos: true, createdAt: Date(timeIntervalSince1970: 1_700_000_000), storagePolicy: .originalAndProcessed,
+            lutFile: nil, saveToPhotos: true, createdAt: createdAt, storagePolicy: .originalAndProcessed,
             derivativeFiles: derivativeFiles, derivativePairedVideoFiles: derivativePairedVideoFiles, compositionFiles: compositionFiles,
             originalPhotoLibraryIdentifiers: originalPhotoLibraryIdentifiers, derivativePhotoLibraryIdentifiers: derivativePhotoLibraryIdentifiers,
             compositionPhotoLibraryIdentifiers: compositionPhotoLibraryIdentifiers, failures: failures, stage: stage)

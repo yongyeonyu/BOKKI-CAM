@@ -81,6 +81,12 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
     private var pauseNeedsAlignment = false
     private var lastAcceptedSourceEndSeconds: Double?
     private var lastVideoOutputSeconds: Double?
+    private var lastAudioSourceEndSeconds: Double?
+    private var lastAudioOutputEndSeconds: Double?
+    private var firstAudioOutputSeconds: Double?
+    private var totalAudioInputDurationSeconds = 0.0
+    private var paddedAudioGapCount = 0
+    private var paddedAudioDurationSeconds = 0.0
     private var pendingVideo: [CMSampleBuffer] = []
     private var pendingVideoBytes = 0
     /// RECFAIL1116: queued samples per pixel buffer. A held (repeated) frame shares its pixel buffer with the
@@ -462,7 +468,16 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             "dropped_audio_samples": String(droppedAudioSamples),
             "writer_final_aspect_crop_applied": String(didApplyFinalAspectCrop),
             "audio_source_channels": audioSourceChannels.map(String.init) ?? "none",
-            "audio_output_channels": audioOutputChannels.map(String.init) ?? "none"
+            "audio_output_channels": audioOutputChannels.map(String.init) ?? "none",
+            "last_video_output_ms": lastVideoOutputSeconds.map { String($0 * 1_000) } ?? "none",
+            "last_audio_source_minus_origin_ms": lastAudioSourceEndSeconds.flatMap { audio in
+                originSourceSeconds.map { String((audio - $0) * 1_000) }
+            } ?? "none",
+            "last_audio_output_ms": lastAudioOutputEndSeconds.map { String($0 * 1_000) } ?? "none",
+            "first_audio_output_ms": firstAudioOutputSeconds.map { String($0 * 1_000) } ?? "none",
+            "audio_input_duration_ms": String(totalAudioInputDurationSeconds * 1_000),
+            "audio_gap_count": String(paddedAudioGapCount),
+            "audio_gap_padding_ms": String(paddedAudioDurationSeconds * 1_000)
         ])
         return outputURL
     }
@@ -727,11 +742,14 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
                                    queuesWhenNotReady: Bool = true) throws {
         let sampleBuffer = narrowedSample(from: originalSample)
         guard !isBeforeTimelineOrigin(sourceSeconds),
-              let input = audioInput,
-              let retimed = retimedSampleBuffer(sampleBuffer, outputSeconds: rebasedSeconds(for: sourceSeconds)) else {
+              let input = audioInput else {
             if isBeforeTimelineOrigin(sourceSeconds) { droppedAudioSamples += 1 }
             else { throw HorizonLockRecorderError.invalidSample }
             return
+        }
+        let outputSeconds = rebasedSeconds(for: sourceSeconds)
+        guard let retimed = retimedSampleBuffer(sampleBuffer, outputSeconds: outputSeconds) else {
+            throw HorizonLockRecorderError.invalidSample
         }
         guard input.isReadyForMoreMediaData else {
             guard queuesWhenNotReady else { return }
@@ -741,6 +759,26 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             }
             pendingAudio.append(PendingAudio(sampleBuffer: sampleBuffer, sourceSeconds: sourceSeconds))
             return
+        }
+        // AAC output packs PCM consecutively even when the capture buffers'
+        // PTS contain short gaps. Keep the original samples at their source
+        // times by writing silence only for missing microphone frames.
+        if let previousEnd = lastAudioOutputEndSeconds,
+           let padding = silentAudioGap(before: sampleBuffer, from: previousEnd, to: outputSeconds) {
+            guard input.append(padding.sample) else {
+                throw HorizonLockRecorderError.writer(writer?.error?.localizedDescription
+                    ?? "Audio gap padding could not be written.")
+            }
+            paddedAudioGapCount += 1
+            paddedAudioDurationSeconds += padding.duration
+            totalAudioInputDurationSeconds += padding.duration
+            lastAudioOutputEndSeconds = previousEnd + padding.duration
+            if !input.isReadyForMoreMediaData {
+                guard queuesWhenNotReady else { return }
+                guard pendingAudio.count < 96 else { droppedAudioSamples += 1; return }
+                pendingAudio.append(PendingAudio(sampleBuffer: sampleBuffer, sourceSeconds: sourceSeconds))
+                return
+            }
         }
         guard input.append(retimed) else {
             var fields: [String: String] = [:]
@@ -764,9 +802,47 @@ final class HorizonLockRecorder: HorizonLockMediaSink, @unchecked Sendable {
             )
         }
         writtenAudioSamples += 1
+        let durationSeconds = max(0, CMTimeGetSeconds(CMSampleBufferGetDuration(sampleBuffer)))
+        if firstAudioOutputSeconds == nil { firstAudioOutputSeconds = outputSeconds }
+        totalAudioInputDurationSeconds += durationSeconds
+        lastAudioSourceEndSeconds = sourceSeconds + durationSeconds
+        lastAudioOutputEndSeconds = outputSeconds + durationSeconds
         updateAcceptedSourceEnd(
-            sourceSeconds + max(0, CMTimeGetSeconds(CMSampleBufferGetDuration(sampleBuffer)))
+            sourceSeconds + durationSeconds
         )
+    }
+
+    private func silentAudioGap(before sample: CMSampleBuffer, from start: Double, to end: Double)
+        -> (sample: CMSampleBuffer, duration: Double)? {
+        let gap = end - start
+        guard gap.isFinite, gap >= 0.001, gap <= 0.5,
+              let format = CMSampleBufferGetFormatDescription(sample),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              asbd.mFormatID == kAudioFormatLinearPCM,
+              asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
+              asbd.mSampleRate.isFinite, (8_000...192_000).contains(asbd.mSampleRate),
+              asbd.mBytesPerFrame > 0 else { return nil }
+        let frames = Int((gap * asbd.mSampleRate).rounded())
+        guard frames > 0, frames <= Int(asbd.mSampleRate / 2),
+              frames <= Int.max / Int(asbd.mBytesPerFrame) else { return nil }
+        let bytes = frames * Int(asbd.mBytesPerFrame)
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil,
+                  blockLength: bytes, blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
+                  offsetToData: 0, dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag,
+                  blockBufferOut: &block) == noErr,
+              let block else { return nil }
+        let zero = [UInt8](repeating: 0, count: bytes)
+        guard CMBlockBufferReplaceDataBytes(with: zero, blockBuffer: block, offsetIntoDestination: 0,
+                  dataLength: bytes) == noErr else { return nil }
+        var padding: CMSampleBuffer?
+        guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                  allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format,
+                  sampleCount: frames,
+                  presentationTimeStamp: CMTime(seconds: start, preferredTimescale: 1_000_000_000),
+                  packetDescriptions: nil, sampleBufferOut: &padding) == noErr,
+              let padding else { return nil }
+        return (padding, Double(frames) / asbd.mSampleRate)
     }
 
     private func flushPendingVideo() {
@@ -958,14 +1034,25 @@ final class HorizonLockAudioSampleBufferDelegate: NSObject, AVCaptureAudioDataOu
     private let routeID: String
     private let label: String
     private let isShared: Bool
+    private let sourceClock: CMClock?
     private let lock = NSLock()
     private var sink: HorizonLockMediaSink?
+    // Audio callbacks can arrive after the user stops a take. Keep the sink
+    // attached while the delayed video frames drain, but never admit audio
+    // whose source timestamp starts after that stop request.
+    private var stopHostSeconds: Double?
+    private var latestDeliveredHostEndSeconds: Double?
+    private var latestDeliveredSourceEndSeconds: Double?
+
+    var latestAudioHostEndSeconds: Double? { lock.withLock { latestDeliveredHostEndSeconds } }
+    var latestAudioSourceEndSeconds: Double? { lock.withLock { latestDeliveredSourceEndSeconds } }
 
     init(
         meter: AudioWaveformMeter?,
         routeID: String,
         label: String,
         isShared: Bool,
+        sourceClock: CMClock? = nil,
         sink: HorizonLockMediaSink
     ) {
         self.meter = meter
@@ -973,12 +1060,18 @@ final class HorizonLockAudioSampleBufferDelegate: NSObject, AVCaptureAudioDataOu
         self.routeID = routeID
         self.label = label
         self.isShared = isShared
+        self.sourceClock = sourceClock
         self.sink = sink
         super.init()
     }
 
     func setSink(_ sink: HorizonLockMediaSink?) {
         lock.withLock { self.sink = sink }
+    }
+
+    func stopAtHostSeconds(_ seconds: Double) {
+        guard seconds.isFinite else { return }
+        lock.withLock { stopHostSeconds = seconds }
     }
 
     func captureOutput(
@@ -1002,7 +1095,25 @@ final class HorizonLockAudioSampleBufferDelegate: NSObject, AVCaptureAudioDataOu
            let remapped = AudioChannelRemap.duplicating(channel: channel, in: sampleBuffer) {
             written = remapped
         }
-        lock.withLock { sink }?.appendAudio(written, routeID: routeID)
+        let pts = CMSampleBufferGetPresentationTimeStamp(written)
+        let hostPTS = sourceClock.map {
+            CMSyncConvertTime(pts, from: $0, to: CMClockGetHostTimeClock())
+        } ?? pts
+        let target = lock.withLock { () -> HorizonLockMediaSink? in
+            if let stopHostSeconds {
+                guard hostPTS.isNumeric, hostPTS.seconds < stopHostSeconds else { return nil }
+            }
+            return sink
+        }
+        target?.appendAudio(written, routeID: routeID)
+        if target != nil, hostPTS.isNumeric {
+            let duration = CMSampleBufferGetDuration(written)
+            let end = hostPTS.seconds + (duration.isNumeric ? max(0, duration.seconds) : 0)
+            lock.withLock {
+                latestDeliveredHostEndSeconds = end
+                if pts.isNumeric { latestDeliveredSourceEndSeconds = pts.seconds + (duration.isNumeric ? max(0, duration.seconds) : 0) }
+            }
+        }
         LiveVoiceTap.shared.consume(sampleBuffer)   // REALTIME1116
     }
 }

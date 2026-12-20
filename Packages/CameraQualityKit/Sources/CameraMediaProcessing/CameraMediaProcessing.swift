@@ -65,8 +65,7 @@ public struct CameraEncodedImageProcessor: Sendable {
     }
 
     /// SENSLUT1101: `sensorISO/sensorCCT` from the EXIF user comment, else the EXIF ISO/exposure.
-    static func sensorContext(of source: CGImageSource) -> CameraLUTSensorContext? {
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
+    private static func sensorContext(properties: [CFString: Any]) -> CameraLUTSensorContext? {
         let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
         if let comment = exif[kCGImagePropertyExifUserComment] as? String,
            let context = CameraLUTSensorContext(userComment: comment) {
@@ -94,7 +93,8 @@ public struct CameraEncodedImageProcessor: Sendable {
         faces: [CGRect]? = nil,
         sensor: CameraLUTSensorContext? = nil,
         stampFields: [String: String] = [:],
-        lightEffect: CameraLightEffect? = nil
+        lightEffect: CameraLightEffect? = nil,
+        adaptiveLook: Bool = false
     ) throws -> CameraEncodedImageProcessingResult {
         guard colorContract.output.bitDepth == .eight else {
             throw CameraEncodedImageProcessingError.unsupportedTenBitDataEncoding
@@ -102,9 +102,15 @@ public struct CameraEncodedImageProcessor: Sendable {
         guard let source = CGImageSourceCreateWithData(originalData as CFData, nil),
               let input = CIImage(
                   data: originalData,
-                  options: [.applyOrientationProperty: true]
+                  options: adaptiveLook ? [.applyOrientationProperty: true, .expandToHDR: false] : [.applyOrientationProperty: true]
               ) else {
             throw CameraEncodedImageProcessingError.invalidImageData
+        }
+        let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
+        // Grade the SDR rendition only. The relative HDR gain data stays in its own plane,
+        // aligned by the same orientation transform as the base. Never expand HDR into 8 bits.
+        let hasGainMap = adaptiveLook && [kCGImageAuxiliaryDataTypeHDRGainMap, kCGImageAuxiliaryDataTypeISOGainMap].contains {
+            CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, $0) != nil
         }
         // LUTFACE1101: a still is detected once here unless the caller already knows the faces.
         let knownFaces = faces ?? (CameraLUTFaceGuard.strength(forIdentifier: lut.descriptor.identifier) == nil
@@ -125,7 +131,8 @@ public struct CameraEncodedImageProcessor: Sendable {
             faces: knownFaces,
             faceColors: CameraFaceRegionDetector.colors(in: input, faces: knownFaces),
             // SENSLUT1101: the still's own sensor state, from its EXIF user comment.
-            sensor: sensor ?? Self.sensorContext(of: source)
+            sensor: sensor ?? Self.sensorContext(properties: sourceProperties),
+            adaptiveLook: adaptiveLook
         )
         // SINGLE1101: the stamp joins the look's render, so a stamped LUT photo decodes and encodes once.
         // STAMPWHITE1101: drawn over the finished look, so the letters keep their colour.
@@ -138,7 +145,6 @@ public struct CameraEncodedImageProcessor: Sendable {
         } else {
             looked = rendered.image
         }
-        let sourceProperties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
         let finished = CameraFilmStampEncoder.stamp(fields: stampFields, properties: sourceProperties)
             .map { CameraFilmStampRenderer.apply($0, to: looked) } ?? looked
         let cgImage = try lutRenderer.createCGImage(
@@ -155,8 +161,7 @@ public struct CameraEncodedImageProcessor: Sendable {
         ) else {
             throw CameraEncodedImageProcessingError.encodingFailed
         }
-        var properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
-            as? [CFString: Any] ?? [:]
+        var properties = sourceProperties
         let preservedMetadata = !properties.isEmpty
         let storedOrientation = (properties[kCGImagePropertyOrientation] as? NSNumber)
             .flatMap { CGImagePropertyOrientation(rawValue: $0.uint32Value) } ?? .up
@@ -171,7 +176,10 @@ public struct CameraEncodedImageProcessor: Sendable {
         CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
         // HDRKEEP1101: the look moves no pixel, so the gain map, depth and mattes still line up once they are turned
         // upright with the picture (RELREVIEW1122: `input` was decoded with its orientation applied).
-        CameraAuxiliaryImageData.copy(from: source, to: destination, uprighting: storedOrientation)
+        let copied = CameraAuxiliaryImageData.copy(from: source, to: destination, uprighting: storedOrientation)
+        if hasGainMap && !copied.contains(where: { $0 == kCGImageAuxiliaryDataTypeHDRGainMap as String || $0 == kCGImageAuxiliaryDataTypeISOGainMap as String }) {
+            throw CameraEncodedImageProcessingError.encodingFailed
+        }
         guard CGImageDestinationFinalize(destination) else {
             throw CameraEncodedImageProcessingError.encodingFailed
         }

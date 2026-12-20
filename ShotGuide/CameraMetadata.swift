@@ -6,6 +6,8 @@ import Darwin
 import Foundation
 import ImageIO
 import CameraCore
+import enum CameraContracts.RawDevelopHandover
+import struct CameraContracts.RawDevelopRecipe
 import CameraLUTRender
 import CameraMediaProcessing
 import LUTKit
@@ -135,6 +137,8 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
     /// SAVEFMT1126: the file format chosen when this capture was made. A save that runs later uses it
     /// instead of the setting at that moment; nil (older pending work) falls back to the current setting.
     var saveFormat: CaptureSaveFormat? = nil
+    // Job-local opt-in. Older journals decode nil and continue with their original grade.
+    var adaptiveLookID: String? = nil
 
     /// SENSLUT1101: the sensor state recorded with a take or still, if it was.
     var sensorContext: CameraLUTSensorContext? {
@@ -172,7 +176,7 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             buildNumber: buildNumber,
             mediaFields: mediaFields.merging(fields) { _, new in new },
             colorReference: colorReference,
-            saveFormat: saveFormat
+            saveFormat: saveFormat, adaptiveLookID: adaptiveLookID
         )
     }
 
@@ -202,7 +206,7 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             capturedAt: date, location: location, manufacturer: manufacturer,
             hardwareModel: hardwareModel, operatingSystem: operatingSystem, appVersion: appVersion,
             buildNumber: buildNumber, mediaFields: mediaFields, colorReference: colorReference,
-            saveFormat: saveFormat)
+            saveFormat: saveFormat, adaptiveLookID: adaptiveLookID)
     }
 
     /// PHOTOLOSS1118: one snapshot per burst frame, each at least a millisecond after the one before
@@ -222,7 +226,7 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
             capturedAt: capturedAt, location: location, manufacturer: manufacturer,
             hardwareModel: hardwareModel, operatingSystem: operatingSystem, appVersion: appVersion,
             buildNumber: buildNumber, mediaFields: mediaFields, colorReference: reference,
-            saveFormat: saveFormat)
+            saveFormat: saveFormat, adaptiveLookID: adaptiveLookID)
     }
 
     /// The snapshot for a file whose pixels were produced by a look render.
@@ -271,6 +275,46 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
     ) -> Data? {
         addingMediaFields(fields).gradedOutput(fields: fields, renderedData: data)
             .embeddingImageMetadata(in: data, codec: codec)
+    }
+
+    // CAMLOOK1215: a recipe describes the look, independently of lens calibration and QR processing.
+    static func lookRecipeFields(identifier: String, intensity: Double, applied: Bool) -> [String: String] {
+        let id = CameraLUTPresets.currentIdentifier(identifier)
+        guard intensity.isFinite, intensity > 0, intensity <= 1,
+              CameraLUTPresets.group(forIdentifier: id) != nil else { return [:] }
+        return ["lutRecipeVersion": "1", "lutIdentifier": id, "lutIntensity": String(intensity),
+                "lutScope": "full_frame", "lutApplied": applied ? "1" : "0"]
+    }
+
+    // FIVE1215: call only when the writer has committed to a full-frame grade,
+    // or for its separate ungraded companion. A selected look alone is insufficient.
+    func videoLook(_ item: CameraLUTItem, intensity: Double, applied: Bool) -> CaptureMetadataSnapshot {
+        let snapshot = applied ? gradedOutput(lutID: item.id, intensity: intensity) : self
+        guard !item.isUserImported, !item.hasNoEffect, !CameraLUTPresets.isPhotoOnly(item.id) else {
+            return snapshot
+        }
+        return snapshot.addingMediaFields(Self.lookRecipeFields(
+            identifier: item.id, intensity: intensity, applied: applied))
+    }
+
+    // Only the copy published to Photos gets an editable recipe. Never re-encode or change
+    // the journal input, which may still be used to render a derivative after a restart.
+    static func taggingLookOriginal(_ data: Data, identifier: String, intensity: Double) -> Data {
+        let fields = lookRecipeFields(identifier: identifier, intensity: intensity, applied: false)
+        guard !fields.isEmpty, let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
+            return data
+        }
+        let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        let existing = exif?[kCGImagePropertyExifUserComment]
+        let comment = existing as? String ?? ""
+        guard existing == nil || (comment.hasPrefix("BOKKI CAM;") && !comment.contains(";lut")
+            && !comment.contains("outputRole=processed")) else { return data }
+        let suffix = fields.keys.sorted().map { "\($0)=\(fields[$0] ?? "")" }.joined(separator: ";")
+        let updated = (comment.isEmpty ? "BOKKI CAM" : comment) + ";" + suffix
+        return EncodedPhotoMetadataWriter.copying(data, updating: [
+            kCGImagePropertyExifDictionary: [kCGImagePropertyExifUserComment: updated]
+        ], colorReference: .keep) ?? data
     }
 
     var photoLibraryLocation: CLLocation? { location?.location }
@@ -397,16 +441,46 @@ struct CaptureMetadataSnapshot: Codable, Equatable, Sendable {
         return item
     }
 
+    // NATLOOK1215: only trust the recipe supplied by the Natural developer for this capture.
+    func carryingNaturalRecipe(from metadata: [String: String]) -> CaptureMetadataSnapshot {
+        guard metadata["naturalDeveloped"] == "true", let comment = metadata["naturalRecipeComment"] else {
+            return self
+        }
+        return addingMediaFields(["naturalRecipeComment": comment])
+    }
+
     private static func imageUserComment(
         mediaFields: [String: String],
         operatingSystem: String
     ) -> String {
-        let fields = currentLookFields(mediaFields)
+        var current = currentLookFields(mediaFields)
+        let natural = current.removeValue(forKey: "naturalRecipeComment")
+        let fields = current
             .sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }
             .joined(separator: ";")
         let comment = fields.isEmpty ? "BOKKI CAM;\(operatingSystem)" : "BOKKI CAM;\(operatingSystem);\(fields)"
-        return asciiUserComment(comment)
+        let plain = asciiUserComment(comment)
+        guard var recipe = RawDevelopHandover.recipe(fromComment: natural),
+              recipe.version == RawDevelopRecipe.currentVersion, recipe.author == .cam else { return plain }
+        // Only a completed full-frame render can name a look for the matching DNG.
+        if current["lutRecipeVersion"] == "1", current["lutApplied"] == "1",
+           current["lutScope"] == "full_frame", let id = current["lutIdentifier"],
+           let amount = current["lutIntensity"].flatMap(Double.init),
+           !lookRecipeFields(identifier: id, intensity: amount, applied: true).isEmpty {
+            recipe.lutIdentifier = id
+            recipe.lutIntensity = amount
+        }
+        // Keep one valid JSON object for Filter. The delimiters also let existing
+        // CameraLUTSensorContext readers find numeric fields inside the string.
+        guard let encoded = RawDevelopHandover.encoded(recipe),
+              var object = (try? JSONSerialization.jsonObject(with: encoded)) as? [String: Any]
+        else { return plain }
+        object["camFields"] = plain + ";"
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              data.count <= 16_384, let json = String(data: data, encoding: .utf8)
+        else { return RawDevelopHandover.comment(for: recipe) ?? plain }
+        return RawDevelopHandover.commentPrefix + json
     }
 
     /// SPEED11130: EXIF UserComment is stored as ASCII, so ImageIO reads `180°` (Cinema shutter) back as `180?`.

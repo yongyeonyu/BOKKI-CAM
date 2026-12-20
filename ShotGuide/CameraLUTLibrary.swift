@@ -1,4 +1,5 @@
 import Foundation
+import enum CameraLUTRender.CameraAdaptiveLook
 import LUTKit
 
 // RFC0041006: Keep bundled/user LUT loading and durable import paths together.
@@ -7,6 +8,7 @@ struct CameraLUTItem: Identifiable, Equatable, Sendable {
 
     var id: String { cube.descriptor.identifier }
     var name: String { cube.descriptor.name }
+    var supportsAdaptiveLook: Bool { CameraAdaptiveLook.supports(cube) }
     var isIdentity: Bool { id == "identity" }
     var isUserImported: Bool { cube.descriptor.source == .userImported }
     /// LUTFORM1101: the look also carries a position-dependent finish (vignette, bloom, …).

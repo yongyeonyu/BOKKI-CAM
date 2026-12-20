@@ -67,10 +67,13 @@ struct CompactCubeLUT: Codable, Sendable {
         try values.encodeIfPresent(cube.title, forKey: .title)
         try values.encode(cube.domainMinimum, forKey: .domainMinimum)
         try values.encode(cube.domainMaximum, forKey: .domainMaximum)
-        var packed = Data(capacity: cube.values.count * 12)
-        for value in cube.values {
-            for component in [value.red, value.green, value.blue] {
-                withUnsafeBytes(of: component.bitPattern.littleEndian) { packed.append(contentsOf: $0) }
+        var packed = Data(count: cube.values.count * 12)
+        packed.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            for (i, value) in cube.values.enumerated() {
+                let base = i * 12
+                bytes.storeBytes(of: value.red.bitPattern.littleEndian, toByteOffset: base, as: UInt32.self)
+                bytes.storeBytes(of: value.green.bitPattern.littleEndian, toByteOffset: base + 4, as: UInt32.self)
+                bytes.storeBytes(of: value.blue.bitPattern.littleEndian, toByteOffset: base + 8, as: UInt32.self)
             }
         }
         try values.encode(packed, forKey: .packedValues)
@@ -114,6 +117,13 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
     var lutFile: String?
     let saveToPhotos: Bool
     let createdAt: Date
+    // ISO 8601 in legacy checkpoints drops fractional seconds. Preserve the capture
+    // order for Creator without changing legacy filename or lookup semantics.
+    private let creatorTime: Double?
+    var creatorCapturedAt: Date {
+        guard let creatorTime, abs(creatorTime - createdAt.timeIntervalSince1970) < 1 else { return createdAt }
+        return Date(timeIntervalSince1970: creatorTime)
+    }
     var storagePolicy: CaptureOutputStoragePolicy
     /// nil preserves the pre-intent original-first Photos behavior.
     var publishOriginalToPhotos: Bool?
@@ -220,6 +230,7 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
         self.lutFile = lutFile
         self.saveToPhotos = saveToPhotos
         self.createdAt = createdAt
+        self.creatorTime = createdAt.timeIntervalSince1970
         self.storagePolicy = storagePolicy
         self.publishOriginalToPhotos = publishOriginalToPhotos
         self.regionalLUT = regionalLUT
@@ -247,7 +258,7 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
         case schemaVersion, kind, takeID, multiPhotoTake, phaseTimings
         case lutConfiguration, outputFormat, compositionRequest, photoCodec
         case lutIdentifier, backgroundOnly, standardIntensity, metadataSnapshot, nativeMetadata
-        case originalFiles, auxiliaryFiles, lutFile, saveToPhotos, createdAt
+        case originalFiles, auxiliaryFiles, lutFile, saveToPhotos, createdAt, creatorTime
         case storagePolicy, publishOriginalToPhotos, regionalLUT, legacyOutputStoragePolicy
         case softwareApertureFNumber, portraitEffects, portraitLightingEffect
         case portraitLightingIntensity
@@ -281,6 +292,7 @@ struct DeferredPhotoJobManifest: Codable, Sendable {
         lutFile = try values.decodeIfPresent(String.self, forKey: .lutFile)
         saveToPhotos = try values.decodeIfPresent(Bool.self, forKey: .saveToPhotos) ?? true
         createdAt = try values.decodeIfPresent(Date.self, forKey: .createdAt) ?? .distantPast
+        creatorTime = try values.decodeIfPresent(Double.self, forKey: .creatorTime)
         let decodedSchema = schemaVersion
         storagePolicy = try values.decodeIfPresent(
             CaptureOutputStoragePolicy.self,

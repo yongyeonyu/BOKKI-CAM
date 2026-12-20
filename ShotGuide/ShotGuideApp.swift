@@ -1,5 +1,6 @@
 import CameraMediaProcessing
 import SwiftUI
+import CameraUI
 import CameraMediaProcessing
 import BackgroundTasks
 import AVFoundation
@@ -107,6 +108,13 @@ struct ShotGuideApp: App {
         try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
     }
 
+    #if SHOTGUIDE_RECORDING_ACCEPTANCE
+    @State private var triedCreatorLink = false
+    private var creatorReopenOnly: Bool {
+        LaunchArguments.creatorFilterProbe && LaunchArguments.current.contains("-ShotGuideUITestCreatorReopen")
+    }
+    #endif
+
     var body: some Scene {
         WindowGroup {
             Group {
@@ -117,9 +125,31 @@ struct ShotGuideApp: App {
                 }
             }
             // RELQA1121: on the whole screen, not the camera view only, so Lock Screen captures reach Photos.
-            .task { await lockedCaptureImporter.start() }
+            .task {
+                #if SHOTGUIDE_RECORDING_ACCEPTANCE
+                if creatorReopenOnly { return }
+                #endif
+                await lockedCaptureImporter.start()
+            }
+            .onOpenURL { url in
+                _ = CameraBYOANavigation.accept(url)
+            }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 if phase == .active {
+                    #if SHOTGUIDE_RECORDING_ACCEPTANCE
+                    if creatorReopenOnly {
+                        guard !triedCreatorLink else { return }
+                        triedCreatorLink = true
+                        Task {
+                            let status = URL.documentsDirectory.appendingPathComponent("CreatorReopenStatus.txt")
+                            try? Data("starting".utf8).write(to: status, options: .atomic)
+                            let opened = (try? await BokkiCreatorStore.reopenFilterProbe()) == true
+                            try? Data((opened ? "opened" : "not-opened").utf8).write(to: status, options: .atomic)
+                        }
+                        return
+                    }
+                    #endif
+                    BokkiCreatorStore.shared.refresh()
                     CaptureIdleScheduler.cancelCurrentWork()
                     CaptureIdleScheduler.resumePriorityWhenActive()
                     BackgroundCompositionCoordinator.resumeForegroundOnlyWork()

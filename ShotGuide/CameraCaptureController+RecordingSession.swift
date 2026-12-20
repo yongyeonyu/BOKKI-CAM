@@ -774,6 +774,7 @@ extension CameraCaptureController {
                         albumChange.addAssets([placeholder] as NSArray)
                     }
                 }
+                await BokkiCreatorStore.saved(Array(pendingIdentifiers.values))
                 for pending in pendingItems {
                     let assetID = pending.item.assetID
                     if let identifier = pendingIdentifiers[assetID] {
@@ -1236,10 +1237,9 @@ extension CameraCaptureController {
         // (the original's pixels carry no correction). Apple ProRAW and regional looks have none.
         let regional = supportsRegionalLUT && activeRegionalLUT?.hasEffect == true
         let rawStill = settings.photoCodec == .raw && mediaFields["captureType"] != "video"
-        let colorReference = rawStill || regional
-            ? nil
-            : CaptureMetadataSnapshot.colorReference(forLUTID: currentLUTSelectionSnapshot().item?.id)
-        return CaptureMetadataSnapshot.current(
+        let item = currentLUTSelectionSnapshot().item
+        let colorReference = rawStill || regional ? nil : CaptureMetadataSnapshot.colorReference(forLUTID: item?.id)
+        var snapshot = CaptureMetadataSnapshot.current(
             capturedAt: capturedAt,
             location: settings.locationTaggingEnabled
                 ? locationService.snapshot(at: capturedAt)
@@ -1247,6 +1247,10 @@ extension CameraCaptureController {
             mediaFields: commonFields.merging(mediaFields) { _, new in new },
             colorReference: colorReference
         )
+        if let item, !regional, !rawStill, usesAdaptiveLook(item, settings: settings) {
+            snapshot.adaptiveLookID = item.id
+        }
+        return snapshot
     }
 
     private func dualCaptureStagingRoot() throws -> URL {

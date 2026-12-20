@@ -75,7 +75,7 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
     override init() {
         super.init()
         accessState = Self.accessState(for: PHPhotoLibrary.authorizationStatus(for: .readWrite))
-        PHPhotoLibrary.shared().register(self)
+        if !LaunchArguments.creatorFilterProbe { PHPhotoLibrary.shared().register(self) }
     }
 
     deinit {
@@ -101,7 +101,7 @@ final class PhotoLibraryMediaStore: NSObject, ObservableObject, PHPhotoLibraryCh
     }
 
     func refresh() {
-        guard updateAccess(), let ticket = refreshCoordinator.request() else { return }
+        guard !LaunchArguments.creatorFilterProbe, updateAccess(), let ticket = refreshCoordinator.request() else { return }
         fetch(ticket, work: .full)
     }
 

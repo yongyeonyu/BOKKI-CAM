@@ -153,6 +153,8 @@ enum NaturalRAWDeveloper {
             exif[kCGImagePropertyExifUserComment as String] = comment
             properties[kCGImagePropertyExifDictionary as String] = exif
             readback["naturalRecipeKey"] = recipe.captureKey
+            // NATLOOK1215: carry this across crop, stamp and deferred re-encodes.
+            readback["naturalRecipeComment"] = comment
         }
         let image = developed.settingProperties(properties)
         let colorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
@@ -453,7 +455,8 @@ enum CameraLUTRenderer {
         faceColors: CameraLUTFaceColors? = nil,
         sensor: CameraLUTSensorContext? = nil,
         recipeTable: CameraLUTRecipeTable = .off,
-        division: CameraLUTDivision = .automatic   // LUTSOKCHO1130: video passes .off
+        division: CameraLUTDivision = .automatic,
+        adaptiveLook: Bool = false, adaptiveVideo: Bool = false
     ) -> CIImage? {
         if let qualityContext,
            let resolvedQuality = CameraQualityProcessingBridge.resolve(
@@ -477,7 +480,7 @@ enum CameraLUTRenderer {
                 faces: faces,
                 faceColors: faceColors,
                 sensor: sensor,
-                division: division
+                division: division, adaptiveLook: adaptiveLook, adaptiveVideo: adaptiveVideo
             ) else { return nil }
             return rendered.image
         }
@@ -492,7 +495,7 @@ enum CameraLUTRenderer {
             faceColors: faceColors,
             sensor: sensor,  // SENSLUT1101
             recipeTable: recipeTable,
-            division: division
+            division: division, adaptiveLook: adaptiveLook, capture: adaptiveLook ? (adaptiveVideo ? .video : .photo) : nil
         )
     }
 

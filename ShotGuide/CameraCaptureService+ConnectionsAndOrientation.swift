@@ -1242,6 +1242,7 @@ extension CameraCaptureService {
                 routeID: route.id,
                 label: actualLabel,
                 isShared: !directional,
+                sourceClock: session.synchronizationClock,
                 sink: horizonLockRecorder
             )
             horizonLockAudioDelegate = delegate
@@ -1314,6 +1315,7 @@ extension CameraCaptureService {
         // SENSLUT1101: the sensor's gain, exposure and white balance travel in the EXIF user comment,
         // so a look applied later (deferred processing) still knows the light it was shot in.
         let snapshot = snapshot.addingMediaFields(currentSensorContext()?.fields ?? [:])
+            .carryingNaturalRecipe(from: result.metadata)
         let embedded = snapshot.embeddingImageMetadata(in: data, codec: codec)
         let embeddedData = embedded ?? data
         var metadata = result.metadata.merging(snapshot.mediaFields) { current, _ in current }

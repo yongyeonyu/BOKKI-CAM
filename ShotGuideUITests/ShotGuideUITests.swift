@@ -10,6 +10,136 @@ import ImageIO
 import Photos
 
 final class ShotGuideUITests: XCTestCase {
+    /// Run only on a dedicated simulator with a fresh CAM container and the Creator-enabled Editor.
+    @MainActor
+    func testCreatorProjectMenuAndEditorLink() throws {
+        try XCTSkipUnless(isSimulator && ProcessInfo.processInfo.environment["SHOTGUIDE_CREATOR_LINK"] == "1")
+        app.launchArguments = ["-ShotGuideControlsExpanded", "-ShotGuideCameraDemo",
+            "-ShotGuideUITestIsolatePendingWork", "-ShotGuideUITestPerformanceManualStart",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let projects = app.buttons["shotguide.camera.projects"]
+        if !projects.waitForExistence(timeout: 2) { app.buttons["shotguide.camera.settings"].tap() }
+        XCTAssertTrue(projects.waitForExistence(timeout: 5))
+        projects.tap()
+        XCTAssertTrue(app.buttons["Always Ask"].waitForExistence(timeout: 5))
+        app.buttons["Always Ask"].tap()
+        app.buttons["New Project"].tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.textFields.firstMatch.waitForExistence(timeout: 5))
+        alert.textFields.firstMatch.tap()
+        alert.textFields.firstMatch.typeText("Bangkok")
+        alert.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["Date Range"].waitForExistence(timeout: 5))
+        app.buttons["Date Range"].tap()
+        app.buttons["Use These Dates"].tap()
+        app.buttons["Rename Project"].tap()
+        XCTAssertTrue(alert.textFields.firstMatch.waitForExistence(timeout: 5))
+        alert.textFields.firstMatch.tap()
+        alert.textFields.firstMatch.typeText(" Trip")
+        alert.buttons["Save"].tap()
+        XCTAssertTrue(app.navigationBars["Bangkok Trip"].waitForExistence(timeout: 5))
+        let link = app.buttons["Open in BOKKI Editor"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        XCTAssertTrue(link.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        link.tap()
+        let editor = XCUIApplication(bundleIdentifier: "com.bokki.editor")
+        XCTAssertTrue(editor.wait(for: .runningForeground, timeout: 15))
+        let folder = editor.buttons["creatorFolder"].firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 45))
+        XCTAssertTrue(editor.buttons["creatorFile"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    private func openCreatorTimelineLink() -> XCUIApplication {
+        let editor = XCUIApplication(bundleIdentifier: "com.bokki.editor")
+        editor.launchArguments = ["-lang", "en", "-ui-test", "-pro"]
+        editor.launch()
+        XCTAssertTrue(editor.wait(for: .runningForeground, timeout: 40))
+        app.launchArguments = ["-ShotGuideControlsExpanded", "-ShotGuideCameraDemo",
+            "-ShotGuideUITestIsolatePendingWork", "-ShotGuideUITestPerformanceManualStart",
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        launchAndAssertSurface()
+        dismissDeviceStatusAlertIfNeeded()
+        let projects = app.buttons["shotguide.camera.projects"]
+        if !projects.waitForExistence(timeout: 2) { app.buttons["shotguide.camera.settings"].tap() }
+        XCTAssertTrue(projects.waitForExistence(timeout: 10))
+        projects.tap()
+        let trip = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Bangkok E2E")).firstMatch
+        XCTAssertTrue(trip.waitForExistence(timeout: 10))
+        trip.tap()
+        let link = app.buttons["Open in BOKKI Editor"]
+        XCTAssertTrue(link.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        link.tap()
+        XCTAssertTrue(editor.wait(for: .runningForeground, timeout: 30))
+        let folder = editor.buttons["creatorFolder"].firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 45))
+        return editor
+    }
+
+    /// Run after testCreatorSharedTimeline. Require this fixture's name before unlinking.
+    @MainActor
+    func testCreatorTimelineReopenAndDisconnect() throws {
+        try XCTSkipUnless(isSimulator && ProcessInfo.processInfo.environment["SHOTGUIDE_CREATOR_REOPEN"] == "1")
+        let editor = openCreatorTimelineLink()
+        let open = editor.buttons["openCreatorEdit"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 45))
+        XCTAssertTrue(open.label.contains("Bangkok E2E"))
+        let unlink = editor.buttons["Disconnect folder"].firstMatch
+        XCTAssertTrue(unlink.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        unlink.tap()
+        let connect = editor.buttons["creatorFolder"].firstMatch
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        XCTAssertTrue(connect.label.contains("Connect folder"))
+        XCTAssertFalse(unlink.exists)
+        editor.buttons["closeCreator"].firstMatch.tap()
+    }
+
+    /// The dedicated simulator must have only the CAM test folder and an unconnected Editor.
+    @MainActor
+    func testCreatorSharedTimeline() throws {
+        try XCTSkipUnless(isSimulator && ProcessInfo.processInfo.environment["SHOTGUIDE_CREATOR_TIMELINE"] == "1")
+        let editor = openCreatorTimelineLink()
+        let folder = editor.buttons["creatorFolder"].firstMatch
+        XCTAssertTrue(folder.label.contains("Connect folder"))
+        folder.tap()
+        func find(_ labels: [String]) -> XCUIElement {
+            editor.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", labels)).firstMatch
+        }
+        let browse = find(["Browse", "둘러보기"])
+        if browse.waitForExistence(timeout: 6), browse.isHittable { browse.tap() }
+        let local = find(["On My iPhone", "나의 iPhone"])
+        if local.waitForExistence(timeout: 5), local.isHittable { local.tap() }
+        let cam = find(["BOKKI CAM"])
+        XCTAssertTrue(cam.waitForExistence(timeout: 12))
+        cam.tap()
+        let fileFolder = find(["BOKKI Creator"])
+        XCTAssertTrue(fileFolder.waitForExistence(timeout: 12))
+        fileFolder.tap()
+        let select = editor.buttons.matching(NSPredicate(format: "label IN %@", ["Open","열기","Choose","선택"])).firstMatch
+        XCTAssertTrue(select.waitForExistence(timeout: 8))
+        select.tap()
+        let open = editor.buttons["openCreatorEdit"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 45))
+        XCTAssertTrue(open.label.contains("Bangkok E2E"))
+        let unlink = editor.buttons["Disconnect folder"].firstMatch
+        XCTAssertTrue(unlink.waitForExistence(timeout: 8))
+        open.tap()
+        let state = editor.descendants(matching: .any)["cutlist"].firstMatch
+        XCTAssertTrue(state.waitForExistence(timeout: 80))
+        XCTAssertTrue(state.label.contains("total=7.0000;"))
+        XCTAssertTrue(state.label.contains("cuts=0.000-3.000,0.000-4.000;"))
+        XCTAssertTrue(state.label.contains("ovs=2.000+1.000;"))
+        editor.buttons["More"].firstMatch.tap()
+        let exclude = editor.descendants(matching: .any)["excludeCreatorPhotos"].firstMatch
+        XCTAssertTrue(exclude.waitForExistence(timeout: 12))
+        exclude.tap()
+        XCTAssertTrue(state.label.contains("ovs=;") && state.label.contains("total=7.0000;"))
+        editor.buttons["Undo"].firstMatch.tap()
+        XCTAssertTrue(state.label.contains("ovs=2.000+1.000;"))
+    }
+
     @MainActor
     func testALBUI1014APhysicalAlbumPreviewGridInfoAndSelection() throws {
         try XCTSkipIf(isSimulator, "Existing physical library only")

@@ -1354,10 +1354,10 @@ extension CameraCaptureService {
             ])
             return
         }
-        let wantsHDR = settings.hdrEnabled
-            && settings.mode != .portrait
-            && device.activeFormat.isVideoHDRSupported
-            && device.isVideoHDREnabled
+        // HLG does not depend on the switchable sensor EDR mode.
+        let wantsHDR = settings.hdrEnabled && settings.mode != .portrait
+            && (supported.contains(.HLG_BT2020)
+                || (device.activeFormat.isVideoHDRSupported && device.isVideoHDREnabled))
         // LOGFILM1122: `-camera.video.appleLog YES` asks for Apple Log in Video where the active format has it.
         let wantsLog = CameraCaptureColorSpacePolicy.appleLogRequested && settings.mode == .video
         if wantsLog { recordAppleLogInventory(for: device) }
@@ -1382,7 +1382,8 @@ extension CameraCaptureService {
         CameraDiagnostics.shared.record("camera_color_space_applied", fields: [
             "mode": settings.mode.rawValue,
             "hdr_requested": String(settings.hdrEnabled),
-            "hdr_active": String(wantsHDR),
+            "hdr_active": String(device.activeColorSpace == .HLG_BT2020),
+            "sensor_edr": String(device.isVideoHDREnabled),
             "color_space": String(describing: target),
             "active_color_space": String(device.activeColorSpace.rawValue),
             "supported": supported.map { String(describing: $0) }.joined(separator: ",")

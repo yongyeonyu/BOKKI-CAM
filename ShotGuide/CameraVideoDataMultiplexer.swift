@@ -17,6 +17,7 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
     private var recorder: TimeLapseRecordingCoordinator?
     private var horizonProcessor: HorizonLockFrameProcessor?
     private var horizonSink: HorizonLockMediaSink?
+    private var recordingStopHostSeconds: Double?
     private var horizonTransformObserver: (@Sendable (HorizonLockTransform) -> Void)?
     private var liveGrader: LiveLUTFrameGrader?
     private var droppedFrames: [String: Int] = [:]
@@ -55,10 +56,16 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
         transformObserver: (@Sendable (HorizonLockTransform) -> Void)?
     ) {
         lock.withLock {
+            if sink != nil { recordingStopHostSeconds = nil }
             horizonProcessor = processor
             horizonSink = sink
             horizonTransformObserver = transformObserver
         }
+    }
+
+    func setRecordingStopHostSeconds(_ seconds: Double) {
+        guard seconds.isFinite else { return }
+        lock.withLock { recordingStopHostSeconds = seconds }
     }
 
     /// SAVEHW1101: set before the take's sink and cleared with it, so every recorded frame is graded once.
@@ -94,6 +101,7 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
         recorder = nil
         horizonProcessor = nil
         horizonSink = nil
+        recordingStopHostSeconds = nil
         horizonTransformObserver = nil
         liveGrader = nil
         lock.unlock()
@@ -163,7 +171,17 @@ final class CameraVideoDataMultiplexer: NSObject, AVCaptureVideoDataOutputSample
                 output: output, sample: deliveredSampleBuffer, connection: connection)
             // IP11V1013A: an untransformed direct writer shares this sensor tap.
             // SAVEHW1101: only the writer's copy carries the look; the viewfinder applies its own.
-            horizonSink?.appendVideo(liveGrader?.grade(deliveredSampleBuffer) ?? deliveredSampleBuffer)
+            if let horizonSink {
+                let recordingFrame = liveGrader?.grade(deliveredSampleBuffer) ?? deliveredSampleBuffer
+                // Serialize admission with Stop. A callback can snapshot the
+                // sink before Stop and finish grading afterward; its timestamp
+                // must still be checked against the final boundary.
+                lock.withLock {
+                    guard self.horizonSink === horizonSink,
+                          recordingStopHostSeconds.map({ capturedHost < $0 }) ?? true else { return }
+                    horizonSink.appendVideo(recordingFrame)
+                }
+            }
             recorder?.append(deliveredSampleBuffer)
         }
     }

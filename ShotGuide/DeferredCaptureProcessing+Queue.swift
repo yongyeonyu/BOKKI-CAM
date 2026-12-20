@@ -168,6 +168,63 @@ extension DeferredCaptureProcessing {
         return await runComposition(jobID: jobID, allowsGPU: allowsGPU, progress: progress)
     }
 
+    // Only a fresh, immutable, single-camera original can be read concurrently by
+    // PhotoKit and the grade. Recovery, alternate audio and geometric edits stay serial.
+    private func canOverlapGrade(_ job: DeferredCaptureJob) -> Bool {
+        guard !isBusy, priorityWaiterCount == 0, !job.priorityCompleted, !job.awaitsFinishApproval,
+              job.publishesOriginalsToPhotos, job.originalVideoURLs.count == 1,
+              job.photoIdentifiers.isEmpty, job.completedOutputs.isEmpty, job.correctedVideoURLs == nil,
+              !job.slowMotion, !job.timeLapse, !job.voiceIsolation, !job.denoise,
+              job.airPodsAudioPlan == nil, job.audioPlan == nil, job.hud == nil,
+              job.pipConfiguration == nil, job.realtimeCompositionURL == nil,
+              job.independentDualAspectConfiguration == nil, job.dualAspectPlan == nil,
+              job.regionalLUT == nil, job.lutScope == .fullFrame, !job.lutBakedLive,
+              job.softwareApertureFNumber == nil, !job.compositesLUTInPiP,
+              let cube = job.lutCube, job.metadataSnapshot?.adaptiveLookID == cube.descriptor.identifier,
+              hasRenderableLUT(in: job, item: CameraLUTItem(cube: cube)),
+              !fileManager.fileExists(atPath: stageURL(job: job, key: "video.0.lut", fileExtension: "mov").path)
+        else { return false }
+        return true
+    }
+
+    private func prepareSingleGrade(_ job: DeferredCaptureJob) async throws -> CameraLUTVideoResult? {
+        guard let cube = job.lutCube, let source = job.originalVideoURLs.first else { return nil }
+        if !compositionGPUJobs.contains(job.id), await usesSoftwareRendererForPriority() { return nil }
+        try checkPriorityResources()
+        try await admitProcessingAttempt(job)
+        defer { finishProcessingAttempt(in: job.directory) }
+        let processor = lutVideoProcessor
+        return try await Self.yieldingToCapture {
+            try await processor.process(sourceURL: source, item: CameraLUTItem(cube: cube),
+                                        intensity: job.lutIntensity, metadataSnapshot: job.metadataSnapshot)
+        }
+    }
+
+    // Keep a single GPU slot. Only the original save owns the journal until it has
+    // committed. A failed early render leaves the ordinary checkpoint path available.
+    private func saveWhileGrading(_ job: DeferredCaptureJob) async throws {
+        async let render = try? prepareSingleGrade(job)
+        do {
+            _ = try await saveOriginals(jobID: job.id)
+        } catch {
+            if let result = await render, result.derivativeURL != result.sourceURL {
+                try? fileManager.removeItem(at: result.derivativeURL)
+            }
+            throw error
+        }
+        guard let result = await render, result.derivativeURL != result.sourceURL else { return }
+        defer { try? fileManager.removeItem(at: result.derivativeURL) }
+        try Task.checkCancellation()
+        guard let latest = loadNewJob(withID: job.id), latest.photoIdentifiers[result.sourceURL.path] != nil,
+              latest.processingVideoURLs == [result.sourceURL], latest.completedOutputs.isEmpty,
+              latest.metadataSnapshot?.adaptiveLookID == result.lutIdentifier,
+              latest.lutIntensity == result.intensity else { return }
+        let key = "video.0.lut"
+        let url = stageURL(job: latest, key: key, fileExtension: "mov")
+        guard !fileManager.fileExists(atPath: url.path) else { return }
+        _ = try checkpointGeneratedStage(result.derivativeURL, key: key, expectedURL: url, job: latest)
+    }
+
     private func runComposition(jobID: UUID, allowsGPU: Bool, progress: @escaping @Sendable (Double) -> Void) async -> Bool {
         if validCompletedReadback(for: jobID) != nil { progress(1); return true }
         if loadNewJob(withID: jobID)?.awaitsFinishApproval == true { return false }
@@ -186,10 +243,12 @@ extension DeferredCaptureProcessing {
         do {
             // REC11T1004: another take's expensive composition must not delay
             // this take's durable original Photos transaction.
-            _ = try await saveOriginals(jobID: jobID)
+            let overlap = canOverlapGrade(initial)
+            if !overlap { _ = try await saveOriginals(jobID: jobID) }
             try Task.checkCancellation()
             try await acquireProcessingSlot(priority: true)
             defer { releaseProcessingSlot() }
+            if overlap { try await saveWhileGrading(initial) }
             if validCompletedReadback(for: jobID) != nil { reportCompositionProgress(jobID, 1); return true }
             guard let job = loadNewJob(withID: jobID) else { return false }
             reportCompositionProgress(jobID, 0.01)

@@ -1,3 +1,4 @@
+import CameraUI
 import AVFoundation
 import CameraMediaProcessing
 import CameraQualityRender
@@ -438,7 +439,10 @@ actor CameraPhotoLibraryImporter {
                 unresolved.append(item)
             }
         }
-        guard !unresolved.isEmpty else { return identifiers }
+        guard !unresolved.isEmpty else {
+            await BokkiCreatorStore.saved(Array(identifiers.values))
+            return identifiers
+        }
         var mutationError: Error?
         try await PHPhotoLibrary.shared().performChanges {
             for item in unresolved {
@@ -492,6 +496,7 @@ actor CameraPhotoLibraryImporter {
         while recentPhotoLibraryImportOrder.count > 256 {
             recentPhotoLibraryImports.removeValue(forKey: recentPhotoLibraryImportOrder.removeFirst())
         }
+        await BokkiCreatorStore.saved(Array(identifiers.values))
         CameraPerformanceProbe.shared.saved(Array(identifiers.values))
         return identifiers
     }
@@ -549,6 +554,7 @@ actor CameraPhotoLibraryImporter {
         originalFilename: String,
         capturedAt: Date?
     ) -> String? {
+        if LaunchArguments.creatorFilterProbe { return nil }
         let options = PHFetchOptions()
         if let capturedAt {
             options.predicate = NSPredicate(

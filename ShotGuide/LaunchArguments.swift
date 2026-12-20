@@ -118,6 +118,7 @@ enum LaunchFlag {
     case uiTestRecordingBackResolution
     case uiTestRecordingColorEffect
     case uiTestRecordingLook
+    case uiTestRecordingLookReadback
     case uiTestRecordingCreatorSingle
     case uiTestRecordingCycles
     case uiTestRecordingFPS
@@ -297,6 +298,7 @@ enum LaunchFlag {
         case .uiTestRecordingBackResolution: "-ShotGuideUITestRecordingBackResolution"
         case .uiTestRecordingColorEffect: "-ShotGuideUITestRecordingColorEffect"
         case .uiTestRecordingLook: "-ShotGuideUITestRecordingLook"
+        case .uiTestRecordingLookReadback: "-ShotGuideUITestRecordingLookReadback"
         case .uiTestRecordingCreatorSingle: "-ShotGuideUITestRecordingCreatorSingle"
         case .uiTestRecordingCycles: "-ShotGuideUITestRecordingCycles"
         case .uiTestRecordingFPS: "-ShotGuideUITestRecordingFPS"
@@ -365,6 +367,12 @@ enum LaunchFlag {
 }
 
 enum LaunchArguments {
+    /// The physical Creator check can read only assets created during this isolated run.
+    static var creatorFilterProbe: Bool {
+        current.contains("-ShotGuideUITestCreatorFilter") && has(.uiTestIsolatePendingWork)
+            && has(.uiTestNoPreferencePersistence)
+    }
+
     #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
     static let isEnabled = true
     #else

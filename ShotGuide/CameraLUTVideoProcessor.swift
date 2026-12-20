@@ -162,7 +162,8 @@ actor CameraLUTVideoProcessor {
         )
         _ = try await asset.load(.duration)
         let amount = min(max(intensity, 0), 1)
-        let renderContext = context
+        let renderContext = !self.usesSoftwareRenderer && metadataSnapshot?.adaptiveLookID == item.id
+            ? CameraGPUResources.context(.realtime) : context
         let usesSoftwareRenderer = usesSoftwareRenderer
         // Prepare the LUT cube(s) ONCE, outside the per-frame closure. Passing
         // preparedCubeData into filteredImage avoids re-fingerprinting the full
@@ -192,7 +193,29 @@ actor CameraLUTVideoProcessor {
         // LUTFACE1101: faces are looked up every 0.2 s of movie time and reused in between.
         let faceTracker = CameraFaceGuardEnabled.for(item) ? CameraFaceRegionTracker(interval: 0.2) : nil
         let sensorContext = metadataSnapshot?.sensorContext
+        let adaptive = metadataSnapshot?.adaptiveLookID == item.id && !backgroundOnly && !hasRegionalEffect
         let blurFNumber = wantsSoftwareAperture ? apertureFNumber : nil
+        let noRecipeTable = UserDefaults.standard.bool(forKey: "camera.export.noRecipeTable")
+        let grade: @Sendable (CIImage, CMTime) -> CIImage? = { input, time in
+            let faces = faceTracker == nil || CameraFaceGuardEnabled.measuredFaces.isEmpty
+                ? faceTracker?.faces(in: input, at: time.seconds) ?? []
+                : CameraFaceGuardEnabled.measuredFaces
+            return CameraLUTRenderer.filteredImage(
+                input.clampedToExtent(),
+                item: item,
+                intensity: amount,
+                colorContract: colorProfile.colorContract,
+                preparedCubeData: preparedFullCube,
+                canvas: input.extent,   // LUTFORM1101: the source is clamped
+                faces: faces,
+                faceColors: faces.isEmpty ? nil : faceTracker?.latestColors,   // LUTFACE1102
+                sensor: sensorContext,   // SENSLUT1101: the take's recorded sensor state
+                recipeTable: noRecipeTable ? .off : .required,   // LITE1103 experiment
+                // LUTSOKCHO1130: a frame is never divided on its own (the edge would move); a Live Photo's movie
+                // takes a two-table look's own table alone.
+                division: .off, adaptiveLook: adaptive, adaptiveVideo: adaptive
+            )
+        }
         // REVTOP1027: a CI-filtering composition has no iOS 26 `Configuration` form and its color
         // properties are set below, so it stays on the mutable type until the iOS 27 initializer.
         let videoComposition = try await AVMutableVideoComposition(
@@ -257,24 +280,7 @@ actor CameraLUTVideoProcessor {
                 let output = applyingSoftwareAperture(blended, backgroundMask: normalizedBackground)
                 return AVCIImageFilteringResult(resultImage: output, ciContext: renderContext)
             }
-            let faces = faceTracker == nil || CameraFaceGuardEnabled.measuredFaces.isEmpty
-                ? faceTracker?.faces(in: request.sourceImage, at: request.compositionTime.seconds) ?? []
-                : CameraFaceGuardEnabled.measuredFaces
-            guard let filtered = CameraLUTRenderer.filteredImage(
-                source,
-                item: item,
-                intensity: amount,
-                colorContract: colorProfile.colorContract,
-                preparedCubeData: preparedFullCube,
-                canvas: request.sourceImage.extent,   // LUTFORM1101: the source is clamped
-                faces: faces,
-                faceColors: faces.isEmpty ? nil : faceTracker?.latestColors,   // LUTFACE1102
-                sensor: sensorContext,   // SENSLUT1101: the take's recorded sensor state
-                recipeTable: UserDefaults.standard.bool(forKey: "camera.export.noRecipeTable") ? .off : .required,   // LITE1103 experiment
-                // LUTSOKCHO1130: a frame is never divided on its own (the edge would move); a Live Photo's movie
-                // takes a two-table look's own table alone.
-                division: .off
-            ) else {
+            guard let filtered = grade(request.sourceImage, request.compositionTime) else {
                 maskReadback.record("unavailable")
                 return AVCIImageFilteringResult(
                     resultImage: source.cropped(to: request.sourceImage.extent),
@@ -360,7 +366,7 @@ actor CameraLUTVideoProcessor {
         let outputURL = directory.appendingPathComponent(
             ["LUT", outputIdentifier, UUID().uuidString].joined(separator: "-") + ".mov"
         )
-        let lookFields: [String: String] = [
+        var lookFields: [String: String] = [
             "lutIdentifier": regionalLUT?.metadataIdentifier ?? item.id,
             "lutIntensity": String(regionalLUT?.maximumIntensity ?? amount),
             "lutScope": regionalLUT != nil
@@ -372,6 +378,11 @@ actor CameraLUTVideoProcessor {
             "backgroundLUTIntensity": String(regionalLUT?.backgroundIntensity ?? 0),
             "softwareAperture": blurFNumber.map { String(format: "f/%.1f", $0) } ?? "off"
         ]
+        if regionalLUT == nil, !backgroundOnly, hasLUTEffect, !item.isUserImported {
+            lookFields.merge(CaptureMetadataSnapshot.lookRecipeFields(
+                identifier: item.id, intensity: amount, applied: true
+            )) { _, new in new }
+        }
         // COLORREF1118: this render ran the look's colour correction over the whole frame (or only part of
         // it for regions / a background-only look): the saved reference says which.
         let outputMetadata = metadataSnapshot?.addingMediaFields(lookFields).gradedOutput(fields: lookFields)
@@ -382,7 +393,8 @@ actor CameraLUTVideoProcessor {
            !hasRegionalEffect, disparityProvider == nil {
             wroteAtSourceRate = try await CompositedVideoWriter.exportKeepingSourceQuality(
                 asset: asset, videoComposition: videoComposition, outputURL: outputURL, metadata: outputMetadata,
-                diagnostics: { CameraDiagnostics.shared.record("lut_\($0)", fields: $1) })
+                diagnostics: { CameraDiagnostics.shared.record("lut_\($0)", fields: $1) },
+                frameGrade: adaptive ? .init(context: renderContext, filter: grade) : nil)
         }
         guard !wroteAtSourceRate else {
             if maskReadback.hasUnavailable {

@@ -1,3 +1,4 @@
+import CameraUI
 import Foundation
 #if !targetEnvironment(macCatalyst)
 import LockedCameraCapture
@@ -245,6 +246,7 @@ actor LockedCaptureImporter {
               PHAsset.fetchAssets(withLocalIdentifiers: [placeholder], options: nil).firstObject != nil else {
             throw CocoaError(.fileWriteUnknown)
         }
+        await BokkiCreatorStore.saved([placeholder])
         return .saved(placeholder)
     }
 

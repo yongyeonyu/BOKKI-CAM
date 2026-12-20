@@ -33,6 +33,7 @@ struct LUTCameraPreview: UIViewRepresentable {
     let portraitLightingIntensity: Double
     let portraitMode: Bool
     let intensity: Double
+    let adaptiveLook: Bool
     let usesVideoColorProfile: Bool
     let rotationAngle: CGFloat
     let usesHorizonLevelRotation: Bool
@@ -57,6 +58,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         portraitLightingIntensity: Double = 1,
         portraitMode: Bool = false,
         intensity: Double,
+        adaptiveLook: Bool = false,
         usesVideoColorProfile: Bool = true,
         rotationAngle: CGFloat,
         usesHorizonLevelRotation: Bool = true,
@@ -78,6 +80,7 @@ struct LUTCameraPreview: UIViewRepresentable {
         self.portraitMode = portraitMode
         self.item = item
         self.intensity = intensity
+        self.adaptiveLook = adaptiveLook
         self.usesVideoColorProfile = usesVideoColorProfile
         self.rotationAngle = rotationAngle
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
@@ -109,6 +112,7 @@ struct LUTCameraPreview: UIViewRepresentable {
             portraitLightingIntensity: portraitLightingIntensity,
             portraitMode: portraitMode,
             intensity: intensity,
+            adaptiveLook: adaptiveLook,
             usesVideoColorProfile: usesVideoColorProfile,
             rotationAngle: rotationAngle,
             usesHorizonLevelRotation: usesHorizonLevelRotation,
@@ -241,6 +245,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
     private var item: CameraLUTItem?
     private var preparedCubeData: CameraPreparedLUTCube?
     private var intensity: Double = 1
+    private var adaptiveLook = false
     private var rotationAngle: CGFloat = 0
     private var usesHorizonLevelRotation = true
     private var mirrored = false
@@ -396,6 +401,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         portraitLightingIntensity: Double = 1,
         portraitMode: Bool = false,
         intensity: Double,
+        adaptiveLook: Bool = false,
         usesVideoColorProfile: Bool = true,
         rotationAngle: CGFloat = 0,
         usesHorizonLevelRotation: Bool = true,
@@ -418,7 +424,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         renderLock.lock()
         let driverChanged = self.sensorDriver !== sensorDriver
-        let itemChanged = self.item?.id != item?.id || (item != nil && preparedCubeData == nil)
+        let itemChanged = self.adaptiveLook != adaptiveLook || self.item?.id != item?.id || (item != nil && preparedCubeData == nil)
         let transformChanged = self.rotationAngle != rotationAngle
             || self.usesHorizonLevelRotation != usesHorizonLevelRotation
             || self.mirrored != mirrored
@@ -464,6 +470,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         }
         let cubeByteCount = preparedCubeData?.rgbaFloatData.count ?? 0
         self.intensity = clampedIntensity
+        self.adaptiveLook = adaptiveLook
         self.rotationAngle = rotationAngle
         self.usesHorizonLevelRotation = usesHorizonLevelRotation
         self.mirrored = mirrored
@@ -896,6 +903,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let preparedPersonCubeData = preparedPersonCubeData
         let preparedBackgroundCubeData = preparedBackgroundCubeData
         let intensity = intensity
+        let adaptiveLook = adaptiveLook
+        let adaptiveVideo = usesVideoColorProfile
         let fillsBounds = fillsBounds
         let backgroundOnly = backgroundOnly
         let softwareApertureActive = softwareApertureActive
@@ -970,7 +979,7 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         // look (or none) is drawn, since the fast path below never reaches `viewfinderSplitDivision`.
         if splitMask != nil, !(item.map { CameraLUTSplit.isSplit($0.id) } ?? false) { splitMask = nil }
         if !requiresMask, !portraitMode, regionalLUT == nil, !isHDR, !colorPlan.toneMapHDRInput,
-           let item, drawViewfinderLUT(item: item, intensity: intensity, rotationAngle: rotationAngle, mirrored: mirrored,
+           !adaptiveLook, let item, drawViewfinderLUT(item: item, intensity: intensity, rotationAngle: rotationAngle, mirrored: mirrored,
                                        fillsBounds: fillsBounds, drawable: drawable, commandBuffer: commandBuffer,
                                        inputUptime: sourceInputUptime, startedUptime: renderStartedUptime) {
             return
@@ -1038,7 +1047,8 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
                 sensor: CameraLUTSensorState.shared.current,   // SENSLUT1101: live gain and white balance
                 recipeTable: .whenReady,   // LITE1103
                 division: backgroundOnly ? .off   // LUTSOKCHO1130: the background mask divides it
-                    : viewfinderSplitDivision(for: oriented, item: item, uptime: sourceInputUptime)
+                    : viewfinderSplitDivision(for: oriented, item: item, uptime: sourceInputUptime),
+                adaptiveLook: adaptiveLook, adaptiveVideo: adaptiveVideo
             ) {
                 if backgroundOnly {
                     if let backgroundMask,

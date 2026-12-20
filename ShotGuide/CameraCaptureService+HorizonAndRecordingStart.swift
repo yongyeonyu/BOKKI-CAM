@@ -826,7 +826,8 @@ extension CameraCaptureService {
             Task { await self?.cancelPhotoCapture(id: requestID) }
         })
         if naturalPlan.isNatural {
-            try await finishNaturalPhoto(result, original: naturalOriginal.data, settings: settings)
+            try await finishNaturalPhoto(result, original: naturalOriginal.data, settings: settings,
+                                         capturedAt: lateMetadata?.capturedAt ?? result.capturedAt)
         }
         var timedMetadata = result.metadata.merging(shutterReadback) { _, value in value }
         if let fallback = naturalPlan.fallback, settings.wantsNaturalPhoto {
@@ -881,15 +882,25 @@ extension CameraCaptureService {
     private func finishNaturalPhoto(
         _ result: CaptureResult,
         original: Data?,
-        settings: ShotGuideCaptureSettings
+        settings: ShotGuideCaptureSettings,
+        capturedAt: Date
     ) async throws {
         let developed = result.metadata["naturalDeveloped"] == "true"
         let savesToPhotos = settings.saveToPhotos || bakesPhotoEffects
         var savedOriginal = false
         if let original, savesToPhotos, !developed || settings.naturalKeepsDNG {
             do {
-                savedOriginal = try await savePhotoToLibrary(
-                    original, pairedVideoURL: nil, isDeferredProxy: false, metadataSnapshot: nil)
+                // Give Photos the same capture time as the developed still without
+                // rewriting the Bayer payload or attaching a location to the DNG.
+                let receipt = try await savePhotoToLibraryWithIdentifier(
+                    original, pairedVideoURL: nil, isDeferredProxy: false,
+                    metadataSnapshot: .current(capturedAt: capturedAt, location: nil))
+                savedOriginal = receipt.saved
+                #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+                if savedOriginal, let identifier = receipt.identifier, LaunchArguments.has(.uiTestLUTShots) {
+                    CameraPerformanceProbe.shared.savedNaturalOriginal(identifier)
+                }
+                #endif
             } catch {
                 CameraDiagnostics.shared.record(error: error, event: "natural_photo_dng_save_failed")
             }
@@ -1548,15 +1559,19 @@ extension CameraCaptureService {
             let movieCarriesCaptureAudio = SingleCameraAudioPolicy.movieCarriesCaptureAudio(
                 includeAudio: requested.includeAudio, externalRouteActive: AirPodsTrackRecorder.shared.isActive)
             recordingMovieCarriesCaptureAudio = movieCarriesCaptureAudio
+            let writerSnapshot: CaptureMetadataSnapshot
+            if liveGrader != nil, let live = horizonLiveLUT {
+                writerSnapshot = metadataSnapshot.videoLook(live.item, intensity: live.intensity, applied: true)
+            } else {
+                writerSnapshot = metadataSnapshot
+            }
             let recorder = try HorizonLockRecorder(
                 outputURL: url,
                 videoMediaTimeScale: videoDataOutput.recommendedMediaTimeScaleForAssetWriter,
                 videoSettings: encodingSettings,
                 // COLORREF1118: frames graded live carry the correction in their pixels.
-                metadata: writerMetadata(
-                    (liveGrader == nil ? metadataSnapshot : metadataSnapshot.gradedOutput(
-                        lutID: horizonLiveLUT?.item.id, intensity: horizonLiveLUT?.intensity ?? 0
-                    )).quickTimeMetadataItems, codec: requested.videoCodec.avCodec), includeAudio: movieCarriesCaptureAudio,
+                metadata: writerMetadata(writerSnapshot.quickTimeMetadataItems, codec: requested.videoCodec.avCodec),
+                includeAudio: movieCarriesCaptureAudio,
                 // OISAU1014A: ordinary recording keeps the selected input's
                 // channel layout; the roll writer's legacy stereo default stays intact.
                 audioSettings: audioDataOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov)
@@ -1727,10 +1742,12 @@ extension CameraCaptureService {
             // movie's pixels carry the correction; the original companion keeps the unapplied reference.
             let gradesLive = requested.mode != .cinematic && !AirPodsTrackRecorder.shared.isActive
                 && horizonLiveLUT != nil
-            let directSnapshot = gradesLive
-                ? metadataSnapshot.gradedOutput(
-                    lutID: horizonLiveLUT?.item.id, intensity: horizonLiveLUT?.intensity ?? 0)
-                : metadataSnapshot
+            var directSnapshot = metadataSnapshot
+            var companionSnapshot = metadataSnapshot
+            if gradesLive, let live = horizonLiveLUT {
+                directSnapshot = metadataSnapshot.videoLook(live.item, intensity: live.intensity, applied: true)
+                companionSnapshot = metadataSnapshot.videoLook(live.item, intensity: live.intensity, applied: false)
+            }
             let direct = try HorizonLockRecorder(
                 outputURL: renderedURL,
                 videoMediaTimeScale: videoDataOutput.recommendedMediaTimeScaleForAssetWriter,
@@ -1758,7 +1775,7 @@ extension CameraCaptureService {
                         outputURL: originalURL,
                 videoMediaTimeScale: videoDataOutput.recommendedMediaTimeScaleForAssetWriter,
                         videoSettings: videoSettings,
-                        metadata: writerMetadata(metadataSnapshot.quickTimeMetadataItems, codec: requested.videoCodec.avCodec),
+                        metadata: writerMetadata(companionSnapshot.quickTimeMetadataItems, codec: requested.videoCodec.avCodec),
                         includeAudio: requested.includeAudio,
                         trackTransform: CGAffineTransform(
                             rotationAngle: effectiveCaptureRotationAngle() * .pi / 180

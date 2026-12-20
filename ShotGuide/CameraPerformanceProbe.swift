@@ -311,6 +311,17 @@ final class CameraPerformanceProbe: @unchecked Sendable {
         }
         lock.withLock { assetIDs.formUnion(currentRunIDs) }
     }
+    #if DEBUG || SHOTGUIDE_RECORDING_ACCEPTANCE
+    // PAIR1215: this identifier comes directly from the current DNG save transaction.
+    // PhotoKit may derive the date from Bayer EXIF instead of the app's capture snapshot.
+    func savedNaturalOriginal(_ identifier: String) {
+        guard Self.enabled else { return }
+        let missedByDate = lock.withLock { assetIDs.insert(identifier).inserted }
+        CameraDiagnostics.shared.record("natural_original_readback", fields: [
+            "missed_by_date": String(missedByDate)
+        ])
+    }
+    #endif
     var savedCount: Int { lock.withLock { assetIDs.count } }
     /// LUTSHOT1101: the saved asset identifiers so far, to export one shot's files at a time.
     var savedIdentifiers: Set<String> { lock.withLock { assetIDs } }

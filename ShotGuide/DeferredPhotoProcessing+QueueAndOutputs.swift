@@ -256,7 +256,7 @@ extension DeferredPhotoProcessing {
                     key: item.key,
                     data: data,
                     filename: filename,
-                    capturedAt: job.createdAt,
+                    capturedAt: job.creatorCapturedAt,
                     location: job.metadataSnapshot?.photoLibraryLocation,
                     pairedVideoData: pairedVideoData,
                     pairedVideoFilename: pairedFilename,

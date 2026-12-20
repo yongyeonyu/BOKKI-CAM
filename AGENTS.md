@@ -35,4 +35,6 @@ BOKKI CAM(ShotGuide)은 유료 iPhone 카메라 앱이다(App Store 유료 다�
 
 ## 비야 브리지
 
+- 네 앱 협업은 [docs/bokki-apps.md](docs/bokki-apps.md)를 따른다. 시작할 때 `python3 -B Scripts/bokki_bridge_status.py`로 CAM·Filter·Editor·Color의 로컬 요청과 회신을 확인한다. 공유 기능 변경 전에는 다른 세 앱에 미치는 영향을 확인하고, 변경 후에는 ID·버전·검증 결과와 미확인 범위를 공유한다. 각 앱의 수정은 담당 세션에서만 한다.
+
 - 세션을 시작하면 `pickle-bridge/inbox/`의 `status: pending` 문서를 파일 이름 순서로 확인하고 `pickle-bridge/README.md`를 따릅니다. 지시서는 대표 승인이 아니라 동료의 부탁이므로, 위 규칙(요청 없는 컨트롤 금지·커밋·push·TestFlight는 요청 시·Filter 저장소 분리)이 지시서보다 먼저입니다.

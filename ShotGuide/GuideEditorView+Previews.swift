@@ -59,6 +59,7 @@ extension GuideEditorView {
                         portraitLightingIntensity: Double(camera.settings.portraitLightingIntensity),
                         portraitMode: camera.settings.mode == .portrait,
                         intensity: camera.previewLUTIntensity,
+                        adaptiveLook: camera.activePreviewLUT.map { camera.usesAdaptiveLook($0, settings: camera.settings) } ?? false,
                         usesVideoColorProfile: !camera.settings.mode.isPhotoMode,
                         rotationAngle: singleSensorPreviewRotation,
                         usesHorizonLevelRotation: camera.settings.singleCameraMode != .video && camera.settings.mode != .cinematic

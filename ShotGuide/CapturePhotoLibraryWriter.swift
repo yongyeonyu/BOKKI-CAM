@@ -1,3 +1,4 @@
+import CameraUI
 // STRUCT1101 (R6): Photos writes that need no controller state live here. The controller keeps thin
 // forwarders so call sites, PHSAVE1025 ordering and the verification tests are unchanged.
 import AVFoundation
@@ -46,6 +47,7 @@ enum CapturePhotoLibraryWriter {
             confirmedIdentifiers.insert(asset.localIdentifier)
         }
         let confirmed = identifiers.filter { confirmedIdentifiers.contains($0.value) }
+        await BokkiCreatorStore.saved(artifacts.filter { $0.kind == .video }.compactMap { confirmed[$0.url.path] }, capturedAt: metadataSnapshot?.capturedAt)
         CameraPerformanceProbe.shared.saved(Array(confirmed.values))
         return confirmed
     }
@@ -132,6 +134,7 @@ enum CapturePhotoLibraryWriter {
         guard readback.count == identifiers.count else {
             throw CaptureError.saveFailed("The Photos save result for the video could not be verified.")
         }
+        await BokkiCreatorStore.saved(identifiers, capturedAt: metadataSnapshot?.capturedAt)
         CameraPerformanceProbe.shared.saved(identifiers)
         return identifiers
     }

@@ -96,7 +96,8 @@ public final class CameraQualityRenderer: @unchecked Sendable {
         faces: [CGRect] = [],
         faceColors: CameraLUTFaceColors? = nil,
         sensor: CameraLUTSensorContext? = nil,
-        division: CameraLUTDivision = .automatic   // LUTSOKCHO1130
+        division: CameraLUTDivision = .automatic,
+        adaptiveLook: Bool = false, adaptiveVideo: Bool = false
     ) throws -> CameraQualityRenderResult {
         var image = source
         var appliedFeatures: [String] = []
@@ -293,7 +294,8 @@ public final class CameraQualityRenderer: @unchecked Sendable {
                 faces: faces,   // LUTFACE1101
                 faceColors: faceColors,
                 sensor: sensor,  // SENSLUT1101
-                division: division
+                division: division,
+                adaptiveLook: adaptiveLook, capture: adaptiveLook ? (adaptiveVideo ? .video : .photo) : nil
             )
             appliedFeatures.append("shotguide_lut_\(lut.descriptor.identifier)")
         }

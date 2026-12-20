@@ -489,7 +489,7 @@ actor DualAspectVideoProcessor {
         // COLORREF1118: only the Core Image grade branch above runs the look's correction.
         let gradedInThisPass = grade != nil && !(rotationTimeline != nil && paneOrientation != nil && defaultPaneOrientation != nil)
         let outputSnapshot = gradedInThisPass
-            ? grade.flatMap { metadataSnapshot?.gradedOutput(lutID: $0.item.id, intensity: $0.intensity) }
+            ? grade.flatMap { metadataSnapshot?.videoLook($0.item, intensity: $0.intensity, applied: true) }
             : metadataSnapshot
         // SAVEHW1101 (CRITFL1005): keeps the source's rate per pixel and bit depth when it can.
         let wroteAtSourceQuality = usesSoftwareRenderer ? false : try await CompositedVideoWriter.exportKeepingSourceQuality(

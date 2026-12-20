@@ -1,4 +1,4 @@
-# 남은 작업·실기기 테스트 (2026-12-14 기준)
+# 남은 작업·실기기 테스트 (2026-12-20 기준)
 
 남은 작업, 실기기 검증, 결정 대기, 테스트 현황은 이 파일 한 곳에만 둡니다(DOCTEST1118). 끝나고 검증된 항목은 지우고 이력은 git으로 봅니다(`git log -- test.md`, 11/30 정리 전 전체 판은 `git show bab3e79:test.md`).
 
@@ -9,9 +9,11 @@
 - 줄임말: `dv`=`docs/development-validation.md`, `ver/`=`docs/verification/`. 실기기 실행은 `/tmp/bokki-device-<UDID>.lock`(mkdir) 잠금, 임시 파일은 `/Volumes/BOKKICamWork/tmp/<요청ID>/`(이미지 `/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/BOKKICamWork.sparseimage`). 저장소의 `build`는 외장 `/Volumes/외장형HDD/dev-scratch/BOKKI-Cam/build`를 가리키는 링크라 외장 디스크가 없으면 검증 결과를 읽거나 쓸 수 없습니다.
 - 기기 공통: 실행은 `xcrun devicectl device process launch`(DEVCTL1030), 결과는 `devicectl device copy from`, 긴 로그는 `-ShotGuideUITestLogTail`, 화면은 `devicectl device capture screenshot`. 코드·단위 테스트까지만 끝난 실패 경로는 실패를 일부러 만들어야 확인됩니다.
 
-## 1. 현재 상태·테스트 현황 (2026-12-14)
+## 1. 현재 상태·테스트 현황 (2026-12-20)
 
-- **main = origin/main** (`271c617` 뒤 빌드 161 기록 커밋). 12/14에 들어간 것: `STABOPT1214`(ObjC 예외 브리지·공유 `CameraGPUResources`·발열/센서 타이머 정리·`P3`/`G7-7`/`G8-4`), `KR102114`(한국 감성 10종 룩), `SCENETAGS1214`(64종 장면 태그 API + BOKKI Filter 빌드 확인), `REL104FEAT`(1.0.4 셔터 길게 누르기 연사·HDR HLG_BT2020), `W3CLEAN1214`(CaptureEngine V2 은퇴), `W2W4ARCH1214`·`W4FIN1214`(`CameraMovieWriterFactory` 통합·`session` actor 격리·`D4`·`G2-16`), `STAB231214`(`G2-27`·`G4-5`·`G5-18`·`G8-8`·3채널 `AudioChannelRemap`·풀/텍스처 캐시 정리), `STABOPT2-1214`(배경 LUT EXIF·디노이즈 오디오 오프셋·DualCapture 축소 스케일·RideHUD 리렌더 격리), `GRILLDEC1214`(Presentation 중복 제거·죽은 코드 3종 삭제·A13 시네마 1080p 상한·ProRes 폴백 안내·dualCapture 선두 검정 방지).
+- 12/19 CAMFIX1219·CAMMOTION1219 개발본: [11] 4K 자동 보정은 지원 불일치 모드 대신 표준 모드 1로 저장(기존 -11872), [11][18] 4:3 오디오 끝 간격 개선, [18] 24MP 인코딩 5712×4284 확인(초기 PhotoKit 12MP 정보는 지연 갱신). 두 기기 4K 자동/끔 각 1편의 전체 디코딩 367/367·364/364, 검은 프레임·PTS 역전 0. 회전량 정규화 화면 이동은 자동이 약 5%·7% 낮았지만 손 움직임이 달라 효과 확정 전 고정 장치 대조 필요. 근거 `build/validation/CAMFIX1219/verification.md`, `build/validation/CAMMOTION1219/verification.md`. 개발 빌드이며 배포판 검증은 아님.
+
+- **기준 커밋은 매번 `git log -1`과 `git status --short`로 확인한다.** 12/14에 들어간 것: `STABOPT1214`(ObjC 예외 브리지·공유 `CameraGPUResources`·발열/센서 타이머 정리·`P3`/`G7-7`/`G8-4`), `KR102114`(한국 감성 10종 룩), `SCENETAGS1214`(64종 장면 태그 API + BOKKI Filter 빌드 확인), `REL104FEAT`(1.0.4 셔터 길게 누르기 연사·HDR HLG_BT2020), `W3CLEAN1214`(CaptureEngine V2 은퇴), `W2W4ARCH1214`·`W4FIN1214`(`CameraMovieWriterFactory` 통합·`session` actor 격리·`D4`·`G2-16`), `STAB231214`(`G2-27`·`G4-5`·`G5-18`·`G8-8`·3채널 `AudioChannelRemap`·풀/텍스처 캐시 정리), `STABOPT2-1214`(배경 LUT EXIF·디노이즈 오디오 오프셋·DualCapture 축소 스케일·RideHUD 리렌더 격리), `GRILLDEC1214`(Presentation 중복 제거·죽은 코드 3종 삭제·A13 시네마 1080p 상한·ProRes 폴백 안내·dualCapture 선두 검정 방지).
   - **FIRSTGAP1209 `04b7c04`**(12/8 코드 리뷰 2~8번 수정): [11] 확인 끝, **[18] 확인 남음**(A0).
   - **PHG1208A01 `27f0cb8`**: PostHog 익명 사용 Events. **서버 도착·ASC 라벨·사이트 방침 남음**(A17, 4-8).
 - TestFlight 최신 **빌드 161**(`271c617`, 12/14, build id `3e8d7442-a61b-44e2-b673-76828307db27`, Delivery UUID `3e8d7442-a61b-44e2-b673-76828307db27`, `VALID`, BOKKI CAM Internal 포함, 영수증 `build/validation/TF161/verification.json`; iPad 지원·PostHog Events·12/14 안정성/한국 10종/1.0.4 코드 포함). TestFlight 161 설치·테스터 화면 노출은 [손] 미확인.
@@ -20,6 +22,8 @@
 - 판매(RELPAID1128, `ceea514`): 유료 다운로드 US$4.99, 체험·인앱 구입·구매 화면 없음. ASC 가격·175개 지역·18개 언어 문구·앱 개인정보 답변 게시(PHG1208A01 반영 전 답변).
 - 심사: 1.0.3 **빌드 156** 11/29 13:33 KST 제출(submission `240773d6-ba1e-44f4-a9a7-e0a2a5345681`, 버전 `1b13ffbd-7e29-4a09-a338-6057e63c680b`), 12/9 확인 `WAITING_FOR_REVIEW`, 승인되면 자동 출시. 1.0.4 버전은 1.0.3 심사 중이라 만들 수 없음(409). 확인 명령은 `docs/testflight-automation.md` "심사 제출".
 - TestFlight 이전 빌드 160(`ee898a8`, 12/5)은 161로 대체됨.
+- BOKKI Cam Pair는 이 저장소와 별도인 시험 앱·SDK이며 CAM 본 앱에 아직 합쳐지지 않았다. 12/19 iPad 마스터와 [11] 무음 30분 촬영에서 보정 센서 타임스탬프 기준 시작 +0.060프레임·끝 +0.249프레임(아이폰이 늦음), iPad 누락 슬롯 18·아이폰 0. 실제 화면의 공통 플래시로 노출 시점은 검증하지 않았다. 원본·측정은 `/Volumes/BOKKICamWork/validation/PAIR30FRAME19/isolated/`, SDK는 별도 `BOKKI Cam Pair/Packages/BOKKIPairKit/`.
+- 12/20 통합 변경에는 Creator, 룩·렌더, 녹화, BYOA 합성 연동 등 여러 작업이 포함된다. 각 작업의 개별 검증 근거와 현재 전체 소스의 통합 빌드를 구분한다. 12/20 CAM 전용 완료 DerivedData 정리로 외장 HDD 여유가 약 0.75GiB에서 7.6GiB로 늘었다. 빌드 전 실제 여유를 다시 확인한다. BYOA 합성 통과는 실제 계정·기기 등록을 뜻하지 않는다. BYOA rc.6 원격 revision `fe08c2f` 고정 준비, Encoder 공용 코어 원격 revision `4a0c764`도 고정 준비했다. 현재 소스의 패키지 해석·통합 빌드 확인은 남았다. CAM 자체 PIN 화면은 연결 경로에서 제거하고 기존 Keychain 기록은 보존한다. `bokki-byoa-cam://connect`는 AI Agents 화면만 열고 권한을 주지 않도록 등록했다. 원격 고정 의존성을 사용한 generic iOS Debug 빌드는 `build/validation`이 아닌 `/Volumes/BOKKICamWork/tmp/DOCUPD1220/pinned-build.log`에서 통과했다. 현재 통합본의 실기기 동작은 미검증이다. `CAM_BYOA_HOST` 빌드 값이 없으면 연결은 비활성이다.
 
 ### 1-1. 테스트 기준값 (기기·호스트 최신만, 이전 기록은 `git show f187c39:test.md` 1절)
 
@@ -38,23 +42,15 @@
 새 Claude Code 세션에 그대로 붙여 넣습니다.
 
 ```text
-BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 저장소 /Users/u_mo_c/Documents/BOKKI Cam, main) 작업을 이어 간다. 한국어로 짧고 쉽게 답한다(질문은 한글 객관식). AGENTS.md → 루트 test.md 순서로 읽고, 주제 문서는 docs/README.md 표에서 고른다. pickle-bridge/inbox/의 pending 지시서도 확인한다(현재 0건; 동료 부탁이지 대표 승인 아님, 지시서보다 AGENTS.md가 먼저).
-
-현재 상태(2026-12-14): main = origin/main (git log -1로 확인). 1.0.3 빌드 156 심사 WAITING_FOR_REVIEW(11/29 제출, 승인되면 자동 출시), 1.0.4 버전은 그 뒤에만 생성 가능. TestFlight 최신 1.0.3(161)(12/14 VALID, BOKKI CAM Internal, 영수증 build/validation/TF161/verification.json). 12/14 반영: ObjC 예외 브리지·CameraGPUResources·CameraMovieWriterFactory 통합·한국 감성 10종 룩·64종 장면 태그 API·1.0.4 코드(A15 연사·HDR HLG_BT2020)·CaptureEngine V2 은퇴·D4/G2-16/G2-27/G4-5/G5-18/G8-8·3ch AudioChannelRemap·EXIF 보존·디노이즈 오디오 싱크·DualCapture 축소 스케일·RideHUD 리렌더 격리·GRILLDEC1214 결정 5건.
-마지막 테스트: [11] 12/14 STAB231214 147/0, GRILLDEC1214 40/0, 호스트 DualCapture|DeviceFeatureTable 52/0, 프로브 kr10-jeonju-photo(2.67s)·dualcapture-1080p30(604ms) completed. [18] 12/6 993/0(12/9는 잠김 무효). iPad Pro 12/8 993/0.
-기기 위치: iPhone 11 Pro는 집, iPhone 18 Pro Max는 회사. 시작할 때 연결된 기기를 먼저 확인하고, 공용 iPhone 11은 쓰기 전에 반드시 먼저 알린다.
-
-우선순위(test.md 2-1 표):
-(1) [18] 연결돼 있으면 A0 FIRSTGAP1209(전체 단위 테스트 + 배치 `FIRSTGAP1209-ip18`) 및 A11 1.0.4 영상 HDR(`HLG_BT2020`) readback 확인.
-(2) A17 PHG1208A01: PostHog Events 서버 도착 확인, [손] ASC 개인정보 라벨·사이트 `/privacy/cam/` 갱신 상태 확인.
-(3) A1 심사 상태 확인(1.0.3 빌드 156). 거절이면 사유 그대로 보고 후 대응안 객관식 질문.
-(4) [11] 밝은 피사체 기준 `GRILLDEC1214-ip11` 영상 2건·한국 10종 4K30/스크롤 FPS·A16 전체 단위 회귀.
-(5) 남은 코드 작업(3-5/3-11: Multi Photo 썸네일·포커스 리렌더 격리, `LiveLUTMetalGrader` 비동기, `RELPKG1005` 중복 타입 통합·Swift 6 경고 집계) 또는 2-1 나머지. 5절 결정 대기는 확정 전 구현 금지.
-
-지킬 것: 커밋·push·브랜치·TestFlight·심사 변경은 요청 시에만(내 파일만 경로로 add). UIMIN1017A(요청 없는 컨트롤 금지), UI 문구 영어만, LUT 이름은 도시(중국 도시 제외). 실기기 devicectl(DEVCTL1030), 잠금 `/tmp/bokki-device-<UDID>.lock`(mkdir), 임시 파일 `/Volumes/BOKKICamWork/tmp/<ID>/`(끝나면 삭제, 공용 `dd`·`spm` 유지). `Packages/CameraLUTKit` 공개 API 변경 시 BOKKI Filter 빌드 확인(Filter 파일 수정 금지). `Scripts/testflight.env` 값·PostHog 토큰 출력 금지.
-
-끝낼 때: 확인된 항목은 test.md에서 지우고 갱신(docs-update). 보고는 결론 먼저, 실행 명령, artifact 경로, 통과/실패/건너뜀 수, 확인하지 못한 범위.
+BOKKI CAM(ShotGuide, iOS 유료 카메라 앱, 번들 com.taption.shotguide)의 main 작업을 이어 간다. 한국어로 답하고 앱 UI는 영어만 쓴다. 시작 순서: AGENTS.md → test.md → docs/README.md에서 작업 주제 문서. git status --short와 실제 연결 기기·외장 볼륨을 확인한다.
+현재 기준(2026-12-19 실기기): 최신 확인 TestFlight는 1.0.3(161) VALID이며 새 개발 변경은 배포되지 않았다. BYOA rc.6와 Encoder 코어 01.02.00을 원격 고정 revision으로 전환 중이며 앱별 PIN을 빼고 관리 앱 연결을 적용한 generic iOS Debug 빌드는 12/20 통과했지만 실기기 동작은 아직 확인 전이다. 개발 작업트리에는 Creator·BYOA·Encoder 공용 코어·적응형 도시 룩 5종·촬영 성능·오디오·사진 수정이 함께 있다. 커밋/원격 상태는 git log -1 및 git status로 새로 확인한다.
+CAMFIX1219: 11 Pro 4K 자동 보정의 -11872 실패를 표준 보정 모드로 해결, 11/18의 4:3 오디오 끝 간격 축소, 18의 인코딩 24MP 확인. 근거 build/validation/CAMFIX1219/verification.md.
+CAMMOTION1219: 11/18 각각 4K 자동/끔 MOV 한 편씩 PhotoKit 원본·센서 기록을 저장했고 367/367·364/364 프레임 디코딩, 검은 프레임과 PTS 역전 0. 회전량 정규화 화면 이동은 자동이 약 5%·7% 낮지만 손 움직임이 달라 효과 확정 전 고정 장치 시험이 필요하다. 근거 build/validation/CAMMOTION1219/verification.md.
+Pair 별도 시험 앱/SDK는 아직 CAM 본 앱 미통합이다. iPad+[11] 무음 30분 영상 파일의 보정 센서 시각 차이는 시작 0.060프레임, 끝 0.249프레임이고 iPad 누락 슬롯 18개다. 실제 노출 동기화는 공통 시각 표시 촬영으로 확인해야 한다. 근거 /Volumes/BOKKICamWork/validation/PAIR30FRAME19/isolated/measurement.txt.
+다음 우선순위: (1) BYOA rc.6 원격 고정 앱 빌드 및 CAM의 관리 앱 연결 경로 검증, Encoder 공용 코어 원격 고정 해석 및 깨끗한 작업트리 빌드 확인. (2) 현재 전체 변경 회귀 검사와 실기기 저장 경로 재검증. (3) 안정화 동일 이동 장치 시험 및 24MP LUT 직후 첫 장·Creator 실제 폴더 연동 확인. test.md 2-1 및 7절의 다른 미완료 항목은 지우지 않는다.
+공용 빌드 lockf -k /tmp/bokki-build.lock, 실기기 잠금 mkdir /tmp/bokki-device-<UDID>.lock, 외장 /Volumes/BOKKICamWork/tmp/<ID>/만 사용한다. 타 앱 저장소는 담당 세션이 수정한다. 커밋·푸시·브랜치·TestFlight는 사용자 지시 범위에서만 실행한다. 검증 결과는 명령·artifact·미확인 범위를 구분해 보고한다.
 ```
+
 
 ## 2-1. 액션 아이템 (우선순위 순, 12/14 정리)
 
@@ -69,7 +65,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 | A2 | LUTSOKCHO1130 기기 확인(뷰파인더 프레임률·발열, 역광 인물 경계, [11] 24·48 MP 저장, [18] 둘째 장 저장 실패 재확인, 영상에서 빠지는지), ENGFILTER1202 기기 측정·영상 눈 확인 | [11][18] | 4-R, 3-1 |
 | A3 | SPEED11130·REVIEW1130 남은 기기 확인, 타임랩스 호스트 테스트 부하 중 간헐 실패(3-9), 결정 1건(K3; `packedValues` 단독 유지 확정) | [11]·호스트·결정 | 3-5, 5 |
 | A4 | MIC1129 남은 확인: [18] 4K·긴 녹화, 저장본 재생·소리, 설정 전환 지연 원인 | [18][손] | 7 |
-| A5 | PHOTO48FIRST1126 24 MP 첫 장 12 MP 원인·수정, LIGHTPREV1127 남은 확인 | [18] | 4-R |
+| A5 | PHOTO48FIRST1126 실제 인코딩 24MP 확인, 초기 PhotoKit 크기 정보 지연 검사 수정 완료. 남은 것: LUT 직후 첫 장 및 LIGHTPREV1127 눈 확인 | [18] | 4-R |
 | A6 | 스토어 등록 화면(18개 언어 문구·스크린샷 6장·미리보기 영상) 사람 눈 확인. 합성 `Scripts/store_shots_cam.py`, 업로드 `Scripts/testflight/screenshots_upload.py`·`preview_upload.py`, 소스 `/Volumes/BOKKICamWork/tmp/STORESHOT1124/` | [손] | 6 |
 | A7 | 손 확인 묶음: Portrait 심도 슬라이더 빠르게 끌기, AirPods 녹음 중 일시정지·재개·정지, 인터벌 링 회전·00시 촬영·Enter 버튼, Portrait 연속 촬영 때 조절 화면 흐름 | [손][11] | 4-R |
 | A8 | Multi Camera: 늦은 시작 복구(멈춤 재현 방법 필요), Speaker·Split 프롬프터 후 레이아웃 유지, 4초 시작 제한 | [11][18] | 4-R |
@@ -229,7 +225,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 ### 4-0b. NATRAW1121 Natural 사진
 - [ ] [11][손] 메뉴로 `Natural`·`Keep DNG` 켜고 끄기, 캡슐 `HEIC N`, Live Photo를 켜면 Natural이 꺼지는지, RAW 선택 중 비활성, `Noise Reduction` 표시·선택, 0.5x를 눌렀을 때 알림 문구(`Natural uses the 1x camera`), 전환 직전 셔터 한 장이 표준으로 찍히는 틈.
 - [ ] [11][18] NATBRIGHT1121 밝기(`NaturalRAWDevelopSettings.boostAmount` 0.3, `NaturalBrightnessMatch` -2~+1 EV): 한 장면뿐이라 야외·역광·야간·인물, 원본 해상도 눈 확인, 부스트 0.3 재측정(250 이상 픽셀 비율 다시), [18], 기기 전체 단위 테스트.
-- [ ] [11] 룩·Horizon·화면비 크롭·스탬프·타이머·플래시와 Natural 조합(프로브의 룩 인자가 사진에 적용되지 않아 못 봄), 0.5x·2x 렌즈, 전면(좌우 반전), 연속 촬영 간격(현상 1.6~2.2초 직렬 처리)·발열·메모리.
+- [ ] [11] Horizon·화면비 크롭·스탬프·타이머·플래시와 Natural 조합(단일 룩은 §7 PAIR1215), 0.5x·2x 렌즈, 전면(좌우 반전), 연속 촬영 간격(현상 1.6~2.2초 직렬 처리)·발열·메모리.
 - [ ] [18] 가상(다중 렌즈) 카메라에서 `Natural is not available on this lens` 알림과 표준 폴백(`resolveDevice` virtual → 광각), 48MP에서 RAW 단독 요청(`maxPhotoDimensions`), 망원(2·4·8x)의 Bayer 유무(초광각은 11/24 Bayer 있음 확인). 현상 실패 경로(DNG만 저장·오류 표시)는 재현 수단 없음.
 
 ### 4-0c. BAYERZERO1121 자체 Bayer 현상 엔진
@@ -249,7 +245,7 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 실행: 4-0c 명령에 `-ShotGuideNaturalStack uniform3`(또는 `hdr3`). 로그 `natural_photo_configured`의 `stack_mode`·`bracket_biases`, `natural_photo_finished`의 `stack_frames`·`stack_merged`·`stack_stops`·`stack_offsets`·`stack_ms`·`stack_fallback`. 벤치: `BOKKI_BENCH=1 BOKKI_SAMPLE_DNG=<dng> swift test -c release --package-path Packages/CameraLUTKit --filter CameraLUTEngineBenchmarkTests/testStack`.
 - [ ] [11] 손에 들고 찍기(실측은 거치뿐이라 정렬 값 0): `stack_offsets`, 회전·시차에서 움직임 판정이 넓어지지 않는지. 움직이는 피사체 고스트, 역광 hdr3 하이라이트, 1장 대비 노이즈 100% 비교. 메모리 피크·`stackFrameBudget`(`stack_frames` 대 `stack_merged`). 0.5x·2x·전면, 플래시 켬(1장으로), 저조도 +1 EV 흔들림.
 - [ ] [18] 48MP에서 3장(프레임당 384 MB라 예산이 1장으로 줄일 가능성), 브래킷 지원 장수.
-- [ ] 레시피 Exif UserComment가 스탬프·LUT 굽기 재인코딩을 지나 Photos까지 남는지. 뒤에서 굽는 LUT은 레시피에 없음. 무한대 값 프레임은 정렬이 틀어져 통째로 빠짐(외부 프레임 넣을 때 주의).
+- [ ] NATLOOK1215 [11][18][손] Natural 실촬영 → Photos → Filter에서 DNG와 결과 파일의 촬영 키, 노출·스택·전체 화면 룩 ID·강도를 대조한다. 같은 키의 서로 다른 결과가 여럿이면 자동 복원 충돌을 확인한다. 합성 HEIC 스탬프·룩 및 JPEG 제외 조건은 두 기기에서 EXIF 재열기 통과(12/15). 무한대 값 프레임은 정렬이 틀어져 통째로 빠짐(외부 프레임 넣을 때 주의).
 
 ### 4-0f. CINEMAVID1122 시네마 영상 경로
 코드: 저장 `LiveCinemaFrameRenderer`·`LiveLUTFrameGrader.cinema`·영상 Light 패널 Step Printing/Shutter Angle 행, 뷰파인더 `LUTCameraPreviewView.cinemaFrame`. 프레임률 상한 `DeviceFeatures.videoEffectMaxFrameRate`(기본 30, A16 이후 60). 프로브 주의: `-ShotGuideUITestRecordingCycles 1` 필요, `-ShotGuideUITestLogTail`은 프로브를 돌리지 않음, 저장된 `camera.photo.cinema` JSON이 프리셋보다 먼저라 `-camera.photo.cinema "x"`로 무시. 기준 로그 `cinema_video_take_finished`의 `mean_ms`·`undrawn`(`build/validation/CINEMA4K1122/`, `CINEMA60FPS1122/`).
@@ -344,6 +340,20 @@ BOKKI CAM(ShotGuide, iOS 26 유료 카메라 앱, 번들 com.taption.shotguide, 
 - [ ] [손] ASC·처리방침: HUD 지도 타일 요청(타일 좌표·IP가 `tiles.openfreemap.org`)을 개인정보 답변에 반영할지 확인, 영어·한국어 스크린샷 순서·문구, 언어별 설명 번역(원어민 검수 없음). 방침(`docs/app-support-privacy.md`, 게시본 `bokkiyaw-site`)에 AirPods WAV·화면 녹화·ERRSEND1126 전송 내용(오류 코드, Support code, 직전 진단 기록, PostHog 미국)이 맞는지, 게시본에 옛 이름·심박수 문구 잔존, WAV 보존 정책·LUT 가져오기 크기 상한.
 
 ## 7. 불확실 (재현·확인 먼저)
+
+- [ ] CREATOR1215 [손] 같은 기기의 CAM·Editor·Filter·Encoder에서 BOKKI Creator 폴더를 연결한다. 플로팅 General → Projects에서 방콕 여행을 만들고 이름 변경·3일 범위·Always Ask·건너뛰기, 원본/처리본 중복 방지, 지연 저장, 재실행을 확인한다. 영상 2개와 사진을 촬영해 Editor 자동 발견·직접 열기·촬영순·사진 1초 및 제외·수동 편집 유지, Filter/Encoder 제한 접근과 누락 자산을 확인한다. 실제 사진과 ID는 공유하지 않는다.
+  - 12/15 CAM Debug 1.0.3(161) [11] 기본 폴더 생성, 기기 25/25(격리 폴더·다시 열기·파일 충돌 격리·앱 링크 조회·사진 저장 역할·대기열 초 미만 시각 및 이전 형식). unit.log에서 Filter·Encoder true, Editor false. 설치된 Editor 1.0.1(99)는 링크 미지원. 기존 편집본 보존, Creator 지원 개발판이 있는 기기에서 확인한다. 실행 명령은 docs/development-validation.md CREATOR1215 참조.
+  - CREATOR1215C [11] 격리 시험 촬영 HEIC 원본·보정본 두 참조의 동일 밀리초 및 파일 재열기, Filter URL 열기 수락(verified-and-opened). 재촬영 없이 같은 시험 파일 재전환 시 Filter 담당이 folderRequired 확인. 단일 파일 선택 및 편집은 사용자 선택 대기, 기기 그대로 유지. 별도 Creator Test/BOKKI Creator 사용. 초 단위 ISO 8601로 인한 시각 손실 보완 후 통과했다. 기존 Editor 전용 시뮬레이터에서 XCUITest로 실제 메뉴·Always Ask 선택·생성·날짜 지정·이름 변경·Editor 폴더 및 파일 선택 버튼까지 통과(빈 프로젝트). 첫 실행 때 3일 259200초와 Bangkok Trip 저장 확인. 추가 설치한 CAM과 실행기만 제거하고 Editor 유지·종료 확인. 새 기기·runtime 생성 없음. CREATOR1215C 외장 임시 폴더 삭제 후 42→44GiB 여유 확인.
+  - CREATOR1215D CAM 모델 6/6(5만 항목·중복·복원·지연 저장), iOS Debug 빌드 및 서명 통과. 카메라·디스크 제외한 Mac 단일 측정 5천 참조 등록 360→10ms. 같은 합성 v1(6,022,301바이트)을 Editor 모듈과 Filter·Encoder의 판독/선택 코드로 대조해 5만 참조→2만5천 쌍·영상 12,500개·처리본 누락 시 대체 일치. 식별자·시간·길이·중복 경계 14건 일치. 수신 앱 화면과 5만 실파일 왕복은 제외. 이 변경은 [11] 사용자 확인 대기로 설치하지 않았다.
+  - CREATOR1215E 전용 시뮬레이터의 합성 PhotoKit 3건으로 CAM 실제 모델·저장기와 메뉴 → Editor 첫 폴더 선택 및 프로젝트 표시 → 영상 3초+4초 및 2초 위치 1초 사진·제외·되돌리기 → 재실행 후 다시 선택하지 않고 같은 프로젝트 표시·폴더 해제 통과. testCreatorPrepareSharedTimeline, testCreatorSharedTimeline, testCreatorTimelineReopenAndDisconnect 각각 passed. 장치 촬영이나 실제 사용자 자료가 아닌 합성 촬영 시각이다. Editor 세션의 SHA-256 대조로 기존 프로젝트 1,431개·되돌리기 20개 변경 및 누락 0개, Bangkok E2E 1개만 추가, 저장본 3+4초 및 2초에서 1초 사진 확인. CREATOR1215E 외장 임시 폴더 정리 후 43→44GiB 여유 확인. 새 기기·runtime 생성 없이 CAM 및 실행기 제거, Editor 유지, 기존 종료 상태 확인.
+  - 담당 세션 회신 기준 CAM 합성 v1을 세 수신 앱에서 판독, 촬영순·처리본 선택·1초 오버레이 확인. Editor 엔진 319/319·시뮬레이터 9건, 29.97 B프레임 전체 60프레임 바이트 일치 및 앞 30프레임 컷 통과. Filter [11] 76건·시뮬레이터 134건+UI 1건. Encoder 1.2.2(72) [11] 합성 42건 통과, 폴더 선택기 수정 후 전체 696건 중 682 통과·14 조건부 생략·실패 0.
+- [ ] FIVE1215 [18] HLG 색공간 선택과 센서 EDR 구분 후 재연결해 1080p30·4K30 지원 포맷을 확인한다. 변경 전 [18] 및 변경 후 [11] 1080p30 HDR 요청 결과는 709/709/601 SDR이었다. HDR 성공으로 간주하지 않는다.
+  - 12/15 [11][18] Rome 0.8 HEVC 1080p30 Photos 재열기 일반 영상 94/93프레임 적용 1, Horizon 각 92프레임 동반 원본 0·처리본 1, PTS 역전 없음. 도구 20/20. `--whole-copy` 합성 29.97 B프레임 60장·AAC 2개 복사 일치, 오디오 트랙 누락 및 120ms 지연 각각 검출. Filter 합성 무변환 30패킷 일치, Chart 42/42·QR 2,508건 및 합성 MOV 12개 통과. 실기기 DJI 입력 및 앱 간 HDR 왕복은 별도다.
+- PAIR1215 1차 검증 기준 [11][18] CAM Debug 1.0.3(161) Rome 0.8 실촬영 후 PhotoKit 재열기 및 `check_bokki_pair.py handoff` 두 기기 통과. HEIC·JPEG 원본 5필드(0)·처리본 6필드(1), Natural DNG와 현상본 두 장의 촬영 키 일치·시각 차이 1초 미만, 두 현상본의 현상값 일치·처리본만 Rome 0.8. 검사기 16/16. 절차는 docs/development-validation.md PAIR1215 참조.
+  - 12/15 담당 세션 회신 기준 Filter 합성 JPEG·HEIC 2/2(전달한 원본 5필드·처리본 6필드, 원본만 복원, 재저장·재열기 Original), Natural 충돌 방지 통과. Editor macOS 82건 중 합성 Rec.709 MOV에서 무변환 0·1 유지, 재인코딩 0 제거·1 유지, 혼합 둘 다 제거. Chart 시뮬레이터 39/39, 57종 24패치 강도 8의 8비트 채널 절대 오차 평균 0.543·최대 19. 실제 Photos 앱 간 전달·HDR·D-Log M 검증은 별도.
+- [ ] CAMLOOK1215 [11][18] 메타데이터 단위 테스트 각 7/7 통과(12/15, `CameraFeatureModelsTests`의 `testNaturalRecipe*`, `testProcessedPhotoKeepsTheRendersAppliedReference`, `testLookRecipe*`, `testCaptureMetadataSnapshotCarriesTheColorReference`, `testCaptureMetadataEmbedsExifTIFFAndGPSInJPEGButDoesNotRewriteRAW`). [손] HEIC·JPEG는 PAIR1215 실촬영 파일로 Photos→Filter를 확인한다. Horizon 동반 원본과 처리본도 Photos→Filter에서 확인한다. Filter에서 원본만 복원되고 저장 후 다시 적용되지 않는지 확인한다. Dual Aspect는 실물 저장본의 적용 여부를 별도 확인한다. Natural은 4-0e 참조. RAW·Live Photo·부분 룩·프록시는 추정 복원 금지.
+- [ ] FOUR1215 Editor 회신 기준 macOS Rec.709 회전 MOV 직접 복사·재인코딩과 혼합 표식 제거 통과. CAM 비교 도구는 합성 MOV에서 QR 키 유실과 Rec.709↔HLG 태그 차이를 검출했다. [손] CAM 원본과 Filter 처리본 각각을 Editor에서 단일 컷으로 내보낸 뒤 `python3 -B Scripts/check_bokki_video.py 입력.mov 출력.mov`로 대조한다. HLG·SDR, 세로 회전, 보정 유무를 구분한다. 혼합 편집은 별도로 첫 클립 표식의 전체 복사 여부와 Filter 재가져오기를 확인한다.
+- [ ] QR1215 [손] Color가 생성한 Rome 강도 0·8·10 QR을 실제 영상에서 Filter로 읽고 저장 후 재스캔한다. 미지원 ID의 Original 유지, 보정 중복 방지와 메타데이터 유실 시 동작을 확인한다([협업 기준](docs/bokki-apps.md)).
 
 - [ ] VERIFY159 [11] `MultiCamRotationTests.testMCROTA1009…`: 전체 실행에서 아래 첫 프레임 실패 1회, 단독 5회 중 1회는 영상 길이 약 0.43초(기준 0.5초 초과, 새 증상). 12/3 단독 10회 모두 통과(`RETEST1203/rot11`), 원인 미확인. 12/3 전체 실행(`DEVCHK1203/unit11`)에서 다시 "first frames … not received"로 실패(전체 2/2 실패, 단독 15회 중 1회 실패). 앞선 테스트의 영향인지 확인.
 - [ ] [11][18] REVIEW1116·MIC1129 Multi Camera 첫 녹화의 드문 실패: `MultiCamRotationTests.testMCROTA1009ActualCaptureKeepsItsRasterIndependentOfPreview`가 카메라를 켜고 약 22 ms 뒤 시작해 1.4초 만에 정지한 첫 녹화에서 "The first frames from both multi-camera sides were not received."(11/29 `MIC1129/applied/unit11`, 11/30 SPEED11130 [11]에서도). 마이크가 정지 전까지 안 온 것으로 추정(도착 시각 로그 없음).

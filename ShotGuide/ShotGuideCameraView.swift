@@ -404,6 +404,12 @@ struct GuideEditorView: View, RideHUDLayoutExportProviding {
                 }
             }
             .overlay { settingsPanelOverlay }
+            .onAppear {
+                if CameraBYOANavigation.pending { controlsExpanded = true }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: CameraBYOANavigation.notification)) { _ in
+                controlsExpanded = true
+            }
             // CALIB1101: the card sits under the top bar so the shutter and modes stay free and
             // the middle of the preview stays visible for aiming at the Checker.
             .overlay(alignment: .top) {
