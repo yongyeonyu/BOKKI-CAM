@@ -23,7 +23,8 @@
 - 심사: 1.0.3 **빌드 156** 11/29 13:33 KST 제출(submission `240773d6-ba1e-44f4-a9a7-e0a2a5345681`, 버전 `1b13ffbd-7e29-4a09-a338-6057e63c680b`), 12/9 확인 `WAITING_FOR_REVIEW`, 승인되면 자동 출시. 1.0.4 버전은 1.0.3 심사 중이라 만들 수 없음(409). 확인 명령은 `docs/testflight-automation.md` "심사 제출".
 - TestFlight 이전 빌드 160(`ee898a8`, 12/5)은 161로 대체됨.
 - BOKKI Cam Pair는 이 저장소와 별도인 시험 앱·SDK이며 CAM 본 앱에 아직 합쳐지지 않았다. 12/19 iPad 마스터와 [11] 무음 30분 촬영에서 보정 센서 타임스탬프 기준 시작 +0.060프레임·끝 +0.249프레임(아이폰이 늦음), iPad 누락 슬롯 18·아이폰 0. 실제 화면의 공통 플래시로 노출 시점은 검증하지 않았다. 원본·측정은 `/Volumes/BOKKICamWork/validation/PAIR30FRAME19/isolated/`, SDK는 별도 `BOKKI Cam Pair/Packages/BOKKIPairKit/`.
-- 12/20 통합 변경에는 Creator, 룩·렌더, 녹화, BYOA 합성 연동 등 여러 작업이 포함된다. 각 작업의 개별 검증 근거와 현재 전체 소스의 통합 빌드를 구분한다. 12/20 CAM 전용 완료 DerivedData 정리로 외장 HDD 여유가 약 0.75GiB에서 7.6GiB로 늘었다. 빌드 전 실제 여유를 다시 확인한다. BYOA 합성 통과는 실제 계정·기기 등록을 뜻하지 않는다. BYOA rc.6 원격 revision `fe08c2f` 고정 준비, Encoder 공용 코어 원격 revision `4a0c764`도 고정 준비했다. 현재 소스의 패키지 해석·통합 빌드 확인은 남았다. CAM 자체 PIN 화면은 연결 경로에서 제거하고 기존 Keychain 기록은 보존한다. `bokki-byoa-cam://connect`는 AI Agents 화면만 열고 권한을 주지 않도록 등록했다. 원격 고정 의존성을 사용한 generic iOS Debug 빌드는 `build/validation`이 아닌 `/Volumes/BOKKICamWork/tmp/DOCUPD1220/pinned-build.log`에서 통과했다. 현재 통합본의 실기기 동작은 미검증이다. `CAM_BYOA_HOST` 빌드 값이 없으면 연결은 비활성이다.
+- 12/20 통합 변경에는 Creator, 룩·렌더, 녹화, BYOA 합성 연동 등 여러 작업이 포함된다. 각 작업의 개별 검증 근거와 현재 전체 소스의 통합 빌드를 구분한다. 12/20 CAM 전용 완료 DerivedData 정리로 외장 HDD 여유가 약 0.75GiB에서 7.6GiB로 늘었다. 빌드 전 실제 여유를 다시 확인한다. BYOA 합성 통과는 실제 계정·기기 등록을 뜻하지 않는다. BYOA rc.6 원격 revision `fe08c2f`와 Encoder 공용 코어 revision `4a0c764`를 고정했고 `Package.resolved`에서 두 revision을 확인했다. CAM 자체 PIN 화면은 연결 경로에서 제거하고 기존 Keychain 기록은 보존한다. `bokki-byoa-cam://connect`는 AI Agents 화면만 열고 권한을 주지 않도록 등록했다. 원격 고정 의존성을 사용한 generic iOS Debug 빌드는 `build/validation`이 아닌 `/Volumes/BOKKICamWork/tmp/DOCUPD1220/pinned-build.log`에서 통과했다. 현재 통합본의 실기기 동작은 미검증이다. `CAM_BYOA_HOST` 빌드 값이 없으면 연결은 비활성이다.
+- 12/20 호스트 회귀: CameraLUTKit `swift test` XCTest 3/0·Swift Testing 7/0, CameraQualityKit 173건(8건 건너뜀·실패 0)으로 최종 통과(`DOCUPD1220/lut-test.log`, `quality-final.log`). CameraQualityKit 첫 전체 실행은 `CameraColorReferenceBridgeTests.testReferenceAndProfileApplyMatchTheOriginalConversion`의 정확한 부동소수점 픽셀 비교 1건이 실패했고, 단독 재실행과 전체 재실행에서 통과했다. 간헐성 원인은 미확인이다.
 
 ### 1-1. 테스트 기준값 (기기·호스트 최신만, 이전 기록은 `git show f187c39:test.md` 1절)
 
@@ -43,11 +44,11 @@
 
 ```text
 BOKKI CAM(ShotGuide, iOS 유료 카메라 앱, 번들 com.taption.shotguide)의 main 작업을 이어 간다. 한국어로 답하고 앱 UI는 영어만 쓴다. 시작 순서: AGENTS.md → test.md → docs/README.md에서 작업 주제 문서. git status --short와 실제 연결 기기·외장 볼륨을 확인한다.
-현재 기준(2026-12-19 실기기): 최신 확인 TestFlight는 1.0.3(161) VALID이며 새 개발 변경은 배포되지 않았다. BYOA rc.6와 Encoder 코어 01.02.00을 원격 고정 revision으로 전환 중이며 앱별 PIN을 빼고 관리 앱 연결을 적용한 generic iOS Debug 빌드는 12/20 통과했지만 실기기 동작은 아직 확인 전이다. 개발 작업트리에는 Creator·BYOA·Encoder 공용 코어·적응형 도시 룩 5종·촬영 성능·오디오·사진 수정이 함께 있다. 커밋/원격 상태는 git log -1 및 git status로 새로 확인한다.
+현재 기준(2026-12-19 실기기): 최신 확인 TestFlight는 1.0.3(161) VALID이며 새 개발 변경은 배포되지 않았다. BYOA rc.6와 Encoder 코어 01.02.00을 원격 revision으로 고정했고 generic iOS Debug 빌드는 12/20 통과했다. 앱별 PIN 화면을 빼고 관리 앱 연결을 적용한 실기기 동작은 아직 확인 전이다. main에는 Creator·BYOA·Encoder 공용 코어·적응형 도시 룩 5종·촬영 성능·오디오·사진 수정이 함께 있다. 커밋/원격 상태는 git log -1 및 git status로 새로 확인한다.
 CAMFIX1219: 11 Pro 4K 자동 보정의 -11872 실패를 표준 보정 모드로 해결, 11/18의 4:3 오디오 끝 간격 축소, 18의 인코딩 24MP 확인. 근거 build/validation/CAMFIX1219/verification.md.
 CAMMOTION1219: 11/18 각각 4K 자동/끔 MOV 한 편씩 PhotoKit 원본·센서 기록을 저장했고 367/367·364/364 프레임 디코딩, 검은 프레임과 PTS 역전 0. 회전량 정규화 화면 이동은 자동이 약 5%·7% 낮지만 손 움직임이 달라 효과 확정 전 고정 장치 시험이 필요하다. 근거 build/validation/CAMMOTION1219/verification.md.
 Pair 별도 시험 앱/SDK는 아직 CAM 본 앱 미통합이다. iPad+[11] 무음 30분 영상 파일의 보정 센서 시각 차이는 시작 0.060프레임, 끝 0.249프레임이고 iPad 누락 슬롯 18개다. 실제 노출 동기화는 공통 시각 표시 촬영으로 확인해야 한다. 근거 /Volumes/BOKKICamWork/validation/PAIR30FRAME19/isolated/measurement.txt.
-다음 우선순위: (1) BYOA rc.6 원격 고정 앱 빌드 및 CAM의 관리 앱 연결 경로 검증, Encoder 공용 코어 원격 고정 해석 및 깨끗한 작업트리 빌드 확인. (2) 현재 전체 변경 회귀 검사와 실기기 저장 경로 재검증. (3) 안정화 동일 이동 장치 시험 및 24MP LUT 직후 첫 장·Creator 실제 폴더 연동 확인. test.md 2-1 및 7절의 다른 미완료 항목은 지우지 않는다.
+다음 우선순위: (1) BYOA 관리 앱 연결의 실기기 승인·결과 확인과 Encoder 공용 코어 실제 앱 경로 확인. (2) 현재 전체 변경 회귀 검사와 실기기 저장 경로 재검증. (3) 안정화 동일 이동 장치 시험 및 24MP LUT 직후 첫 장·Creator 실제 폴더 연동 확인. test.md 2-1 및 7절의 다른 미완료 항목은 지우지 않는다.
 공용 빌드 lockf -k /tmp/bokki-build.lock, 실기기 잠금 mkdir /tmp/bokki-device-<UDID>.lock, 외장 /Volumes/BOKKICamWork/tmp/<ID>/만 사용한다. 타 앱 저장소는 담당 세션이 수정한다. 커밋·푸시·브랜치·TestFlight는 사용자 지시 범위에서만 실행한다. 검증 결과는 명령·artifact·미확인 범위를 구분해 보고한다.
 ```
 
