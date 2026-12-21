@@ -377,6 +377,7 @@ run xcodebuild archive \
     -project "$TF_PROJECT" \
     -scheme "$TF_SCHEME" \
     -configuration Release \
+    -jobs 1 \
     -destination 'generic/platform=iOS' \
     -archivePath "$ARCHIVE_PATH" \
     -derivedDataPath "$DERIVED_DATA" \
