@@ -302,10 +302,24 @@ def cmd_groups(args: argparse.Namespace) -> int:
 
 
 def app_builds(app_id: str) -> list[dict]:
-    status, payload = api("GET", f"/v1/apps/{app_id}/builds?limit=200")
-    if status != 200:
-        fail(f"GET /v1/apps/{app_id}/builds failed ({status}): {describe_error(payload)}")
-    return payload.get("data", [])
+    path = f"/v1/apps/{app_id}/builds?limit=200"
+    builds: list[dict] = []
+    while path:
+        status, payload = api("GET", path)
+        if status != 200:
+            fail(f"GET {path} failed ({status}): {describe_error(payload)}")
+        builds.extend(payload.get("data", []))
+        path = next_page_path(payload)
+    return builds
+
+
+def next_page_path(payload: dict) -> str | None:
+    next_url = payload.get("links", {}).get("next")
+    if not next_url:
+        return None
+    if not next_url.startswith(API_ROOT + "/v1/"):
+        fail("unexpected App Store Connect pagination URL")
+    return next_url[len(API_ROOT):]
 
 
 def cmd_builds(args: argparse.Namespace) -> int:
@@ -361,7 +375,13 @@ def poll_builds(app_id: str, deadline: float) -> list[dict]:
         try:
             status, payload = api("GET", f"/v1/apps/{app_id}/builds?limit=200")
             if status == 200:
-                return payload.get("data", [])
+                builds = payload.get("data", [])
+                path = next_page_path(payload)
+                while path:
+                    payload = get_with_retry(path, deadline, "builds next page")
+                    builds.extend(payload.get("data", []))
+                    path = next_page_path(payload)
+                return builds
             if not is_transient_status(status):
                 fail(f"GET /v1/apps/{app_id}/builds failed ({status}): {describe_error(payload)}")
             problem = f"HTTP {status}"
