@@ -250,6 +250,7 @@ fi
 
 # 7. build number
 PBXPROJ="$REPO_ROOT/$TF_PROJECT/project.pbxproj"
+python3 "$SCRIPT_DIR/testflight/check_byoa.py" "$PBXPROJ" || failc "BYOA Release configuration"
 CURRENT_BUILD="$(grep -o 'CURRENT_PROJECT_VERSION = [0-9]*' "$PBXPROJ" | head -1 | grep -o '[0-9]*$' || true)"
 BUILD_COUNT="$(grep -c "CURRENT_PROJECT_VERSION = $CURRENT_BUILD" "$PBXPROJ" || true)"
 if [ -n "$CURRENT_BUILD" ] && [ "$BUILD_COUNT" -gt 0 ]; then
@@ -391,6 +392,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
     fi
     archived_bundle="$(plutil -extract ApplicationProperties.CFBundleIdentifier raw "$ARCHIVE_PATH/Info.plist" 2>/dev/null || echo '?')"
     archived_version="$(plutil -extract ApplicationProperties.CFBundleShortVersionString raw "$ARCHIVE_PATH/Info.plist" 2>/dev/null || echo '?')"
+    python3 "$SCRIPT_DIR/testflight/check_byoa.py" "$ARCHIVE_PATH"
     archived_build="$(plutil -extract ApplicationProperties.CFBundleVersion raw "$ARCHIVE_PATH/Info.plist" 2>/dev/null || echo '?')"
     echo "  archive bundle=$archived_bundle version=$archived_version build=$archived_build"
     if [ "$archived_bundle" != "$TF_BUNDLE_ID" ]; then
@@ -488,6 +490,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
         echo "no .ipa produced — stopping" >&2
         exit 1
     fi
+    python3 "$SCRIPT_DIR/testflight/check_byoa.py" "$IPA_PATH"
     echo "  ipa: $IPA_PATH ($(du -h "$IPA_PATH" | cut -f1))"
 fi
 echo

@@ -2,6 +2,10 @@
 
 "테스트플라이트 연결해서 빌드업해" 한 마디로 빌드 번호 증가 → Release archive → IPA export → 업로드 → App Store Connect(ASC) 처리 대기 → `BOKKI CAM Internal` 그룹 추가·노출 확인까지 수행한다. `TFINT82901`(완료 빌드는 항상 `BOKKI CAM Internal`에 추가하고 readback)을 실행하는 절차다. 요청 문구 → 절차 트리거는 프로젝트 스킬 `testflight-buildup`(`.claude/skills/`). 커밋·TestFlight는 사용자가 요청할 때만 한다.
 
+## BYOA 운영 주소 검사
+
+`--check`는 ShotGuide Release의 `CAM_BYOA_HOST`와 원본 Info.plist의 변수 연결을 확인한다. archive 직후와 업로드 직전에는 주 앱의 `CameraBYOAHost`가 승인된 호스트와 정확히 일치해야 한다. 주소 변경 시 Xcode 프로젝트와 `Scripts/testflight/check_byoa.py`의 허용값을 함께 검토한다.
+
 ## 구성 파일
 
 | 파일 | 역할 |

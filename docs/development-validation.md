@@ -282,5 +282,5 @@ Scripts/run_host_tests.sh
 ## BYOA 관리 앱 연결 확인 (BYOA-RC6)
 
 - Xcode 프로젝트의 BOKKI BYOA와 bokki-encoder-kit은 원격 커밋으로 고정한다. `Package.resolved`의 실제 revision과 프로젝트 참조를 대조하고, 외장 `-derivedDataPath`·`-clonedSourcePackagesDirPath`, 공용 `lockf -k /tmp/bokki-build.lock`, `-jobs 1`로 앱을 빌드한다.
-- `CAM_BYOA_HOST`가 없는 빌드는 연결을 비활성으로 보여야 한다. 호스트가 설정된 실기기에서는 AI Agents → Connect this app → 사용자 직접 승인 → 관리 앱 등록 상태 → 격자 후보 미리보기 → CAM 안에서 최종 Apply Grid 순으로 확인한다. 설치·서명·화면 열기만으로 실계정 인증이나 격자 적용을 통과 처리하지 않는다. PIN과 Face ID는 BOKKI BYOA 관리 앱에서만 입력한다.
+- ShotGuide Debug·Release는 공용 운영 호스트를 사용한다. 의도적으로 `CAM_BYOA_HOST`를 비운 개발본은 연결을 비활성으로 표시한다. TestFlight에서는 누락을 허용하지 않는다. 호스트가 설정된 실기기에서는 AI Agents → Connect this app → 사용자 직접 승인 → 관리 앱 등록 상태 → 격자 후보 미리보기 → CAM 안에서 최종 Apply Grid 순으로 확인한다. 설치·서명·화면 열기만으로 실계정 인증이나 격자 적용을 통과 처리하지 않는다. PIN과 Face ID는 BOKKI BYOA 관리 앱에서만 입력한다.
 - `bokki-byoa-cam://connect`는 CAM의 기존 AI Agents 설정 화면만 열며 티켓 발급·권한 승인·격자 적용을 자동 수행하면 실패다. 다른 호스트·경로·쿼리·프래그먼트 URL은 무시한다. 기존 기기 Keychain 기록은 검사 중 삭제하지 않는다.

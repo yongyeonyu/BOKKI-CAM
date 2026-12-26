@@ -23,12 +23,13 @@ struct CameraAgentAccount: Sendable {
     let issueTicket: @Sendable () async throws -> String
 
     func connect() async throws -> BYOAHub {
-        if let saved = try HubKeychain.load(host, account: id),
+        if let saved = try await HubKeychain.loadValidated(host, account: id),
            saved.session.expires > Int(Date().timeIntervalSince1970) {
             do { _ = try await saved.discovery(); return saved }
             catch BYOAHub.Failure.server(401) { try HubKeychain.forget(host, account: id) }
             catch BYOAHub.Failure.expired { try HubKeychain.forget(host, account: id) }
         }
+        try Task.checkCancellation()
         let hub = try await BYOAHub.connect(to: host, ticket: issueTicket())
         do {
             try Task.checkCancellation()
