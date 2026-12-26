@@ -1,3 +1,4 @@
+import enum CameraCore.CameraPixelBufferPoolFactory
 @preconcurrency import AVFoundation
 import AudioToolbox
 import AVFoundation
@@ -724,13 +725,11 @@ final class LUTCameraPreviewView: UIView, MTKViewDelegate {
         let width = CVPixelBufferGetWidth(source), height = CVPixelBufferGetHeight(source)
         let format = CVPixelBufferGetPixelFormatType(source)
         let signature = "\(width)x\(height):\(format)"
-        if cinemaPoolSignature != signature {
-            var created: CVPixelBufferPool?
-            CVPixelBufferPoolCreate(kCFAllocatorDefault, [kCVPixelBufferPoolMinimumBufferCountKey as String: 3] as CFDictionary,
-                [kCVPixelBufferPixelFormatTypeKey as String: format, kCVPixelBufferWidthKey as String: width,
-                 kCVPixelBufferHeightKey as String: height, kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary,
-                &created)
-            cinemaPool = created
+        if cinemaPool == nil || cinemaPoolSignature != signature {
+            cinemaPool = CameraPixelBufferPoolFactory.makePool(
+                width: width, height: height, pixelFormat: format,
+                minimumBufferCount: 3, metalCompatible: false
+            ).pool
             cinemaPoolSignature = signature
         }
         var destination: CVPixelBuffer?

@@ -89,15 +89,7 @@ struct DeferredPhotoLibraryWriter {
     }
 
     func savePhoto(_ item: PhotoSaveItem) async throws -> String {
-        if let existing = existingPhotoIdentifier(
-            filename: item.filename,
-            capturedAt: item.capturedAt,
-            pairedFilename: item.pairedVideoFilename
-        ), validPhotoIdentifier(
-            existing,
-            filename: item.filename,
-            pairedFilename: item.pairedVideoFilename
-        ) {
+        if let existing = verifiedExistingIdentifier(for: item) {
             await Self.registerProjectPhoto(existing, key: item.key, capturedAt: item.capturedAt)
             return existing
         }
@@ -163,12 +155,15 @@ struct DeferredPhotoLibraryWriter {
             }
             if attempt < Self.readbackRetryAttempts { try await Task.sleep(for: readbackRetryDelay) }
         }
-        if let found = existingPhotoIdentifier(
+        return verifiedExistingIdentifier(for: item)
+    }
+
+    private func verifiedExistingIdentifier(for item: PhotoSaveItem) -> String? {
+        guard let found = existingPhotoIdentifier(
             filename: item.filename, capturedAt: item.capturedAt, pairedFilename: item.pairedVideoFilename
-        ), validPhotoIdentifier(found, filename: item.filename, pairedFilename: item.pairedVideoFilename) {
-            return found
-        }
-        return nil
+        ), validPhotoIdentifier(found, filename: item.filename, pairedFilename: item.pairedVideoFilename)
+        else { return nil }
+        return found
     }
 
     func savePhoto(

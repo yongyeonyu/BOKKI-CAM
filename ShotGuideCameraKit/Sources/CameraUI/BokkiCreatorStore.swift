@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import Darwin
 import Observation
 @preconcurrency import Photos
 import UIKit
@@ -43,13 +44,50 @@ actor CreatorDisk {
         return folder
     }
 
+    private static let manifestByteLimit = 16 * 1024 * 1024
+
+    private static func shouldWrite(_ project: CreatorManifest, to file: URL) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: file.path) else { return true }
+        let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true,
+              let size = info.fileSize, size <= manifestByteLimit,
+              let prior = try? JSONDecoder().decode(CreatorManifest.self, from: Data(contentsOf: file)),
+              prior.id == project.id, prior.version == 1,
+              prior.updatedAt < project.updatedAt || prior == project
+        else { throw CocoaError(.fileWriteFileExists) }
+        return prior != project
+    }
+
+    // Stage a complete snapshot before replacing the private library. If promotion fails,
+    // the next launch must resume from that snapshot, not the older project list.
+    private static func pendingState(in storage: URL) -> URL {
+        storage.appendingPathComponent("Library.pending.json")
+    }
+
+    static func restore(from storage: URL) throws -> CreatorLibrary {
+        let pending = pendingState(in: storage)
+        let source = FileManager.default.fileExists(atPath: pending.path)
+            ? pending : storage.appendingPathComponent("Library.json")
+        guard FileManager.default.fileExists(atPath: source.path) else { return CreatorLibrary() }
+        return try JSONDecoder().decode(CreatorLibrary.self, from: Data(contentsOf: source))
+    }
+
+    private func commitLibrary(_ data: Data) throws {
+        let pending = Self.pendingState(in: storage)
+        let destination = storage.appendingPathComponent("Library.json")
+        try data.write(to: pending, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        guard rename(pending.path, destination.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
     @discardableResult
     func save(_ library: CreatorLibrary, bookmark: Data?, generation: Int, recheck: UUID? = nil) throws -> Set<UUID> {
         guard generation > revision else { return [] }
         revision = generation
         let encoder = JSONEncoder()
         try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
-        try encoder.encode(library).write(to: storage.appendingPathComponent("Library.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try commitLibrary(encoder.encode(library))
         if bookmark != lastBookmark { published.removeAll(); lastBookmark = bookmark }
         var parent: URL?
         var scoped = false
@@ -69,19 +107,11 @@ actor CreatorDisk {
         for project in library.projects where published[project.id] != project.updatedAt {
             do {
                 let data = try encoder.encode(project)
-                guard project.assets.count <= 50_000, data.count <= 16 * 1024 * 1024 else { throw CocoaError(.fileWriteOutOfSpace) }
+                guard project.assets.count <= 50_000, data.count <= Self.manifestByteLimit else { throw CocoaError(.fileWriteOutOfSpace) }
                 let file = folder.appendingPathComponent(project.filename)
-                var needsWrite = true
-                if FileManager.default.fileExists(atPath: file.path) {
-                    let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-                    guard info.isRegularFile == true, info.isSymbolicLink != true,
-                          let size = info.fileSize, size <= 16 * 1024 * 1024,
-                          let prior = try? JSONDecoder().decode(CreatorManifest.self, from: Data(contentsOf: file)),
-                          prior.id == project.id, prior.version == 1, prior.updatedAt < project.updatedAt || prior == project
-                    else { throw CocoaError(.fileWriteFileExists) }
-                    needsWrite = prior != project
+                if try Self.shouldWrite(project, to: file) {
+                    try data.write(to: file, options: .atomic)
                 }
-                if needsWrite { try data.write(to: file, options: .atomic) }
                 if parent != nil {
                     let copy = storage.appendingPathComponent(project.filename)
                     if (try? Data(contentsOf: copy)) != data { try data.write(to: copy, options: .atomic) }
@@ -124,12 +154,10 @@ public final class BokkiCreatorStore {
             return
         }
         connected = UserDefaults.standard.data(forKey: Self.bookmarkKey) != nil
-        if FileManager.default.fileExists(atPath: CreatorDisk.state.path) {
-            do { library = try JSONDecoder().decode(CreatorLibrary.self, from: Data(contentsOf: CreatorDisk.state)) }
-            catch {
-                canEdit = false
-                message = "The project library could not be read. Your files have been kept."
-            }
+        do { library = try CreatorDisk.restore(from: CreatorDisk.root) }
+        catch {
+            canEdit = false
+            message = "The project library could not be read. Your files have been kept."
         }
     }
 

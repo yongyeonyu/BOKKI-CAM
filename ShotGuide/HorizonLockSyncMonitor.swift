@@ -1,3 +1,4 @@
+import enum CameraCore.CameraPixelBufferPoolFactory
 import Accelerate
 import CoreVideo
 import Foundation
@@ -273,16 +274,10 @@ final class HorizonLockSyncMonitor: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if pool == nil || poolSize != (width, height) {
-            let attributes: [CFString: Any] = [
-                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_OneComponent8,
-                kCVPixelBufferWidthKey: width,
-                kCVPixelBufferHeightKey: height,
-                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
-            ]
-            var created: CVPixelBufferPool?
-            CVPixelBufferPoolCreate(nil, [kCVPixelBufferPoolMinimumBufferCountKey: 4] as CFDictionary,
-                                    attributes as CFDictionary, &created)
-            pool = created
+            pool = CameraPixelBufferPoolFactory.makePool(
+                width: width, height: height, pixelFormat: kCVPixelFormatType_OneComponent8,
+                minimumBufferCount: 4, metalCompatible: false
+            ).pool
             poolSize = (width, height)
         }
         guard let pool else { return nil }

@@ -452,20 +452,10 @@ public final class TimeLapseRecordingCoordinator: @unchecked Sendable {
     private func createPixelBufferPool(for sampleBuffer: CMSampleBuffer) {
         guard pixelBufferPool == nil,
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        let attributes: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: CVPixelBufferGetPixelFormatType(pixelBuffer),
-            kCVPixelBufferWidthKey as String: CVPixelBufferGetWidth(pixelBuffer),
-            kCVPixelBufferHeightKey as String: CVPixelBufferGetHeight(pixelBuffer),
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-        ]
-        var pool: CVPixelBufferPool?
-        let status = CVPixelBufferPoolCreate(
-            kCFAllocatorDefault,
-            [
-                kCVPixelBufferPoolMinimumBufferCountKey as String: 2
-            ] as CFDictionary,
-            attributes as CFDictionary,
-            &pool
+        let (pool, status) = CameraPixelBufferPoolFactory.makePool(
+            width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer),
+            pixelFormat: CVPixelBufferGetPixelFormatType(pixelBuffer),
+            minimumBufferCount: 2, metalCompatible: false
         )
         if status == kCVReturnSuccess { pixelBufferPool = pool }
     }

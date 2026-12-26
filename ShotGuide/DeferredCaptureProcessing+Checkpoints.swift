@@ -214,10 +214,7 @@ extension DeferredCaptureProcessing {
             await registerVideoOutputs(updates)
             return updates
         }
-        let status = await requestPhotoLibraryAuthorizationIfNeeded()
-        guard status == .authorized || status == .limited else {
-            throw ProcessingError.photoLibraryPermissionRequired
-        }
+        try await ensurePhotoLibraryAccess()
 
         var placeholders: [String: String] = [:]
         var transactionError: Error?

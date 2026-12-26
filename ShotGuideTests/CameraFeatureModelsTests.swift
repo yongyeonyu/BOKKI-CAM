@@ -157,6 +157,40 @@ final class CameraFeatureModelsTests: XCTestCase {
         }
     }
 
+    func testCreatorRecoversInterruptedLibraryReplacement() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = root.appendingPathComponent("Private")
+        let state = storage.appendingPathComponent("Library.json")
+        let disk = CreatorDisk(storage: storage, localParent: root)
+        var library = CreatorLibrary()
+        let project = try XCTUnwrap(library.create("Trip"))
+        library.configure(.selected, project: project)
+        try await disk.save(library, bookmark: nil, generation: 1)
+        let prior = try Data(contentsOf: state)
+        try FileManager.default.removeItem(at: state)
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: false)
+        let asset = CreatorAsset(localIdentifier: "sample/L0/003", kind: .photo,
+            capturedAt: Date().timeIntervalSince1970 + 1, duration: 0, role: .primary)
+        XCTAssertTrue(library.receive(asset))
+        do {
+            try await disk.save(library, bookmark: nil, generation: 3)
+            XCTFail("Expected a blocked library replacement")
+        } catch let error as POSIXError {
+            XCTAssertTrue([.EISDIR, .ENOTDIR, .EEXIST].contains(error.code))
+        }
+        try FileManager.default.removeItem(at: state)
+        try prior.write(to: state)
+        try await disk.save(JSONDecoder().decode(CreatorLibrary.self, from: prior), bookmark: nil, generation: 2)
+        var recovered = try CreatorDisk.restore(from: storage)
+        XCTAssertFalse(recovered.receive(asset))
+        let reopened = CreatorDisk(storage: storage, localParent: root)
+        let failures = try await reopened.save(recovered, bookmark: nil, generation: 1)
+        XCTAssertTrue(failures.isEmpty)
+        XCTAssertEqual(try CreatorDisk.restore(from: storage).projects.first?.assets, [asset])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storage.appendingPathComponent("Library.pending.json").path))
+    }
+
     func testCreatorConflictDoesNotBlockOtherProjects() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

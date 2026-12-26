@@ -71,22 +71,23 @@ import UIKit
 // REFCTRL1112: methods of CameraCaptureController, moved out of CameraCaptureController.swift unchanged.
 
 extension CameraCaptureController {
-    func stopCaptureSession(backgroundTaskGeneration: UInt64?) {
-        endDeviceOrientationNotifications()
-        CoreMotionHorizonLockSource.cancelPrefetch()
-        invalidateHorizonLockPreflight()
+    func finishRecordingForShutdown(deferPhotoLibrarySave: Bool) {
         if isRecording || recordingFinalizeTask != nil {
             beginRecordingFinalizationBackgroundTask()
         }
         if isRecording, recordingFinalizeTask == nil {
-            stopRecording()
+            stopRecording(deferPhotoLibrarySave: deferPhotoLibrarySave)
         }
+    }
+
+    func cancelPendingRecordingStart() -> Task<Void, Never>? {
         let pendingRecordingStart = recordingStartTask
         recordingStartTask?.cancel()
         recordingStartTask = nil
-        let pendingRecordingFinalization = recordingFinalizeTask
-        isLifecycleActive = false
-        updateLocationService(active: false)
+        return pendingRecordingStart
+    }
+
+    func invalidateSessionGeneration() {
         isGraphRecoveryInProgress = false
         // The cancelled startup no longer owns this generation, so its defer cannot release busy.
         if isModeTransitioning { isBusy = false }
@@ -94,14 +95,30 @@ extension CameraCaptureController {
         hasActiveCaptureSession = false
         activeCaptureGraph = .none
         lifecycleGeneration &+= 1
-        let pendingStartup = startupTask
-        pendingStartup?.cancel()
-        startupTask = nil
+    }
+
+    func cancelSessionMonitoringAndCapture() {
         lifecycleTasks.cancelStartupRetry()
         invalidateCaptureTask(resetBusy: true)
         invalidateMultiPhotoProcessingPresentation()
         dualResourceMonitorTask?.cancel()
         dualResourceMonitorTask = nil
+    }
+
+    func stopCaptureSession(backgroundTaskGeneration: UInt64?) {
+        endDeviceOrientationNotifications()
+        CoreMotionHorizonLockSource.cancelPrefetch()
+        invalidateHorizonLockPreflight()
+        finishRecordingForShutdown(deferPhotoLibrarySave: false)
+        let pendingRecordingStart = cancelPendingRecordingStart()
+        let pendingRecordingFinalization = recordingFinalizeTask
+        isLifecycleActive = false
+        updateLocationService(active: false)
+        invalidateSessionGeneration()
+        let pendingStartup = startupTask
+        pendingStartup?.cancel()
+        startupTask = nil
+        cancelSessionMonitoringAndCapture()
         deferredControlTask?.cancel()
         deferredControlTask = nil
         deferredCameraControl = nil

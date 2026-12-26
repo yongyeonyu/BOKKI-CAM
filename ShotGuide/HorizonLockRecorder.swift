@@ -1167,13 +1167,10 @@ final class BufferedMovieMediaSink: HorizonLockMediaSink, @unchecked Sendable {
 
     private static func makePool(format: CMFormatDescription, width: Int, height: Int) throws -> CVPixelBufferPool {
         guard width > 0, height > 0 else { throw HorizonLockRecorderError.invalidSample }
-        var created: CVPixelBufferPool?
-        let status = CVPixelBufferPoolCreate(kCFAllocatorDefault,
-            [kCVPixelBufferPoolMinimumBufferCountKey: 2] as CFDictionary,
-            [kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height,
-             kCVPixelBufferPixelFormatTypeKey: CMFormatDescriptionGetMediaSubType(format),
-             kCVPixelBufferIOSurfacePropertiesKey: [:], kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary,
-            &created)
+        let (created, status) = CameraPixelBufferPoolFactory.makePool(
+            width: width, height: height, pixelFormat: CMFormatDescriptionGetMediaSubType(format),
+            minimumBufferCount: 2
+        )
         guard status == kCVReturnSuccess, let created else {
             throw HorizonLockRecorderError.writer("Shared movie buffer pool could not be prepared: \(status)")
         }

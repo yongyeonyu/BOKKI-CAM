@@ -1359,34 +1359,17 @@ extension CameraCaptureController {
             }
             return
         }
-        if isRecording || recordingFinalizeTask != nil {
-            beginRecordingFinalizationBackgroundTask()
-        }
-        if isRecording, recordingFinalizeTask == nil {
-            stopRecording(deferPhotoLibrarySave: settings.usesMultiCamSession)
-        }
+        finishRecordingForShutdown(deferPhotoLibrarySave: settings.usesMultiCamSession)
         guard startupTask == nil, hasActiveCaptureSession else {
             stopCaptureSession(backgroundTaskGeneration: shutdownBackgroundGeneration)
             return
         }
-        let pendingRecordingStart = recordingStartTask
-        recordingStartTask?.cancel()
-        recordingStartTask = nil
+        let pendingRecordingStart = cancelPendingRecordingStart()
         let pendingRecordingFinalization = recordingFinalizeTask
         let suspendedGraph = activeCaptureGraph
         isLifecycleActive = false
-        isGraphRecoveryInProgress = false
-        // The cancelled startup no longer owns this generation, so its defer cannot release busy.
-        if isModeTransitioning { isBusy = false }
-        isModeTransitioning = false
-        hasActiveCaptureSession = false
-        activeCaptureGraph = .none
-        lifecycleGeneration &+= 1
-        lifecycleTasks.cancelStartupRetry()
-        invalidateCaptureTask(resetBusy: true)
-        invalidateMultiPhotoProcessingPresentation()
-        dualResourceMonitorTask?.cancel()
-        dualResourceMonitorTask = nil
+        invalidateSessionGeneration()
+        cancelSessionMonitoringAndCapture()
         exposureTask?.cancel()
         exposureTask = nil
         deferredControlTask?.cancel()
