@@ -4,7 +4,7 @@
 
 ## 1. 사이트 구성(참고)
 
-정적 두 페이지: 고객지원(`index.html`: 한국어 FAQ 5문항 + 영어 요약 5절 + 이메일 문의 카드 + 푸터의 개인정보 링크)과 개인정보처리방침(`privacy/index.html`: 한국어·영어 각 7항목, 현재 시행일 2026-12-09). 스타일은 라이트 배경 `#f6f8fc`, 본문색 `#11151d`, 강조 `#1253d6`, 상단 다크 헤더 `#101217`, 본문 최대 폭 1120px, 지원 페이지는 본문 + 문의 카드 2단(`minmax(0,1fr) 290px`).
+정적 두 페이지: 고객지원(`index.html`: 한국어 FAQ 5문항 + 영어 요약 5절 + 이메일 문의 카드 + 푸터의 개인정보 링크)과 개인정보처리방침(`privacy/index.html`: 한국어·영어 각 7항목, 현재 시행일 2026-12-21). 스타일은 라이트 배경 `#f6f8fc`, 본문색 `#11151d`, 강조 `#1253d6`, 상단 다크 헤더 `#101217`, 본문 최대 폭 1120px, 지원 페이지는 본문 + 문의 카드 2단(`minmax(0,1fr) 290px`).
 
 ## 2. 고객지원 FAQ (한국어)
 
@@ -33,7 +33,7 @@
 - **Diagnostics and purchases** — When an error occurs, error information (camera and session settings, error codes, the support code and the app's recent diagnostic events) is sent automatically to PostHog (USA) so the problem can be fixed. Videos, photos, file names and personal information are not included. When you contact support, include the Support code shown with the error. Apple handles App Store billing and refund requests.
 - **Contact us** — Email support@bokkiyaw.com with your device model, iOS version, app version, and the steps that led to the issue. Please do not include passwords or sensitive photos.
 
-## 4. 개인정보처리방침 (한국어, 시행일 2026-12-09)
+## 4. 개인정보처리방침 (한국어, 시행일 2026-12-21)
 
 제목 태그 `BOKKI CAM — 개인정보처리방침 / Privacy Policy`, eyebrow `BOKKI CAM / PRIVACY`, 푸터 `BOKKI CAM · 고객지원 / Support`.
 
@@ -55,9 +55,11 @@
 
 **6. 보관·삭제 및 선택권** — 앱 내부의 임시 파일과 로그는 앱의 저장 관리와 iOS의 관리 대상입니다. 앱을 삭제해도 이미 사진 보관함이나 파일 앱에 저장한 파일은 남을 수 있으므로 각 앱에서 직접 관리해 주세요. 지원팀에 보낸 이메일이나 첨부파일의 열람·정정·삭제 요청은 문의처로 보내실 수 있습니다. 지원 기록은 문의 해결 및 필요한 후속 대응 기간 동안 보관하며, 법적 보관 의무가 있는 경우를 제외하고 더 이상 필요하지 않으면 삭제합니다.
 
+**선택적 BYOA 연결 (2026-12-21 개정)** — 이 기능을 지원하는 버전에서 연결을 선택한 경우에만 적용됩니다. 삼분할 격자 제안과 승인 결과를 작업 식별자와 함께 처리합니다. 이 요청에 사진이나 영상은 포함되지 않습니다. 기기에는 중복 실행 방지 기록이 남을 수 있습니다. 기기 인증 정보와 연결 권한, 요청 및 처리 상태를 공용 허브에서 관리합니다. 선택한 AI는 허용한 작업 정보와 승인한 결과를 받을 수 있습니다. 서버에서 AI 연결 해제를 처리하면 해당 권한과 재연결 정보, 관련 요청·결과·상태 기록 및 남은 결과 파일을 삭제합니다. 앱 등록을 해제하면 해당 등록의 관리 정보와 푸시 토큰·발송 상태도 삭제합니다. 로그아웃이나 권한 만료만으로는 연결이 해제되지 않습니다. [BOKKI BYOA 개인정보처리방침](https://bokkiyaw.com/ko/privacy/byoa/) · 파일 다운로드 기한, 삭제 예외 및 복구 이력
+
 **7. 제공·보호 및 변경** — 개인정보를 판매하거나 광고 프로파일링에 사용하지 않습니다. 사용자가 선택한 공유, 요청한 고객지원 처리, 서비스 제공에 필요한 처리 또는 법률상 요구되는 경우를 제외하고 개인정보를 제3자에게 제공하지 않습니다. 처리 방식이 바뀌면 이 페이지의 방침과 시행일을 갱신합니다. 문의 및 권리 행사: support@bokkiyaw.com.
 
-## 5. Privacy Policy (English, effective 2026-12-09)
+## 5. Privacy Policy (English, effective 2026-12-21)
 
 This policy covers the BOKKI CAM app and its support website. Contact the BOKKI CAM team at support@bokkiyaw.com about privacy.
 
@@ -67,11 +69,12 @@ This policy covers the BOKKI CAM app and its support website. Contact the BOKKI 
 - **Diagnostics and usage** — The app stores diagnostic logs on your device (device model, OS and app versions, capture settings, performance, errors and event times); they rotate based on size. When an error occurs, error information (camera and session settings, error codes, the support code and the app's recent diagnostic events) is sent automatically to PostHog (USA) so the problem can be fixed. The app also sends anonymous usage records to PostHog: app launch, which screens are opened, the capture settings and outcome of a take (mode, codec, resolution, frame rate, length range), and how long saving takes. Videos, photos, file names, locations, filter names and personal information are not included. This information is not linked to you and is not used for tracking or advertising; PostHog processes it under its privacy policy.
 - **Support and this website** — Email support uses your sender address, message and any files you choose to attach to handle your request. Support mail is received at our official address (support@bokkiyaw.com) and processed by the email service provider. This website has no added advertising trackers or analytics scripts. Hosting and email providers may process connection and security information such as IP addresses, timestamps and message delivery data.
 - **Retention and your choices** — Local temporary files and logs are managed by the app and iOS. Deleting the app may leave saved files in Photos or Files; manage those files there. You may request access, correction or deletion of support messages and attachments by emailing us. We retain support correspondence while needed to resolve your request and related follow-up, and delete it when no longer needed unless retention is required by law.
+- **Optional BYOA connection (revised December 21, 2026)** — Only applies if you opt in on a supported version. Grid suggestions and approval results use task IDs. These requests do not include photos or videos. Local receipts may remain to prevent duplicate actions. The shared hub manages device verification, permissions, requests and status. Your chosen AI can receive permitted task details and approved results. When the server processes an AI disconnection, it deletes that grant, reconnection details, associated requests, results, status records and remaining result files. Removing an app registration also deletes its management data, push token and delivery status. Signing out or letting a grant expire does not disconnect it. [BOKKI BYOA Privacy Policy](https://bokkiyaw.com/privacy/byoa/) · File expiry, deletion exceptions and recovery history
 - **Sharing and changes** — We do not sell personal information or use it for advertising profiling. Information is shared only through your chosen sharing actions, requested support, necessary service processing, or legal requirements. We update this page and its effective date when practices change. Contact: support@bokkiyaw.com.
 
 ## 6. 갱신 규칙
 
-- 방침 처리 내용을 바꾸면 시행일(현재 2026-12-09)을 갱신한다. 표기만 바꾸는 변경(이름·메일 주소)은 시행일을 유지한다.
+- 방침 처리 내용을 바꾸면 시행일(현재 2026-12-21)을 갱신한다. 표기만 바꾸는 변경(이름·메일 주소)은 시행일을 유지한다.
 - 본문이 말하는 기능(Current Status, 진단 정보 전송, 멀티카메라, 위치·속도·지도 HUD, 구매 안내)은 앱의 실제 동작과 일치해야 한다. 기능을 제거하면 방침에서도 뺀다. 앱에는 HealthKit·심박수 기능이 없으므로 건강 정보 문구를 넣지 않는다(`DeviceHealthKit`은 카메라 자원 상태 모듈이다).
 - 메일 서비스 제공자 이름(Gmail 등)은 쓰지 않고 "공식 문의 주소"와 "메일 서비스 제공자"로만 적는다.
 - 문의 주소는 `support@bokkiyaw.com`이고 mailto 제목은 `?subject=BOKKI%20CAM%20Support`다. 주소가 나오는 곳: §2 문의 카드(표시·mailto), §3 Contact us, §4 도입부·5항·7항, §5 도입부·Support and this website·Sharing and changes.

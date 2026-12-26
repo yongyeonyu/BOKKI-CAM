@@ -19,6 +19,7 @@
 | [bokki-apps.md](bokki-apps.md) | CAM·Encoder·Filter·Editor·Color 협업 절차와 룩·강도·보정 호환 기준 |
 | [calibration/CALIB1102-chart-catalog.md](calibration/CALIB1102-chart-catalog.md) | Chart 목록·사용자 색·LUT별 검증·준비 단계(CALIB1101 확장) |
 | [app-support-privacy.md](app-support-privacy.md) | 고객지원 FAQ, 개인정보처리방침 문안(유일한 사본) |
+| [privacy-url-next-release.md](privacy-url-next-release.md) | 다음 버전 ASC 개인정보처리방침 URL 작업의 근거. 남은 작업 상태는 `test.md` 6절 |
 | [verification/](verification/) | 현재 비교 기준값과 명령: SAVEHW1101, IP11NIGHT1101, BASELINE1101, LITE1103(W0, iPhone 11·18 벤치, 원본 `data/`) |
 | [device-specs/](device-specs/) | 기기 사양 원본과 출처(기능 표의 근거) |
 
